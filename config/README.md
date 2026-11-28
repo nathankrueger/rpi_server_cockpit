@@ -113,6 +113,17 @@ Create `config/service_config.local.json`:
 }
 ```
 
+## Remote Machines Are Per-Install
+
+`remote_machine_config.json` is tracked but deliberately ships **empty**
+(`{"remote_machines": []}`). Remote machines are LAN addresses (SSH host +
+smart-plug IP) specific to one network, so every machine belongs in the
+gitignored `remote_machine_config.local.json` — see
+`remote_machine_config.local.json.example`. Never add a machine to the base
+file: every other install pulls it, and on a LAN using the same subnet its
+power toggle would send plug on/off and SSH shutdown commands to whatever
+happens to own those IPs there.
+
 ## Getting Started
 
 1. Copy the example files to create your local configs:
