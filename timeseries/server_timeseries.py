@@ -19,16 +19,20 @@ class CPUTemperatureTimeseries(TimeseriesBase):
         return "CPU Temperature"
 
     def getCurrentValue(self) -> Any:
+        # Read the one sensor we want directly. Do NOT use
+        # psutil.sensors_temperatures(): it reads *every* hwmon sensor, which
+        # on a Pi 5 includes the RP1 chip's ADC (rp1_adc). That driver can
+        # leak its spinlock on some kernels (seen on 6.12.47): the next reader
+        # spins forever, RCU stalls, freed dentries pile up as unreclaimable
+        # slab, and the box hangs or OOMs after days. thermal_zone0 is the
+        # same cpu-thermal value psutil reported, without touching rp1_adc.
         try:
-            # Try to get CPU temperature from psutil
-            temps = psutil.sensors_temperatures()
-            if 'cpu_thermal' in temps:
-                celsius = temps['cpu_thermal'][0].current
-                fahrenheit = (celsius * 9/5) + 32
-                return round(fahrenheit, 1)
-        except:
-            pass
-        return None
+            with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:
+                celsius = float(f.read().strip()) / 1000.0
+            fahrenheit = (celsius * 9/5) + 32
+            return round(fahrenheit, 1)
+        except (OSError, ValueError):
+            return None
 
     def getUnits(self) -> str:
         return "°F"
