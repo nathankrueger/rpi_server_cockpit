@@ -207,7 +207,9 @@ function createServiceCard(service, opts) {
     if (service.link_url) {
         const link = document.createElement('a');
         link.id = `${service.id}-link`;
-        link.href = '#';
+        // Resolvable right away when viewed over Tailscale; otherwise filled
+        // in once system stats deliver the server hostname.
+        link.href = ServiceLinks.resolve(service.link_url, null, window.location.hostname) || '#';
         link.target = '_blank';
         link.className = 'details-btn link-btn';
         link.style.textDecoration = 'none';
@@ -480,8 +482,9 @@ function handleSystemStatsUpdate(stats) {
     servicesConfig.forEach(service => {
         if (service.link_url) {
             const linkElement = document.getElementById(`${service.id}-link`);
-            if (linkElement && stats.hostname) {
-                linkElement.href = service.link_url.replace('{hostname}', stats.hostname);
+            const href = ServiceLinks.resolve(service.link_url, stats.hostname, window.location.hostname);
+            if (linkElement && href) {
+                linkElement.href = href;
             }
         }
     });

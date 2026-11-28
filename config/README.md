@@ -43,7 +43,7 @@ All services are managed via systemd. Each service supports the following fields
 - **id**: Unique identifier (required)
 - **display_name**: Name shown in UI (required)
 - **service_name**: systemd unit name for `systemctl` commands (required)
-- **link_url**: URL for a web UI link button (optional, use `{hostname}` placeholder). If present, a LINK button is shown alongside the DETAILS button.
+- **link_url**: URL for a web UI link button (optional, use `{hostname}` placeholder — the server's hostname, e.g. `http://{hostname}.local:8080`). If present, a LINK button is shown alongside the DETAILS button. When the dashboard is viewed over Tailscale, `{hostname}` (and a trailing `.local`) is swapped for the Tailscale host the page was loaded from, so the link works off-LAN too.
 - **enabled**: Whether to show this service (default: true)
 - **group**: Optional group name for visual grouping in the UI
 
