@@ -8,26 +8,15 @@
 * To enable rebooting, add this line to sudoers via `sudo visudo`: `$USER ALL=(ALL) NOPASSWD: /sbin/reboot`
 
 ## How to install service (rpi)
-### /etc/systemd/system/pi-dashboard.service
+The unit files in `services/` are templates (`@USER@`, `@REPO_DIR@`);
+`service_mod.sh` fills them in for whoever runs it and wherever the repo is
+checked out, so this works unchanged on any Pi:
 ```
-[Unit]
-Description=Raspberry Pi Dashboard
-After=network.target
-
-[Service]
-Type=simple
-User=nkrueger
-WorkingDirectory=/home/nkrueger/dev/rpi_server_cockpit
-Environment="PATH=/home/nkrueger/dev/rpi_server_cockpit/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/home/nkrueger/dev/rpi_server_cockpit/.venv/bin/gunicorn --worker-class eventlet --workers 1 --bind 0.0.0.0:5000 --timeout 300 --pid /tmp/pi-dashboard.pid rpi_dashboard:app
-ExecStop=/bin/kill -TERM $MAINPID
-KillMode=process
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+./scripts/service_mod.sh --install pi-dashboard
 ```
+Re-run `--install` after pulling a change to a `.service` file; it re-renders
+the unit and restarts the service.
 
 ### Commands to run
 ```

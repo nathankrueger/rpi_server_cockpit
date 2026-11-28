@@ -91,12 +91,21 @@ install_service() {
         exit 1
     fi
 
-    echo "Installing service: $service_name"
+    # Unit files are templates: @USER@ and @REPO_DIR@ are filled in for the
+    # machine installing them, so the same file works for any user/checkout.
+    # SUDO_USER covers `sudo ./service_mod.sh -i` (the unit should run as the
+    # invoking user, not root).
+    local run_user="${SUDO_USER:-$(id -un)}"
+    local repo_dir
+    repo_dir="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-    # Copy service file
-    sudo cp "$service_file" /etc/systemd/system/
-    if [ $? -ne 0 ]; then
-        echo "Error: Failed to copy service file"
+    echo "Installing service: $service_name (User=$run_user, repo=$repo_dir)"
+
+    # Render and install the unit file
+    sed -e "s#@USER@#$run_user#g" -e "s#@REPO_DIR@#$repo_dir#g" "$service_file" \
+        | sudo tee "/etc/systemd/system/$service_name" > /dev/null
+    if [ ${PIPESTATUS[1]} -ne 0 ]; then
+        echo "Error: Failed to install service file"
         exit 1
     fi
 
@@ -114,8 +123,9 @@ install_service() {
         exit 1
     fi
 
-    # Start service
-    sudo systemctl start "$service_name"
+    # Restart (not start) so re-installing an updated unit over a running
+    # service actually applies it; on a fresh install it's equivalent to start
+    sudo systemctl restart "$service_name"
     if [ $? -ne 0 ]; then
         echo "Warning: Failed to start service (may need manual intervention)"
     fi
