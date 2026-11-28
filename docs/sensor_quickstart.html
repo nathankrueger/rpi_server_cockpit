@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sensor Network Quick Start</title>
+<style>
+  :root {
+    --bg: #f6f7f5; --card: #ffffff; --ink: #1d2320; --muted: #5d6762; --line: #d5dbd7;
+    --accent: #0f8a3c; --accent-soft: #e3f3e8;
+    --lora: #c27a00; --lora-soft: #fdf1dc;
+    --rest: #2563c9; --rest-soft: #e4edfb;
+    --box: #f1f4f2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121614; --card: #1b201d; --ink: #e6ebe8; --muted: #9aa59f; --line: #333b37;
+      --accent: #3ccf6e; --accent-soft: #183224;
+      --lora: #f0a830; --lora-soft: #352813;
+      --rest: #6ea1ff; --rest-soft: #1a2640;
+      --box: #232a26;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  section {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 20px; margin-bottom: 16px;
+  }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+  .grid2 > section { margin-bottom: 0; }
+  .spaced { margin-bottom: 16px; }
+  svg { width: 100%; height: auto; display: block; }
+  .cap { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+  ol { margin: 0; padding-left: 22px; }
+  ol li { margin: 4px 0; }
+  ul.tips { margin: 12px 0 0; padding-left: 20px; color: var(--muted); font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  tr:first-child td { border-top: 0; }
+  td:first-child { color: var(--muted); padding-right: 12px; width: 45%; }
+  a { color: var(--rest); text-decoration: none; font-weight: 600; word-break: break-all; }
+  a:hover { text-decoration: underline; }
+  .btn {
+    display: inline-block; font: 600 12px/1 ui-monospace, Menlo, monospace; letter-spacing: 0.04em;
+    border: 1px solid var(--accent); color: var(--accent); background: var(--accent-soft);
+    border-radius: 4px; padding: 3px 6px; white-space: nowrap;
+  }
+  .tag { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+
+  /* diagram styling */
+  .d-text { fill: var(--ink); font: 600 13px -apple-system, system-ui, sans-serif; }
+  .d-sub { fill: var(--muted); font: 12px -apple-system, system-ui, sans-serif; }
+  .d-small { fill: var(--muted); font: 11px -apple-system, system-ui, sans-serif; }
+  .d-node { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+  .d-box { fill: var(--box); stroke: var(--line); stroke-width: 1.5; }
+  .d-host { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .d-radio { fill: var(--lora-soft); stroke: var(--lora); stroke-width: 1.5; }
+  .d-usb { fill: var(--card); stroke: var(--muted); stroke-width: 1.5; }
+  .d-metal { fill: var(--line); stroke: var(--muted); stroke-width: 1; }
+  .d-ftdi { fill: var(--rest-soft); stroke: var(--rest); stroke-width: 1.5; }
+  .d-pin { fill: var(--rest); }
+  .d-cable { fill: none; stroke: var(--muted); stroke-width: 3; stroke-linecap: round; }
+  .d-ant { fill: none; stroke: var(--lora); stroke-width: 2; stroke-linecap: round; }
+  .d-lora { fill: none; stroke: var(--lora); stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
+  .d-lora-t { fill: var(--lora); font: 700 12px -apple-system, system-ui, sans-serif; }
+  .d-rest { fill: none; stroke: var(--rest); stroke-width: 2.5; }
+  .d-rest-t { fill: var(--rest); font: 700 12px -apple-system, system-ui, sans-serif; }
+  .d-db { fill: var(--card); stroke: var(--accent); stroke-width: 1.5; }
+  .d-db-opt { stroke-dasharray: 4 3; }
+  .d-db-t { fill: var(--accent); font: 700 10px -apple-system, system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Sensor Network Quick Start</h1>
+<p class="lede">Sensors around the property radio their readings to the <b>gateway</b>. The gateway forwards them to the <b>server cockpit</b>, which stores them and is where you make charts.</p>
+
+<section>
+  <h2>How it works</h2>
+  <svg viewBox="0 0 760 240" role="img" aria-label="Sensor nodes send readings over LoRa radio to the gateway, which sends them to the server cockpit with a REST API call. Each has its own database.">
+    <defs>
+      <marker id="arrRest" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="var(--rest)"/>
+      </marker>
+    </defs>
+
+    <!-- sensor nodes -->
+    <rect class="d-node" x="20" y="30" width="130" height="46" rx="8"/>
+    <text class="d-text" x="85" y="50" text-anchor="middle">Sensor node</text>
+    <text class="d-sub" x="85" y="66" text-anchor="middle">garage</text>
+    <rect class="d-node" x="20" y="102" width="130" height="46" rx="8"/>
+    <text class="d-text" x="85" y="122" text-anchor="middle">Sensor node</text>
+    <text class="d-sub" x="85" y="138" text-anchor="middle">shop</text>
+    <rect class="d-node" x="20" y="174" width="130" height="46" rx="8"/>
+    <text class="d-text" x="85" y="194" text-anchor="middle">Sensor node</text>
+    <text class="d-sub" x="85" y="210" text-anchor="middle">…and more</text>
+
+    <!-- LoRa links -->
+    <path class="d-lora" d="M150,53 C210,53 230,105 290,105"/>
+    <path class="d-lora" d="M150,125 L290,125"/>
+    <path class="d-lora" d="M150,197 C210,197 230,145 290,145"/>
+    <text class="d-lora-t" x="220" y="22" text-anchor="middle">LoRa radio</text>
+    <text class="d-small" x="220" y="37" text-anchor="middle">wireless, long range</text>
+
+    <!-- gateway -->
+    <rect class="d-box" x="290" y="62" width="170" height="126" rx="10"/>
+    <text class="d-text" x="375" y="86" text-anchor="middle">GATEWAY</text>
+    <text class="d-sub" x="375" y="103" text-anchor="middle">receives the radio data</text>
+    <path class="d-db d-db-opt" d="M343,130 v28 a32,7 0 0 0 64,0 v-28"/>
+    <ellipse class="d-db d-db-opt" cx="375" cy="130" rx="32" ry="7"/>
+    <text class="d-db-t" x="375" y="155" text-anchor="middle">DATABASE</text>
+    <text class="d-small" x="375" y="180" text-anchor="middle">optional · off by default</text>
+    <text class="d-small" x="375" y="210" text-anchor="middle">live view + Logger charts at :5001</text>
+
+    <!-- REST call -->
+    <path class="d-rest" d="M462,125 L576,125" marker-end="url(#arrRest)"/>
+    <text class="d-rest-t" x="519" y="114" text-anchor="middle">REST API call</text>
+    <text class="d-small" x="519" y="143" text-anchor="middle">sends samples</text>
+
+    <!-- server -->
+    <rect class="d-box" x="580" y="62" width="160" height="126" rx="10"/>
+    <text class="d-text" x="660" y="86" text-anchor="middle">SERVER COCKPIT</text>
+    <text class="d-sub" x="660" y="103" text-anchor="middle">dashboard + charts</text>
+    <path class="d-db" d="M628,130 v28 a32,7 0 0 0 64,0 v-28"/>
+    <ellipse class="d-db" cx="660" cy="130" rx="32" ry="7"/>
+    <text class="d-db-t" x="660" y="155" text-anchor="middle">DATABASE</text>
+    <text class="d-small" x="660" y="210" text-anchor="middle">charts at port :5000</text>
+  </svg>
+  <p class="cap">The server always stores every sample. The gateway keeps its own copy only if you turn on logging on its Logger page, which is off by default (shown as a dashed database).</p>
+</section>
+
+<div class="grid2 spaced">
+  <section>
+    <div class="tag">Scenario 1</div>
+    <h2>At home</h2>
+    <svg viewBox="0 0 380 290" role="img" aria-label="At home: the sensor nodes radio the LoRa radio, which connects through an FTDI board to a USB-A port on manserv. The gateway and the server cockpit both run on manserv, and the gateway pushes data to the cockpit.">
+      <defs>
+        <marker id="arrRest2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--rest)"/>
+        </marker>
+      </defs>
+      <rect class="d-node" x="6" y="45" width="80" height="40" rx="7"/>
+      <text class="d-text" x="46" y="70" text-anchor="middle">Sensor</text>
+      <rect class="d-node" x="6" y="125" width="80" height="40" rx="7"/>
+      <text class="d-text" x="46" y="150" text-anchor="middle">Sensor</text>
+      <path class="d-lora" d="M86,65 C100,65 90,153 103,153"/>
+      <path class="d-lora" d="M86,145 C95,145 94,163 103,163"/>
+      <text class="d-lora-t" x="46" y="30" text-anchor="middle">LoRa</text>
+
+      <rect class="d-host" x="196" y="16" width="176" height="208" rx="12"/>
+      <text class="d-text" x="285" y="36" text-anchor="middle">manserv (Pi 5)</text>
+
+      <!-- radio kit: USB plug -> FTDI board -> LoRa radio -->
+      <path class="d-cable" d="M186,76 L210,76"/>
+      <rect class="d-metal" x="172" y="69" width="14" height="14" rx="2"/>
+      <rect class="d-usb" x="103" y="62" width="72" height="28" rx="7"/>
+      <text class="d-text" x="139" y="81" text-anchor="middle">USB-A</text>
+      <path class="d-cable" d="M139,92 L139,101"/>
+      <rect class="d-ftdi" x="103" y="102" width="80" height="30" rx="4"/>
+      <circle class="d-pin" cx="111" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="119" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="127" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="135" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="143" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="151" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="159" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="167" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="175" cy="107" r="1.4"/>
+      <text class="d-text" x="143" y="125" text-anchor="middle">FTDI</text>
+      <path class="d-cable" d="M139,133 L139,142"/>
+      <rect class="d-radio" x="103" y="143" width="80" height="30" rx="4"/>
+      <text class="d-text" x="134" y="163" text-anchor="middle">LoRa</text>
+      <path class="d-ant" d="M168,168 L168,154"/>
+      <circle cx="168" cy="152" r="2.2" fill="var(--lora)"/>
+      <path class="d-ant" style="stroke-width:1.5" d="M162,147 q-3,5 0,10 M174,147 q3,5 0,10"/>
+      <text class="d-small" x="143" y="190" text-anchor="middle">radio kit</text>
+
+      <rect class="d-box" x="210" y="55" width="150" height="60" rx="8"/>
+      <text class="d-text" x="218" y="82">Gateway</text>
+      <text class="d-small" x="218" y="99">:5001</text>
+      <path class="d-db d-db-opt" d="M329,74 v18 a14,4 0 0 0 28,0 v-18"/>
+      <ellipse class="d-db d-db-opt" cx="343" cy="74" rx="14" ry="4"/>
+
+      <path class="d-rest" d="M285,117 L285,146" marker-end="url(#arrRest2)"/>
+      <text class="d-rest-t" x="270" y="136" text-anchor="end">REST</text>
+
+      <rect class="d-box" x="210" y="150" width="150" height="60" rx="8"/>
+      <text class="d-text" x="218" y="177">Server cockpit</text>
+      <text class="d-small" x="218" y="194">:5000</text>
+      <path class="d-db" d="M329,169 v18 a14,4 0 0 0 28,0 v-18"/>
+      <ellipse class="d-db" cx="343" cy="169" rx="14" ry="4"/>
+
+      <text class="d-sub" x="190" y="252" text-anchor="middle">Open in any browser at home:</text>
+      <text class="d-text" x="190" y="272" text-anchor="middle">manserv.local:5000 · manserv.local:5001</text>
+    </svg>
+  </section>
+
+  <section>
+    <div class="tag">Scenario 2</div>
+    <h2>On the road</h2>
+    <svg viewBox="0 0 380 290" role="img" aria-label="On the road: double-clicking the LoRa .command shortcut on the MacBook Desktop starts the gateway app. The sensor nodes radio the LoRa radio, which connects through an FTDI board and a USB-A to USB-C adapter to the MacBook. View it in a browser at localhost port 5001.">
+      <defs>
+        <marker id="arrStart" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/>
+        </marker>
+      </defs>
+      <rect class="d-node" x="6" y="45" width="80" height="40" rx="7"/>
+      <text class="d-text" x="46" y="70" text-anchor="middle">Sensor</text>
+      <rect class="d-node" x="6" y="125" width="80" height="40" rx="7"/>
+      <text class="d-text" x="46" y="150" text-anchor="middle">Sensor</text>
+      <path class="d-lora" d="M86,65 C100,65 90,153 103,153"/>
+      <path class="d-lora" d="M86,145 C95,145 94,163 103,163"/>
+      <text class="d-lora-t" x="46" y="30" text-anchor="middle">LoRa</text>
+
+      <rect class="d-host" x="196" y="16" width="176" height="208" rx="12"/>
+      <text class="d-text" x="285" y="36" text-anchor="middle">MacBook (M5)</text>
+
+      <!-- radio kit: USB plug -> FTDI board -> LoRa radio -->
+      <path class="d-cable" d="M186,76 L210,76"/>
+      <rect class="d-metal" x="172" y="69" width="14" height="14" rx="2"/>
+      <rect class="d-usb" x="103" y="62" width="72" height="28" rx="7"/>
+      <text class="d-text" x="139" y="74" text-anchor="middle">USB-C</text>
+      <text class="d-small" x="139" y="86" text-anchor="middle">adapter</text>
+      <path class="d-cable" d="M139,92 L139,101"/>
+      <rect class="d-ftdi" x="103" y="102" width="80" height="30" rx="4"/>
+      <circle class="d-pin" cx="111" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="119" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="127" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="135" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="143" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="151" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="159" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="167" cy="107" r="1.4"/>
+      <circle class="d-pin" cx="175" cy="107" r="1.4"/>
+      <text class="d-text" x="143" y="125" text-anchor="middle">FTDI</text>
+      <path class="d-cable" d="M139,133 L139,142"/>
+      <rect class="d-radio" x="103" y="143" width="80" height="30" rx="4"/>
+      <text class="d-text" x="134" y="163" text-anchor="middle">LoRa</text>
+      <path class="d-ant" d="M168,168 L168,154"/>
+      <circle cx="168" cy="152" r="2.2" fill="var(--lora)"/>
+      <path class="d-ant" style="stroke-width:1.5" d="M162,147 q-3,5 0,10 M174,147 q3,5 0,10"/>
+      <text class="d-small" x="143" y="190" text-anchor="middle">radio kit</text>
+
+      <rect class="d-box" x="210" y="55" width="150" height="60" rx="8"/>
+      <text class="d-text" x="218" y="82">Gateway</text>
+      <text class="d-small" x="218" y="99">:5001</text>
+      <path class="d-db d-db-opt" d="M329,74 v18 a14,4 0 0 0 28,0 v-18"/>
+      <ellipse class="d-db d-db-opt" cx="343" cy="74" rx="14" ry="4"/>
+
+      <rect class="d-box" x="210" y="164" width="150" height="50" rx="8" style="stroke-dasharray:4 3"/>
+      <text class="d-text" x="218" y="185">LoRa .command</text>
+      <text class="d-small" x="218" y="202">double-click on Desktop</text>
+      <path d="M285,163 L285,119" stroke="var(--accent)" stroke-width="2.5" marker-end="url(#arrStart)"/>
+      <text class="d-small" x="293" y="139" text-anchor="start" style="font-weight:700;fill:var(--accent)">opens</text>
+      <text class="d-small" x="293" y="152" text-anchor="start" style="font-weight:700;fill:var(--accent)">the app</text>
+
+      <text class="d-sub" x="190" y="252" text-anchor="middle">Open in Safari on the MacBook:</text>
+      <text class="d-text" x="190" y="272" text-anchor="middle">localhost:5001</text>
+    </svg>
+  </section>
+</div>
+
+<section>
+  <h2>Addresses</h2>
+  <table>
+    <tr><td>Server cockpit (main page)</td><td><a href="http://manserv.local:5000">http://manserv.local:5000</a></td></tr>
+    <tr><td>Charts</td><td><a href="http://manserv.local:5000/charts">http://manserv.local:5000/charts</a></td></tr>
+    <tr><td>Gateway, at home</td><td><a href="http://manserv.local:5001">http://manserv.local:5001</a></td></tr>
+    <tr><td>Gateway, on the road (on the MacBook)</td><td><a href="http://localhost:5001">http://localhost:5001</a></td></tr>
+  </table>
+</section>
+
+<div class="grid2 spaced">
+  <section>
+    <h2>Gateway at home</h2>
+    <ol>
+      <li>Make sure the LoRa radio (on its FTDI board) is plugged into a USB-A port on <b>manserv</b> (the Pi 5).</li>
+      <li>On the cockpit main page, find the <span class="btn">GATEWAY</span> card and click <span class="btn">LINK</span>.<br>Or go straight to <a href="http://manserv.local:5001">manserv.local:5001</a>.</li>
+    </ol>
+  </section>
+  <section>
+    <h2>Gateway on the road</h2>
+    <ol>
+      <li>Pack the <b>LoRa radio with its FTDI board</b> and the <b>USB-A → USB-C adapter</b>.</li>
+      <li>Plug it into the MacBook through the adapter.</li>
+      <li>Double-click the <b>LoRa .command</b> shortcut on the Desktop. Leave the Terminal window that opens running.</li>
+      <li>Open <a href="http://localhost:5001">localhost:5001</a>.</li>
+    </ol>
+  </section>
+</div>
+
+<section>
+  <h2>Make a chart</h2>
+  <ol>
+    <li>Open <a href="http://manserv.local:5000/charts">manserv.local:5000/charts</a>, or tap <b>≡</b> at the bottom of any page and choose 📊 (Charts).</li>
+    <li>Click <span class="btn">MANAGE CHARTS</span>, then <span class="btn">+ NEW CHART</span>.</li>
+    <li>In <i>Search to add series…</i>, type a word such as <i>garage</i> or <i>temp</i>, then click each reading you want. One chart can show several readings.</li>
+    <li>Give the chart a name if you like, then click <span class="btn">DONE</span>.</li>
+    <li>Pick a <b>Time Range</b> (for example Last 24 Hours or Last Week) and click <span class="btn">UPDATE CHARTS</span>. Turn on <span class="btn">AUTO-REFRESH</span> to keep the chart updating.</li>
+  </ol>
+  <ul class="tips">
+    <li>Hover over or tap a line to read exact values. Drag across the chart to zoom in, and double-click to zoom back out.</li>
+    <li>Charts are saved in the browser you made them in, so set them up once on each computer or phone.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Charts on the gateway (optional)</h2>
+  <p class="cap" style="margin:0 0 10px">The gateway has its own charts on its <b>Logger</b> page. They're handy on the road, when the server isn't connected. Logging is <b>off by default</b>.</p>
+  <ol>
+    <li>Open the gateway (<a href="http://manserv.local:5001">manserv.local:5001</a> at home, <a href="http://localhost:5001">localhost:5001</a> on the MacBook) and click <b>Logger</b> at the top.</li>
+    <li>Click <span class="btn">+ Add chart</span>, pick the readings (ones with the same units), then <span class="btn">Create chart</span>.</li>
+    <li>Flip the <b>Recording</b> switch on. The gateway keeps recording even after you close the page.</li>
+  </ol>
+  <ul class="tips">
+    <li>Only readings that are on a Logger chart get saved, starting from when Recording was switched on.</li>
+  </ul>
+</section>
+
+</main>
+</body>
+</html>

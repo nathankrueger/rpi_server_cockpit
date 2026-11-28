@@ -69,6 +69,9 @@ This is a Flask + SocketIO dashboard for monitoring and controlling a Raspberry 
 ### Package Structure
 
 ```
+├── docs/                # Setup notes + sensor_quickstart.html: self-contained end-user cheat sheet
+│                        #   (architecture diagrams, addresses, how to chart) meant to be emailed/opened
+│                        #   offline — no external resources; keep its addresses/button names in sync
 ├── services/            # systemd .service files (installed via scripts/service_mod.sh)
 ├── routes/              # Flask blueprints for HTTP endpoints
 │   ├── pages.py         # HTML page routes (/, /monitor)
