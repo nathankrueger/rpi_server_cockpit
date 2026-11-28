@@ -2121,6 +2121,13 @@ function enableMatrixEffect() {
     matrixInterval = setInterval(draw, matrixAnimationRate);
 }
 
+
+// Compact mode is the default: only an explicitly saved 'false' (the user
+// turned it off in Settings) disables it, so existing opt-outs are kept.
+function isCompactModeEnabled() {
+    return localStorage.getItem('compactModeEnabled') !== 'false';
+}
+
 function disableMatrixEffect() {
     canvas.style.display = 'none';
     // Stop matrix animation
@@ -2163,7 +2170,7 @@ async function openSettingsModal() {
     automationOutputFontSize.value = localStorage.getItem('automationOutputFontSize') || 12;
 
     const compactModeEnabled = document.getElementById('compact-mode-enabled');
-    compactModeEnabled.checked = localStorage.getItem('compactModeEnabled') === 'true'; // Default to false
+    compactModeEnabled.checked = isCompactModeEnabled();
 
     const savedBackgroundColor = localStorage.getItem('backgroundColor') || '#00ff41';
     const savedForegroundColor = localStorage.getItem('foregroundColor') || '#00ff41';
@@ -2336,8 +2343,8 @@ async function init() {
     const automationOutputFontSize = parseInt(localStorage.getItem('automationOutputFontSize')) || 12;
     document.documentElement.style.setProperty('--automation-output-font-size', `${automationOutputFontSize}px`);
 
-    // Apply compact mode if enabled
-    const compactModeEnabled = localStorage.getItem('compactModeEnabled') === 'true';
+    // Apply compact mode (on by default)
+    const compactModeEnabled = isCompactModeEnabled();
     if (compactModeEnabled) {
         document.body.classList.add('compact-mode');
     }

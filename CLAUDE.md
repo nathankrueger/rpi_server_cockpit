@@ -50,7 +50,7 @@ Hard-won gotchas:
   normally injected by JS): `--theme-primary`, `--theme-primary-rgb`,
   `--theme-bg-medium/dark/light`, and for groups `--group-color`,
   `--group-color-rgb`. Add `class="compact-mode"` on `<body>` to test compact
-  layout (the default on mobile).
+  layout (the default — on unless the user saved `compactModeEnabled = 'false'` via Settings; see `isCompactModeEnabled()` in `static/dashboard.js`).
 - **Flags:** `--no-sandbox --disable-gpu --disable-dev-shm-usage` are required
   here. **Avoid** `--single-process`/`--no-zygote` (they crash). A stray
   `Error: unrecognized flag --no-decommit-pooled-pages` is harmless noise.
