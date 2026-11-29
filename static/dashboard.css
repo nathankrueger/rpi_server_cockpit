@@ -399,8 +399,7 @@
     }
 
     .media-controls {
-        justify-content: flex-start;
-        margin-left: -6px;
+        justify-content: center;
     }
 }
 
