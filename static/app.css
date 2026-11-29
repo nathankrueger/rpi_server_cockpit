@@ -2299,6 +2299,28 @@ body.sort-in-progress {
     transform: rotate(-90deg);
 }
 
+/* ------------------------------------------------------ scroll fades
+   Every scroll region fades out at whichever edges have content hidden past
+   them (app.js toggles --fade-t/-b/-l/-r from the scroll position), so it's
+   obvious there's more to scroll to. Registered as <length>s so the fades
+   ease in and out instead of popping. */
+@property --fade-t { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fade-b { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fade-l { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --fade-r { syntax: '<length>'; inherits: false; initial-value: 0px; }
+
+.has-scroll-fade {
+    -webkit-mask-image:
+        linear-gradient(to bottom, transparent 0, #000 var(--fade-t), #000 calc(100% - var(--fade-b)), transparent 100%),
+        linear-gradient(to right, transparent 0, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent 100%);
+    -webkit-mask-composite: source-in;
+    mask-image:
+        linear-gradient(to bottom, transparent 0, #000 var(--fade-t), #000 calc(100% - var(--fade-b)), transparent 100%),
+        linear-gradient(to right, transparent 0, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent 100%);
+    mask-composite: intersect;
+    transition: --fade-t 180ms ease, --fade-b 180ms ease, --fade-l 180ms ease, --fade-r 180ms ease;
+}
+
 /* ------------------------------------------------------ server controls */
 .modal-title-stack {
     display: flex;

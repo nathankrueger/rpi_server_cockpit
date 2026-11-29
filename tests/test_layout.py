@@ -307,6 +307,26 @@ document.getElementById('logs-filter').dispatchEvent(new Event('input'));
 check('filter narrows the lines', logLines().length === 1 && /boom/.test(logLines()[0].textContent));
 Cockpit.closeModal('serviceModal');
 
+// --- scroll regions fade at the edges that have hidden content
+{
+  updateAutomationUI('job1', {running: true, job_id: 'j', output: Array.from({length: 80}, (_, i) => 'line ' + i).join('\n') + '\n', incremental: false});
+  const con = document.getElementById('job1-output-text');
+  await wait(80);
+  const fade = side => con.style.getPropertyValue('--fade-' + side);
+  check('a scrollable console fades its hidden edge', con.classList.contains('has-scroll-fade')
+    && (fade('t') === '0px') !== (fade('b') === '0px'), {t: fade('t'), b: fade('b'), cls: con.className});
+  con.scrollTop = 0;
+  con.dispatchEvent(new Event('scroll'));
+  await wait(80);
+  check('at the top: bottom fades, top does not', fade('t') === '0px' && fade('b') !== '0px', {t: fade('t'), b: fade('b')});
+  con.scrollTop = con.scrollHeight;
+  con.dispatchEvent(new Event('scroll'));
+  await wait(80);
+  check('at the bottom: top fades, bottom does not', fade('t') !== '0px' && fade('b') === '0px', {t: fade('t'), b: fade('b')});
+  check('a region that does not overflow has no fade', !document.querySelector('#system-grid [data-widget-id="stat:sys"] > .card-body').classList.contains('has-scroll-fade'));
+  updateAutomationUI('job1', {running: false, return_code: 0, completed_at: '10:00:00 11/29/26'});
+}
+
 // --- command palette: Ctrl+K opens, words filter, Enter runs
 document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true, bubbles: true}));
 await wait(40);
@@ -409,6 +429,11 @@ check('phone inherits the desktop layout until customized', alpha().style.getPro
   && grid.firstElementChild.dataset.widgetId === 'svc:beta', {w: alpha().style.getPropertyValue('--w'), first: grid.firstElementChild.dataset.widgetId});
 check('edit bar names the layout being edited', (Cockpit.setEditing(true), document.getElementById('edit-bar-which').textContent === 'Phone layout'));
 Cockpit.setEditing(false);
+const strip = document.getElementById('health-strip');
+await wait(80);
+check('phone health strip scrolls sideways and fades its right edge', strip.scrollWidth > strip.clientWidth
+  && strip.style.getPropertyValue('--fade-r') !== '0px' && strip.style.getPropertyValue('--fade-l') === '0px',
+  {sw: strip.scrollWidth, cw: strip.clientWidth, r: strip.style.getPropertyValue('--fade-r')});
 // a change on the phone forks a phone layout and leaves the desktop one alone
 const g = alpha().querySelector('.resize-grip');
 const s = center(g);

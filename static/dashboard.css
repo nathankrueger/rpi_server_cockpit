@@ -16,9 +16,8 @@
     transition: color var(--dur), background var(--dur), border-color var(--dur);
 }
 
-/* Phones: one horizontally scrolling row. The edges fade out (mask) wherever
-   more chips are hidden, so it reads as scrollable; dashboard.js toggles
-   --fade-l / --fade-r from the scroll position. */
+/* Phones: one horizontally scrolling row; its edges fade where chips are
+   hidden (the shared scroll-fade in app.js / app.css). */
 @media (max-width: 760px) {
     .health-strip {
         flex-wrap: nowrap;
@@ -29,8 +28,7 @@
         padding: 0 16px 2px;
         width: calc(100% + 32px);
         gap: 6px;
-        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
-        mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
+        --fade-size: 32px;
     }
 
     .health-strip::-webkit-scrollbar {

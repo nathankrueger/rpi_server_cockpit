@@ -1815,7 +1815,6 @@ function setHealthValues(id, label, values, sev) {
             text.append(h('span.hv', { dataset: { widest: p.widest } }));
         });
         reserveHealthWidths(text);
-        updateHealthFades();
     }
     text.querySelectorAll('.hv').forEach((el, i) => {
         if (el.textContent !== parts[i].text) el.textContent = parts[i].text;
@@ -1823,7 +1822,6 @@ function setHealthValues(id, label, values, sev) {
 }
 
 function reserveHealthWidths(root) {
-    requestAnimationFrame(updateHealthFades);
     (root || document).querySelectorAll('.health-strip .hv').forEach(el => {
         const probe = h('span.hv', { text: el.dataset.widest, style: { position: 'absolute', visibility: 'hidden', minWidth: '0' } });
         el.parentElement.appendChild(probe);
@@ -1831,24 +1829,6 @@ function reserveHealthWidths(root) {
         probe.remove();
     });
 }
-
-/** Fade whichever edge of the (phone) health strip has chips scrolled out of view. */
-function updateHealthFades() {
-    const strip = document.getElementById('health-strip');
-    if (!strip) return;
-    const FADE = '32px';
-    const more = strip.scrollWidth - strip.clientWidth;
-    strip.style.setProperty('--fade-l', more > 1 && strip.scrollLeft > 1 ? FADE : '0px');
-    strip.style.setProperty('--fade-r', more > 1 && strip.scrollLeft < more - 1 ? FADE : '0px');
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-    const strip = document.getElementById('health-strip');
-    if (!strip) return;
-    strip.addEventListener('scroll', updateHealthFades, { passive: true });
-    window.addEventListener('resize', updateHealthFades);
-    updateHealthFades();
-});
 
 document.addEventListener('cockpit:theme', () => reserveHealthWidths());
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => reserveHealthWidths());

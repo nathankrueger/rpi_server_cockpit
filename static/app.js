@@ -497,6 +497,7 @@
             openStack.push(modal);
             document.body.style.overflow = 'hidden';
         }
+        modal.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(el => scrollFades.refresh(el));
         // Focus the dialog so Esc/Tab work; not an input (keeps the keyboard down on phones)
         const content = modal.querySelector('.modal-content');
         if (content) {
@@ -1088,6 +1089,85 @@
         wireAppearancePanel();
     }
 
+    // ------------------------------------------------------ scroll fades
+    /**
+     * Every scroll region fades at the edges that have content hidden past
+     * them. Elements matching SCROLL_FADE_SELECTOR are picked up automatically
+     * (now and as they're created); a fade only shows on an axis whose
+     * computed overflow actually scrolls, so a clipping card body never fades.
+     * Fade size per element: CSS `--fade-size` (default 24px).
+     */
+    const SCROLL_FADE_SELECTOR = [
+        '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
+        '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
+        '.search-results', '.charts-list',
+    ].join(',');
+    const scrollFades = (function () {
+        const attached = new WeakSet();
+        const pending = new Set();
+        let frame = null;
+
+        function update(el) {
+            if (!el.isConnected) return;
+            const cs = getComputedStyle(el);
+            const scrollsY = /(auto|scroll)/.test(cs.overflowY);
+            const scrollsX = /(auto|scroll)/.test(cs.overflowX);
+            const size = (cs.getPropertyValue('--fade-size') || '').trim() || '24px';
+            const maxY = el.scrollHeight - el.clientHeight;
+            const maxX = el.scrollWidth - el.clientWidth;
+            const t = scrollsY && maxY > 1 && el.scrollTop > 1;
+            const b = scrollsY && maxY > 1 && el.scrollTop < maxY - 1;
+            const l = scrollsX && maxX > 1 && el.scrollLeft > 1;
+            const r = scrollsX && maxX > 1 && el.scrollLeft < maxX - 1;
+            el.classList.toggle('has-scroll-fade', t || b || l || r);
+            el.style.setProperty('--fade-t', t ? size : '0px');
+            el.style.setProperty('--fade-b', b ? size : '0px');
+            el.style.setProperty('--fade-l', l ? size : '0px');
+            el.style.setProperty('--fade-r', r ? size : '0px');
+        }
+
+        function schedule(el) {
+            pending.add(el);
+            if (frame) return;
+            frame = setTimeout(() => {
+                frame = null;
+                const els = [...pending];
+                pending.clear();
+                els.forEach(update);
+            }, 16);
+        }
+
+        const resizeObs = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => entries.forEach(e => schedule(e.target))) : null;
+
+        function attach(el) {
+            if (attached.has(el)) return;
+            attached.add(el);
+            el.addEventListener('scroll', () => schedule(el), { passive: true });
+            if (resizeObs) resizeObs.observe(el);
+            // content changes (console output, re-rendered lists) change the scroll extent
+            new MutationObserver(() => schedule(el)).observe(el, { childList: true, subtree: true, characterData: true });
+            schedule(el);
+        }
+
+        function scan(rootEl) {
+            const r = rootEl || document;
+            if (r.matches && r.matches(SCROLL_FADE_SELECTOR)) attach(r);
+            if (r.querySelectorAll) r.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(attach);
+        }
+
+        function start() {
+            scan(document);
+            new MutationObserver(records => {
+                records.forEach(rec => rec.addedNodes.forEach(n => { if (n.nodeType === 1) scan(n); }));
+            }).observe(document.body, { childList: true, subtree: true });
+            // a card switching to a fixed height (Customize) or a modal opening changes overflow
+            document.addEventListener('cockpit:layout-change', () => document.querySelectorAll('.has-scroll-fade, ' + SCROLL_FADE_SELECTOR).forEach(schedule));
+            window.addEventListener('resize', () => document.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(schedule));
+        }
+
+        return { start, refresh: (el) => (el ? schedule(el) : document.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(schedule)) };
+    })();
+
     // ------------------------------------------------------ server controls
     /**
      * Header power button → Server dialog: restart the webserver, update it
@@ -1539,13 +1619,14 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette, server, deviceClass,
+        registerCommands, openPalette, server, deviceClass, scrollFades,
         sync, ready: sync.ready,
     };
 
     function boot() {
         applyTheme();
         wireShell();
+        scrollFades.start();
     }
 
     if (document.readyState === 'loading') {

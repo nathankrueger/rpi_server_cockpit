@@ -166,6 +166,10 @@
             };
         }
 
+        function announce() {
+            try { doc.dispatchEvent(new CustomEvent('cockpit:layout-change')); } catch (e) { /* old browser */ }
+        }
+
         function applySize(el, size) {
             const w = clamp(size.w || 4, 1, COLS);
             el.style.setProperty('--w', String(w));
@@ -178,6 +182,7 @@
                 el.style.height = '';
                 delete el.dataset.h;
             }
+            announce();
         }
 
         function ensureControls(el) {
