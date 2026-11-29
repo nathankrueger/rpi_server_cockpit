@@ -96,6 +96,77 @@
         });
     }
 
+    // ------------------------------------------------- series renames
+    /**
+     * Data management can rename series ids (a node rename / merge). Saved
+     * references — chart configs (series + per-series colors) and the Monitor's
+     * sensor picks — are remapped here from the server's rename log, once per
+     * device (cockpit.renames.seq, not synced), before any page starts. Writes
+     * go through localStorage, so synced keys propagate like any other edit.
+     */
+    function remapIdList(ids, map) {
+        const out = [];
+        (ids || []).forEach(id => {
+            const next = map[id] || id;
+            if (!out.includes(next)) out.push(next);
+        });
+        return out;
+    }
+
+    function applySeriesRenameMap(map) {
+        let ls;
+        try { ls = window.localStorage; } catch (e) { return false; }
+        if (!ls || !Object.keys(map).length) return false;
+        let changed = false;
+        try {
+            const charts = JSON.parse(ls.getItem('chartConfigs') || 'null');
+            if (Array.isArray(charts)) {
+                let touched = false;
+                charts.forEach(c => {
+                    if (!c || !Array.isArray(c.seriesIds)) return;
+                    const ids = remapIdList(c.seriesIds, map);
+                    if (JSON.stringify(ids) !== JSON.stringify(c.seriesIds)) { c.seriesIds = ids; touched = true; }
+                    if (c.colors) {
+                        const colors = {};
+                        Object.keys(c.colors).forEach(id => {
+                            const next = map[id] || id;
+                            if (!(next in colors) || id === next) colors[next] = c.colors[id];
+                        });
+                        if (JSON.stringify(colors) !== JSON.stringify(c.colors)) { c.colors = colors; touched = true; }
+                    }
+                });
+                if (touched) { ls.setItem('chartConfigs', JSON.stringify(charts)); changed = true; }
+            }
+        } catch (e) { /* unreadable: leave it */ }
+        try {
+            const sensors = JSON.parse(ls.getItem('selectedSensors') || 'null');
+            if (Array.isArray(sensors)) {
+                const ids = remapIdList(sensors, map);
+                if (JSON.stringify(ids) !== JSON.stringify(sensors)) { ls.setItem('selectedSensors', JSON.stringify(ids)); changed = true; }
+            }
+        } catch (e) { /* ignore */ }
+        return changed;
+    }
+
+    async function applySeriesRenames() {
+        const since = parseInt(store.get('cockpit.renames.seq'), 10) || 0;
+        let renames;
+        try {
+            renames = (await fetchJSON(`/api/timeseries/renames?since=${since}`, { cache: 'no-store' }, 3000)).renames || [];
+        } catch (e) {
+            return false; // offline: try again next load
+        }
+        if (!renames.length) return false;
+        const map = {};
+        renames.forEach(r => {
+            Object.keys(map).forEach(k => { if (map[k] === r.old_id) map[k] = r.new_id; }); // chains a->b->c
+            map[r.old_id] = r.new_id;
+        });
+        const changed = applySeriesRenameMap(map);
+        store.set('cockpit.renames.seq', String(renames[renames.length - 1].seq));
+        return changed;
+    }
+
     // ------------------------------------------------- cross-device sync
     /**
      * Layouts, chart configs, sensor picks and page settings follow you
@@ -1100,7 +1171,7 @@
     const SCROLL_FADE_SELECTOR = [
         '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
         '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
-        '.search-results', '.charts-list',
+        '.search-results', '.charts-list', '.rename-suggest',
     ].join(',');
     const scrollFades = (function () {
         const attached = new WeakSet();
@@ -1620,7 +1691,10 @@
         setEditing, isEditing, pageKey,
         matrix,
         registerCommands, openPalette, server, deviceClass, scrollFades,
-        sync, ready: sync.ready,
+        sync,
+        // pages start after: the first sync pull, the layout-key migration, and series renames
+        ready: sync.ready.then(() => applySeriesRenames()).catch(() => false),
+        applySeriesRenames, applySeriesRenameMap,
     };
 
     function boot() {

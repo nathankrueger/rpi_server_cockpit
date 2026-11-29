@@ -8,4 +8,5 @@ from .config import (
 )
 from .db import TimeseriesDB
 from .routes import timeseries_bp, get_timeseries_db
+from . import data_routes  # noqa: F401  (registers /api/data/* on timeseries_bp)
 from .collector import start_collector, stop_collector, TimeseriesCollector

@@ -11,6 +11,8 @@ from datetime import datetime
 from typing import List, Dict, Any, Optional
 import json
 
+from utils.subprocess_helper import call_blocking
+
 
 class TimeseriesDB:
     """Thread-safe SQLite database manager for timeseries data."""
@@ -124,7 +126,10 @@ class TimeseriesDB:
             except (TypeError, ValueError):
                 float_value = None
 
-        with self.write_lock:
+        # SQLite runs on the thread pool, not the eventlet loop: a write that has to
+        # wait on another connection (e.g. a data-maintenance chunk) then delays only
+        # this request instead of freezing the whole server.
+        def work():
             conn = self._get_connection()
             try:
                 cursor = conn.cursor()
@@ -136,6 +141,9 @@ class TimeseriesDB:
             finally:
                 conn.close()
 
+        with self.write_lock:
+            return call_blocking(work)
+
     def insert_datapoints_batch(self, datapoints: List[Dict[str, Any]]):
         """
         Insert multiple datapoints in a single transaction.
@@ -143,7 +151,10 @@ class TimeseriesDB:
         Args:
             datapoints: List of dicts with 'timeseries_id', 'value', and optionally 'timestamp'
         """
-        with self.write_lock:
+        # SQLite runs on the thread pool, not the eventlet loop: a write that has to
+        # wait on another connection (e.g. a data-maintenance chunk) then delays only
+        # this request instead of freezing the whole server.
+        def work():
             conn = self._get_connection()
             try:
                 cursor = conn.cursor()
@@ -173,6 +184,9 @@ class TimeseriesDB:
                 conn.commit()
             finally:
                 conn.close()
+
+        with self.write_lock:
+            return call_blocking(work)
 
     def query_range(self, timeseries_id: str, start_time: float, end_time: float,
                    max_points: Optional[int] = None,
@@ -663,7 +677,10 @@ class TimeseriesDB:
         if tags is None:
             tags = []
 
-        with self.write_lock:
+        # SQLite runs on the thread pool, not the eventlet loop: a write that has to
+        # wait on another connection (e.g. a data-maintenance chunk) then delays only
+        # this request instead of freezing the whole server.
+        def work():
             conn = self._get_connection()
             try:
                 cursor = conn.cursor()
@@ -679,6 +696,9 @@ class TimeseriesDB:
                 return not existed
             finally:
                 conn.close()
+
+        with self.write_lock:
+            return call_blocking(work)
 
     def get_external_timeseries(self, timeseries_id: str) -> Optional[Dict[str, Any]]:
         """

@@ -1091,6 +1091,14 @@ C.registerCommands(() => {
     return cmds;
 });
 
+// After a node rename/merge (Data dialog): saved chart configs were remapped
+// to the new series ids; reload them and the series list, then redraw.
+window.onSeriesRenamed = async function () {
+    await loadAvailableTimeseries();
+    currentChartIds = [];
+    updateCharts(true);
+};
+
 function boot() {
     wireInputs();
     initCharts();

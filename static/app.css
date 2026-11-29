@@ -901,7 +901,8 @@ a {
     background: rgba(var(--accent-rgb), 0.1);
 }
 
-.btn.spinning .icon {
+.btn.spinning .icon,
+.icon.spin {
     animation: spin 0.8s linear infinite;
 }
 

@@ -1,0 +1,196 @@
+"""
+The Data dialog (static/data-manager.js) on the real charts.html in headless
+Chromium, against a stubbed /api/data/* that records every request: the
+rename/merge flow (autocomplete, server preview, confirm, job progress,
+chart remap), clearing a range, and retention editing.
+"""
+import json
+import pathlib
+import re
+import shutil
+
+import jinja2
+import pytest
+
+from tests.test_sortable import HELPERS, _run, _assert_all
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STATIC = ROOT / 'static'
+CHROMIUM = shutil.which('chromium') or shutil.which('chromium-browser')
+NOW = 1_795_000_000
+
+OLD = ['ab01_4_bme_temperature', 'ab01_4_bme_humidity']
+NEW = ['shop_bme_temperature', 'shop_bme_humidity']
+
+OVERVIEW = {
+    'stats': {OLD[0]: {'count': 700000, 'first': NOW - 200 * 86400, 'last': NOW - 86400},
+              OLD[1]: {'count': 700000, 'first': NOW - 200 * 86400, 'last': NOW - 86400},
+              NEW[0]: {'count': 5000, 'first': NOW - 86400, 'last': NOW},
+              NEW[1]: {'count': 5000, 'first': NOW - 86400, 'last': NOW},
+              'pi_cpu': {'count': 9000, 'first': NOW - 10 * 86400, 'last': NOW}},
+    'nodes': [
+        {'name': 'ab01-4', 'slug': 'ab01_4', 'series': OLD, 'count': 1400000, 'first': NOW - 200 * 86400, 'last': NOW - 86400, 'aliases': [], 'gateway': 'gw'},
+        {'name': 'Shop', 'slug': 'shop', 'series': NEW, 'count': 10000, 'first': NOW - 86400, 'last': NOW, 'aliases': ['ab01-4'], 'gateway': 'gw'},
+    ],
+    'external': {
+        OLD[0]: {'id': OLD[0], 'name': 'ab01-4 Temperature', 'units': '°F', 'tags': ['ab01-4']},
+        OLD[1]: {'id': OLD[1], 'name': 'ab01-4 Humidity', 'units': '%', 'tags': ['ab01-4']},
+        NEW[0]: {'id': NEW[0], 'name': 'Shop Temperature', 'units': '°F', 'tags': ['Shop']},
+        NEW[1]: {'id': NEW[1], 'name': 'Shop Humidity', 'units': '%', 'tags': ['Shop']},
+    },
+    'policies': {},
+    'disk': {'db_size': 3.4e9, 'free': 8e11, 'total': 1e12, 'backup_needs': 4.5e9, 'can_backup': True},
+    'backup': None, 'job': None,
+    'schedule': {'next_run': NOW + 3600, 'last_run': None},
+    'operations': [],
+}
+PLAN = {'from': 'ab01-4', 'to': 'Shop', 'merge_into_existing': True, 'samples': 1400000, 'overlap': 12, 'last_sample': NOW - 86400,
+        'problems': [], 'moves': [
+            {'from_id': OLD[0], 'to_id': NEW[0], 'from_name': 'ab01-4 Temperature', 'to_name': 'Shop Temperature', 'samples': 700000, 'overlap': 6, 'kind': 'merge'},
+            {'from_id': OLD[1], 'to_id': NEW[1], 'from_name': 'ab01-4 Humidity', 'to_name': 'Shop Humidity', 'samples': 700000, 'overlap': 6, 'kind': 'merge'}]}
+
+STUB = """
+<script>
+(function () {
+  const OV = __OV__, PLAN = __PLAN__, OLD = __OLD__, NEW = __NEW__;
+  function ok(body) {
+    return Promise.resolve({ok: true, status: 200, statusText: 'OK',
+      json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body))});
+  }
+  window.__req = [];
+  let jobPolls = 0, renamed = false;
+  window.fetch = function (url, opts) {
+    url = String(url).replace(/^[a-z]+:\\/\\/[^/]*/, '');
+    const path = url.split('?')[0];
+    const method = (opts && opts.method) || 'GET';
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    window.__req.push({method, path, url, body});
+    if (path === '/api/timeseries/list') return ok(Object.values(OV.external).concat([{id: 'pi_cpu', name: 'CPU', units: '%'}]));
+    if (path === '/api/timeseries/renames') return ok({renames: renamed ? [{seq: 1, old_id: OLD[0], new_id: NEW[0]}, {seq: 2, old_id: OLD[1], new_id: NEW[1]}] : []});
+    if (path === '/api/data/overview') return ok(OV);
+    if (path === '/api/data/rename/plan') return ok({success: true, plan: Object.assign({}, PLAN, {to: body.to})});
+    if (path === '/api/data/rename') return ok({success: true, job: {id: 'J1', status: 'running'}});
+    if (path === '/api/data/job/J1') {
+      jobPolls++;
+      const done = jobPolls >= 3;
+      if (done) renamed = true;
+      return ok({success: true, job: {id: 'J1', kind: 'rename', title: 'Merging ab01-4 → Shop', status: done ? 'done' : 'running',
+        result: done ? {moved: 1399988, dropped_duplicates: 12} : null,
+        steps: [{key: 'backup', label: 'Backing up the database', state: done || jobPolls > 1 ? 'done' : 'running', progress: jobPolls > 1 ? 1 : 0.5},
+                {key: 'work', label: 'Merging ab01-4 → Shop', state: done ? 'done' : jobPolls > 1 ? 'running' : 'pending', progress: done ? 1 : 0.4}]}});
+    }
+    if (path === '/api/data/clear/plan') return ok({success: true, samples: 4321});
+    if (path === '/api/data/clear') return ok({success: true, job: {id: 'J2', status: 'running'}});
+    if (path === '/api/data/job/J2') return ok({success: true, job: {id: 'J2', kind: 'clear', title: 'Clearing', status: 'done', result: {deleted: 4321}, steps: []}});
+    if (path === '/api/data/retention/preview') return ok({success: true, samples: body.policies['*'] ? 77 : 0, plan: body.policies['*'] ? [{series_id: OLD[0], samples: 77}] : []});
+    if (path === '/api/data/retention' && method === 'PUT') return ok({success: true, policies: body.policies});
+    if (path === '/api/timeseries/data/batch') return ok([]);
+    return Promise.reject(new TypeError('offline harness: ' + url));
+  };
+  localStorage.setItem('autoRefreshEnabled', 'false');
+  localStorage.setItem('chartConfigs', JSON.stringify([{id: 'c1', name: 'Shop temp', seriesIds: [OLD[0], 'pi_cpu'], colors: {[OLD[0]]: '#ff0000'}}]));
+  localStorage.setItem('selectedSensors', JSON.stringify([OLD[1], NEW[1], 'pi_cpu']));
+})();
+</script>
+"""
+
+TEST = r"""
+const req = (path, method) => window.__req.filter(r => r.path === path && (!method || r.method === method));
+const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await wait(40); } return false; };
+DataManager.open('nodes');
+await until(() => document.querySelector('.node-card'));
+const cards = Array.from(document.querySelectorAll('.node-card'));
+check('one card per node', cards.length === 2 && cards[0].dataset.node === 'ab01-4');
+check('summary shows totals', /1\.4M/.test(document.getElementById('data-summary').textContent), document.getElementById('data-summary').textContent);
+
+// --- rename ab01-4: autocomplete, preview, confirm, job, remap
+const card = cards[0];
+card.querySelector('.rename-btn').click();
+const input = card.querySelector('.rename-input');
+input.dispatchEvent(new Event('focus'));
+input.value = 'sh';
+input.dispatchEvent(new Event('input'));
+const sugg = Array.from(card.querySelectorAll('.suggest-item')).map(e => e.textContent);
+check('autocomplete offers existing nodes as merge targets', sugg.length === 1 && /Shop/.test(sugg[0]) && /merge/.test(sugg[0]), sugg);
+card.querySelector('.suggest-item').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+await until(() => card.querySelector('.plan-row'));
+check('picking fills the name and asks the server for a plan', input.value === 'Shop' && req('/api/data/rename/plan').some(r => r.body.from === 'ab01-4' && r.body.to === 'Shop'));
+check('preview lists every series move', card.querySelectorAll('.plan-row').length === 2 && /merge/.test(card.querySelector('.plan-row').textContent));
+check('preview explains the overlap rule', /12 samples share a timestamp with Shop/.test(card.textContent));
+const go = Array.from(card.querySelectorAll('.rename-actions .btn')).find(b => /Merge into Shop/.test(b.textContent));
+check('backup is on by default', card.querySelector('.backup-check input').checked);
+go.click();
+await until(() => Cockpit.isModalOpen('confirmModal'));
+check('asks for confirmation before changing anything', req('/api/data/rename').length === 0);
+document.getElementById('confirm-ok').click();
+await until(() => req('/api/data/rename').length);
+check('merge request carries the backup choice', req('/api/data/rename')[0].body.backup === true && req('/api/data/rename')[0].body.to === 'Shop');
+await until(() => document.querySelector('#data-job .job-step'));
+check('job progress shows the backup and work steps', document.querySelectorAll('#data-job .job-step').length === 2);
+await until(() => /Finished/.test(document.getElementById('data-job').textContent), 8000);
+await until(() => req('/api/timeseries/renames').length >= 2);
+await wait(150);
+const charts = JSON.parse(localStorage.getItem('chartConfigs'));
+check('charts follow the rename (ids + colors)', JSON.stringify(charts[0].seriesIds) === JSON.stringify([__NEW0__, 'pi_cpu'])
+  && charts[0].colors[__NEW0__] === '#ff0000' && !(__OLD0__ in charts[0].colors), charts[0]);
+check('sensor picks follow the rename without duplicates', localStorage.getItem('selectedSensors') === JSON.stringify([__NEW1__, 'pi_cpu']),
+  localStorage.getItem('selectedSensors'));
+check('the rename log is applied once per device', localStorage.getItem('cockpit.renames.seq') === '2');
+
+// --- series tab: select, clear older than 6 months
+document.querySelector('#data-tabs [data-tab="series"]').click();
+await until(() => document.querySelector('.series-row:not(.series-header)'));
+const row = Array.from(document.querySelectorAll('.series-row:not(.series-header)')).find(r => r.textContent.includes(__OLD1__));
+row.querySelector('input').click();
+check('selecting shows the selection bar', !document.querySelector('.selection-bar').hidden);
+Array.from(document.querySelectorAll('.selection-bar .btn')).find(b => /Clear a range/.test(b.textContent)).click();
+Array.from(document.querySelectorAll('.clear-presets button')).find(b => b.textContent === '6 months').click();
+await until(() => /Deletes 4,321 samples/.test(document.querySelector('.clear-drawer').textContent));
+const cp = req('/api/data/clear/plan').slice(-1)[0];
+check('clear preview asks for exactly that range', cp.body.series_ids.length === 1 && cp.body.start === null
+  && Math.abs(cp.body.end - (Date.now() / 1000 - 182 * 86400)) < 60, cp.body);
+Array.from(document.querySelectorAll('.clear-drawer .btn')).find(b => /Delete/.test(b.textContent)).click();
+await until(() => Cockpit.isModalOpen('confirmModal'));
+document.getElementById('confirm-ok').click();
+await until(() => req('/api/data/clear').length);
+check('clear runs only after confirmation', req('/api/data/clear').length === 1 && req('/api/data/clear')[0].body.backup === true);
+
+// --- retention: default 1 year, preview, save
+await wait(300);
+document.querySelector('#data-tabs [data-tab="retention"]').click();
+await until(() => document.querySelector('.retention-seg'));
+Array.from(document.querySelector('.retention-seg').querySelectorAll('button')).find(b => b.textContent === '1 year').click();
+await until(() => /deletes 77 samples/.test(document.querySelector('.retention-preview').textContent));
+check('preview shows what the policy would delete', true);
+check('nothing saved by previewing', req('/api/data/retention', 'PUT').length === 0);
+Array.from(document.querySelectorAll('.rename-actions .btn')).find(b => /Save policy/.test(b.textContent)).click();
+await until(() => req('/api/data/retention', 'PUT').length);
+check('save sends the policy', JSON.stringify(req('/api/data/retention', 'PUT')[0].body.policies) === '{"*":365}',
+  req('/api/data/retention', 'PUT')[0].body);
+"""
+
+
+def _render(tmp_path):
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / 'templates')))
+    html = env.get_template('charts.html').render(
+        versioned_static=lambda f: (STATIC / f).as_uri(),
+        url_for=lambda *a, **k: (STATIC / k.get('filename', '')).as_uri(),
+        server_hostname='testhost')
+    subs = {'OV': OVERVIEW, 'PLAN': PLAN, 'OLD': OLD, 'NEW': NEW,
+            'NEW0': NEW[0], 'NEW1': NEW[1], 'OLD0': OLD[0], 'OLD1': OLD[1]}
+    stub, test = STUB, TEST
+    for k, v in subs.items():
+        stub = stub.replace(f'__{k}__', json.dumps(v))
+        test = test.replace(f'__{k}__', json.dumps(v))
+    html = html.replace('<head>', '<head>' + stub + HELPERS, 1)
+    html = html.replace('</body>', f'<script>window.addEventListener("load", () => setTimeout(async () => {{\n'
+                                   f'try {{ {test} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
+                                   f'finish(); }}, 1500));</script></body>', 1)
+    page = tmp_path / 'charts.html'
+    page.write_text(html)
+    return page
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_data_dialog_flows(tmp_path):
+    _assert_all(_run(_render(tmp_path), 1440, 2000))

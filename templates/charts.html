@@ -13,6 +13,7 @@
             <p class="page-subtitle" id="charts-subtitle">Time-series history from the server and remote sensors</p>
         </div>
         <div class="page-head-actions">
+            <button type="button" class="btn" id="data-manager-btn" onclick="DataManager.open()"><svg class="icon"><use href="#i-database"/></svg>Data</button>
             <button type="button" class="btn manage-charts-btn" onclick="openManageChartsModal()"><svg class="icon"><use href="#i-pencil"/></svg>Manage charts</button>
             <button type="button" class="btn btn-primary" onclick="openManageChartsModal(true)"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
         </div>
@@ -60,6 +61,30 @@
 {% endblock %}
 
 {% block modals %}
+    <!-- Data management (static/data-manager.js) -->
+    <div id="dataModal" class="modal modal-wide data-modal" role="dialog" aria-modal="true" aria-labelledby="data-title">
+        <div class="modal-content data-panel">
+            <div class="modal-header">
+                <span class="icon-chip accent"><svg class="icon"><use href="#i-database"/></svg></span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="data-title">Data management</span>
+                    <span class="modal-subtitle" id="data-subtitle">Rename and merge nodes, clear ranges, retention</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-icon btn-sm" id="data-refresh" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('dataModal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="data-summary" id="data-summary"></div>
+            <div class="settings-tabs data-tabs" role="tablist" id="data-tabs">
+                <button type="button" role="tab" data-tab="nodes">Nodes</button>
+                <button type="button" role="tab" data-tab="series">Series</button>
+                <button type="button" role="tab" data-tab="retention">Retention</button>
+                <button type="button" role="tab" data-tab="activity">Activity &amp; backups</button>
+            </div>
+            <div class="data-job" id="data-job" hidden></div>
+            <div class="modal-body data-body" id="data-body"></div>
+        </div>
+    </div>
+
     <!-- Manage Charts Modal -->
     <div id="manage-charts-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="manage-charts-title">
         <div class="modal-content manage-charts-modal-content">
@@ -116,4 +141,5 @@
 
 {% block scripts %}
     <script defer src="{{ versioned_static('charts.js') }}"></script>
+    <script defer src="{{ versioned_static('data-manager.js') }}"></script>
 {% endblock %}

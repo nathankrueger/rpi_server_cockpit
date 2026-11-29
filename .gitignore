@@ -12,3 +12,5 @@ config/claude_usage_config.json
 *.db-wal
 ui_state.json
 ui_state.json.tmp
+timeseries.journal.jsonl
+timeseries.journal.jsonl.tmp

@@ -93,6 +93,12 @@ start_all_background_threads()
 from timeseries import start_collector
 start_collector()
 
+# Data management: resume any operation a crash interrupted, then run the
+# nightly retention schedule (timeseries/data_jobs.py)
+from timeseries.data_jobs import start_data_maintenance  # noqa: E402
+from timeseries.data_routes import get_runner  # noqa: E402
+start_data_maintenance(get_runner())
+
 
 def create_app():
     """WSGI application wrapper for gunicorn deployment."""
