@@ -858,26 +858,6 @@
     background: var(--surface-2);
 }
 
-.chip-search {
-    position: relative;
-    flex: 1 1 180px;
-    min-width: 140px;
-}
-
-.chip-search .icon {
-    position: absolute;
-    left: 9px;
-    top: 7px;
-    width: 14px;
-    height: 14px;
-    color: var(--text-3);
-    pointer-events: none;
-}
-
-.chip-search .input {
-    padding-left: 29px;
-}
-
 .logs-toolbar .select {
     width: auto;
 }

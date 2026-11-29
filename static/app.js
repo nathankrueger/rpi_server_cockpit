@@ -1171,7 +1171,7 @@
     const SCROLL_FADE_SELECTOR = [
         '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
         '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
-        '.search-results', '.charts-list', '.rename-suggest',
+        '.search-results', '.charts-list', '.rename-suggest', '.series-rows',
     ].join(',');
     const scrollFades = (function () {
         const attached = new WeakSet();

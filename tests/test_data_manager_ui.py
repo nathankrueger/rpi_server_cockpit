@@ -141,6 +141,14 @@ check('the rename log is applied once per device', localStorage.getItem('cockpit
 // --- series tab: select, clear older than 6 months
 document.querySelector('#data-tabs [data-tab="series"]').click();
 await until(() => document.querySelector('.series-row:not(.series-header)'));
+const rowsBox = document.querySelector('.series-rows');
+check('series rows are their own scroll region under a fixed header', getComputedStyle(rowsBox).overflowY === 'auto'
+  && !rowsBox.contains(document.querySelector('.series-header')),
+  [getComputedStyle(rowsBox).overflowY, rowsBox.contains(document.querySelector('.series-header'))]);
+const sIcon = document.querySelector('.series-toolbar .chip-search .icon').getBoundingClientRect();
+const sInput = document.querySelector('.series-toolbar .chip-search .input').getBoundingClientRect();
+check('search icon sits inside the field', sIcon.top > sInput.top && sIcon.bottom < sInput.bottom && sIcon.left > sInput.left,
+  [sIcon.top, sIcon.bottom, sInput.top, sInput.bottom]);
 const row = Array.from(document.querySelectorAll('.series-row:not(.series-header)')).find(r => r.textContent.includes(__OLD1__));
 row.querySelector('input').click();
 check('selecting shows the selection bar', !document.querySelector('.selection-bar').hidden);

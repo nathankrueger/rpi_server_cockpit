@@ -1194,6 +1194,29 @@ input[type="range"] {
 }
 
 /* Chip / badge */
+/* Search field with a leading icon (dashboard logs, Data dialog). Shared:
+   page stylesheets aren't loaded on every page. Icon centered on any input height. */
+.chip-search {
+    position: relative;
+    flex: 1 1 180px;
+    min-width: 140px;
+}
+
+.chip-search .icon {
+    position: absolute;
+    left: 9px;
+    top: 50%;
+    translate: 0 -50%;
+    width: 14px;
+    height: 14px;
+    color: var(--text-3);
+    pointer-events: none;
+}
+
+.chip-search .input {
+    padding-left: 29px;
+}
+
 .chip {
     display: inline-flex;
     align-items: center;

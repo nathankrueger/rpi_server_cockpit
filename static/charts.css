@@ -943,7 +943,8 @@ button.error-message {
 }
 
 .series-toolbar .chip-search {
-    flex: 0 1 320px;
+    flex: 1 1 260px;
+    max-width: 360px;
 }
 
 .selection-bar {
@@ -990,12 +991,29 @@ button.error-message {
     width: auto;
 }
 
+/* Fills what's left of the (fixed-height) dialog body and scrolls its rows;
+   never below 240px, so an open clear drawer makes the body scroll instead. */
 .series-table {
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 240px;
     border-radius: var(--radius);
     border: 1px solid var(--divider);
     overflow: hidden;
+}
+
+.series-rows {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.series-empty {
+    padding: 28px 12px;
+    text-align: center;
+    font-size: 13px;
 }
 
 .series-row {

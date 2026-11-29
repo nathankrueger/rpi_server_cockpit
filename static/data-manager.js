@@ -308,7 +308,12 @@
         const ids = Object.keys(Object.assign({}, stats, overview.external || {}));
         const search = h('input.input', { type: 'search', placeholder: 'Filter series…', 'aria-label': 'Filter series' });
         const selected = new Set();
-        const list = h('div.series-table', { role: 'table' });
+        // Header stays put; only the rows scroll (and fill the dialog's height)
+        const rows = h('div.series-rows', { role: 'rowgroup' });
+        const list = h('div.series-table', { role: 'table' },
+            h('div.series-row.series-header', { role: 'row' },
+                h('span'), h('span', { text: 'Series' }), h('span', { text: 'Samples' }), h('span', { text: 'History' }), h('span', { text: 'Keeps' })),
+            rows);
         const bar = h('div.selection-bar', { hidden: true });
         const drawer = h('div.clear-drawer', { hidden: true });
         const nodeOf = (id) => {
@@ -325,16 +330,16 @@
             .filter(id => !q || `${seriesName(id)} ${id} ${nodeOf(id) || ''}`.toLowerCase().includes(q))
             .sort((a, b) => seriesName(a).localeCompare(seriesName(b)));
         const draw = () => {
-            C.clear(list);
-            list.appendChild(h('div.series-row.series-header', { role: 'row' },
-                h('span'), h('span', { text: 'Series' }), h('span', { text: 'Samples' }), h('span', { text: 'History' }), h('span', { text: 'Keeps' })));
+            C.clear(rows);
             const q = search.value.trim().toLowerCase();
-            rowsFor(q).forEach(id => {
+            const shown = rowsFor(q);
+            if (!shown.length) rows.appendChild(h('div.series-empty.subtle', { text: q ? `No series match “${search.value.trim()}”` : 'No series yet' }));
+            shown.forEach(id => {
                 const st = stats[id] || { count: 0 };
                 const cb = h('input', { type: 'checkbox', 'aria-label': `Select ${seriesName(id)}` });
                 cb.checked = selected.has(id);
                 cb.addEventListener('change', () => { if (cb.checked) selected.add(id); else selected.delete(id); updateBar(); });
-                list.appendChild(h('label.series-row', { role: 'row' },
+                rows.appendChild(h('label.series-row', { role: 'row' },
                     cb,
                     h('span.series-cell',
                         h('span.series-name', { text: seriesName(id) }),
