@@ -4,6 +4,12 @@
    ========================================================================== */
 
 /* ------------------------------------------------------------ page head */
+.health-strip .hv {
+    display: inline-block;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
 .health-strip .chip {
     flex: 0 0 auto;
     max-width: none;

@@ -1655,6 +1655,46 @@ function updateInternetUI(isConnected) {
     }
 }
 
+/**
+ * Health chips whose numbers change every couple of seconds (CPU, RAM, ...).
+ * Each value sits in its own right-aligned, tabular-digit span whose
+ * min-width is measured from the widest value it can show ("100%", "199°F")
+ * in the chip's real font, so the chip — and every chip after it — stops
+ * shifting as digits come and go. Re-measured when the theme (font) changes.
+ */
+function setHealthValues(id, label, values, sev) {
+    const chip = document.getElementById(id);
+    if (!chip) return;
+    chip.className = `chip chip-lg ${sev || ''}`;
+    const text = chip.querySelector('.health-text');
+    const parts = values.filter(Boolean);
+    const signature = `${label}|${parts.map(p => p.widest + (p.sep || '')).join('|')}`;
+    if (text.dataset.signature !== signature) {
+        text.dataset.signature = signature;
+        C.clear(text).append(label, ' ');
+        parts.forEach(p => {
+            if (p.sep) text.append(h('span.hv-sep', { text: p.sep }));
+            text.append(h('span.hv', { dataset: { widest: p.widest } }));
+        });
+        reserveHealthWidths(text);
+    }
+    text.querySelectorAll('.hv').forEach((el, i) => {
+        if (el.textContent !== parts[i].text) el.textContent = parts[i].text;
+    });
+}
+
+function reserveHealthWidths(root) {
+    (root || document).querySelectorAll('.health-strip .hv').forEach(el => {
+        const probe = h('span.hv', { text: el.dataset.widest, style: { position: 'absolute', visibility: 'hidden', minWidth: '0' } });
+        el.parentElement.appendChild(probe);
+        el.style.minWidth = `${Math.ceil(probe.getBoundingClientRect().width)}px`;
+        probe.remove();
+    });
+}
+
+document.addEventListener('cockpit:theme', () => reserveHealthWidths());
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => reserveHealthWidths());
+
 function updateDocumentTitle() {
     const host = (lastStats && lastStats.hostname) || document.getElementById('hostname-title').textContent;
     const visible = servicesConfig.filter(s => s.enabled !== false);
@@ -1795,20 +1835,23 @@ function handleSystemStatsUpdate(stats) {
     if (stats.top_cpu_processes) updateTopCpuProcesses(stats.top_cpu_processes);
 
     // page-head health chips + section summary
-    const setHealth = (id, text, sev) => {
-        const chip = document.getElementById(id);
-        if (!chip) return;
-        chip.className = `chip chip-lg ${sev || ''}`;
-        setText(chip.querySelector('.health-text'), text);
-    };
+    const ramSev = C.severity(stats.ram_percent, 80, 92);
+    const diskSev = C.severity(stats.disk_percent, 80, 92);
     if (stats.cpu_percent !== undefined) {
-        const t = (cpuTemp !== null && cpuTemp !== undefined) ? ` · ${Math.round(cpuTemp)}°F` : '';
         const sev = C.severity(stats.cpu_percent, 75, 92);
         const tsev = tempColorClass(cpuTemp);
-        setHealth('health-cpu', `CPU ${Math.round(stats.cpu_percent)}%${t}`, (sev === 'bad' || tsev === 'bad') ? 'bad' : (sev === 'warn' || tsev === 'warn') ? 'warn' : '');
+        const hasTemp = cpuTemp !== null && cpuTemp !== undefined;
+        setHealthValues('health-cpu', 'CPU', [
+            { text: `${Math.round(stats.cpu_percent)}%`, widest: '100%' },
+            hasTemp ? { text: `${Math.round(cpuTemp)}°F`, widest: '199°F', sep: ' · ' } : null,
+        ], (sev === 'bad' || tsev === 'bad') ? 'bad' : (sev === 'warn' || tsev === 'warn') ? 'warn' : '');
     }
-    if (stats.ram_percent !== undefined) setHealth('health-mem', `RAM ${Math.round(stats.ram_percent)}%`, C.severity(stats.ram_percent, 80, 92) === 'ok' ? '' : C.severity(stats.ram_percent, 80, 92));
-    if (stats.disk_percent !== undefined) setHealth('health-disk', `Disk ${Math.round(stats.disk_percent)}%`, C.severity(stats.disk_percent, 80, 92) === 'ok' ? '' : C.severity(stats.disk_percent, 80, 92));
+    if (stats.ram_percent !== undefined) {
+        setHealthValues('health-mem', 'RAM', [{ text: `${Math.round(stats.ram_percent)}%`, widest: '100%' }], ramSev === 'ok' ? '' : ramSev);
+    }
+    if (stats.disk_percent !== undefined) {
+        setHealthValues('health-disk', 'Disk', [{ text: `${Math.round(stats.disk_percent)}%`, widest: '100%' }], diskSev === 'ok' ? '' : diskSev);
+    }
     if (stats.uptime) setText('system-summary', `Up ${stats.uptime}`);
 }
 
