@@ -98,13 +98,6 @@
       "group": "Node Control"
     },
     {
-      "name": "reboot",
-      "display_name": "Reboot",
-      "script_path": "./automation_scripts/reboot.sh",
-      "enabled": true,
-      "group": "System Control"
-    },
-    {
       "name": "update_os",
       "display_name": "Update OS",
       "script_path": "./automation_scripts/update_os.sh",
@@ -124,13 +117,6 @@
       "script_path": "./automation_scripts/proc_list.sh",
       "enabled": true,
       "group": "Diagnostic"
-    },
-    {
-      "name": "restart_webserver",
-      "display_name": "Restart Webserver",
-      "script_path": "./automation_scripts/restart_webserver.sh",
-      "enabled": true,
-      "group": "System Control"
     }
   ]
 }

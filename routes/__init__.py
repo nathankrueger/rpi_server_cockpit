@@ -10,6 +10,7 @@ from .remote_machines_api import remote_machines_bp
 from .devices_api import devices_bp
 from .claude_api import claude_bp
 from .ui_state_api import ui_state_bp
+from .server_api import server_bp
 
 # Methods that never change state, so they need no cross-site check.
 _SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
@@ -50,3 +51,4 @@ def register_blueprints(app):
     app.register_blueprint(devices_bp)
     app.register_blueprint(claude_bp)
     app.register_blueprint(ui_state_bp)
+    app.register_blueprint(server_bp)

@@ -77,6 +77,9 @@
             <button type="button" class="btn btn-ghost palette-trigger" id="palette-btn" title="Search actions (Ctrl+K)" aria-label="Search actions">
                 <svg class="icon"><use href="#i-search"/></svg><span class="palette-trigger-label">Search</span><kbd>⌘K</kbd>
             </button>
+            <button type="button" class="btn btn-ghost btn-icon" id="power-btn" title="Server: restart, update, reboot" aria-label="Server controls">
+                <svg class="icon"><use href="#i-power"/></svg>
+            </button>
             <button type="button" class="btn btn-ghost btn-icon" id="customize-btn" title="Customize layout" aria-label="Customize layout" aria-pressed="false">
                 <svg class="icon"><use href="#i-layout"/></svg>
             </button>
@@ -178,6 +181,70 @@
                 <button type="button" class="btn" onclick="closeSettingsModal()">Close</button>
                 {% block settings_save %}{% endblock %}
             </div>
+        </div>
+    </div>
+
+    <!-- Server controls (Cockpit.server): restart / update the webserver, reboot the host -->
+    <div id="serverModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="server-title">
+        <div class="modal-content server-panel">
+            <div class="modal-header">
+                <span class="icon-chip accent"><svg class="icon"><use href="#i-server"/></svg></span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="server-title">{{ server_hostname or 'Server' }}</span>
+                    <span class="modal-subtitle" id="server-subtitle">Server controls</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('serverModal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="modal-body">
+                <div class="server-stats">
+                    <div class="server-stat"><span class="stat-label">Webserver up</span><span class="server-stat-val tnum" id="srv-web-up">—</span></div>
+                    <div class="server-stat"><span class="stat-label">Host up</span><span class="server-stat-val tnum" id="srv-host-up">—</span></div>
+                    <div class="server-stat"><span class="stat-label">Version</span><span class="server-stat-val mono" id="srv-version">—</span></div>
+                </div>
+                <div class="server-version-line" id="srv-version-line"></div>
+
+                <div class="power-actions">
+                    <div class="power-action">
+                        <span class="power-icon"><svg class="icon"><use href="#i-refresh"/></svg></span>
+                        <div class="power-text">
+                            <span class="power-title">Restart webserver</span>
+                            <span class="power-desc">Restarts the dashboard service. Back in a few seconds; nothing else on the Pi is touched.</span>
+                        </div>
+                        <button type="button" class="btn" id="srv-restart-btn"><svg class="icon"><use href="#i-refresh"/></svg>Restart</button>
+                    </div>
+
+                    <div class="power-action">
+                        <span class="power-icon accent"><svg class="icon"><use href="#i-download"/></svg></span>
+                        <div class="power-text">
+                            <span class="power-title">Update &amp; restart webserver</span>
+                            <span class="power-desc" id="srv-update-status">Pulls the latest code from git (fast-forward only), then restarts.</span>
+                            <div class="update-list" id="srv-update-list" hidden></div>
+                        </div>
+                        <button type="button" class="btn btn-primary" id="srv-update-btn"><svg class="icon"><use href="#i-download"/></svg>Update</button>
+                    </div>
+
+                    <div class="power-action danger">
+                        <span class="power-icon bad"><svg class="icon"><use href="#i-power"/></svg></span>
+                        <div class="power-text">
+                            <span class="power-title">Restart host</span>
+                            <span class="power-desc">Reboots {{ server_hostname or 'the Pi' }}. Every service, share and remote connection drops for about a minute.</span>
+                        </div>
+                        <button type="button" class="btn btn-danger" id="srv-reboot-btn"><svg class="icon"><use href="#i-power"/></svg>Restart…</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Full-screen progress while the webserver / host restarts -->
+    <div id="powerOverlay" class="power-overlay" role="alertdialog" aria-modal="true" aria-live="polite" aria-labelledby="power-overlay-title">
+        <div class="power-card">
+            <div class="power-ring" id="power-ring"><svg class="icon"><use href="#i-power" id="power-ring-icon"/></svg></div>
+            <h2 class="power-overlay-title" id="power-overlay-title">Restarting</h2>
+            <p class="power-overlay-detail" id="power-overlay-detail"></p>
+            <ol class="power-steps" id="power-steps"></ol>
+            <div class="power-elapsed tnum" id="power-elapsed">0:00</div>
+            <button type="button" class="btn btn-sm" id="power-reload-btn" hidden><svg class="icon"><use href="#i-refresh"/></svg>Reload now</button>
         </div>
     </div>
 

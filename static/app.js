@@ -1021,6 +1021,7 @@
     function wireShell() {
         const custBtn = document.getElementById('customize-btn');
         if (custBtn) custBtn.addEventListener('click', () => setEditing(!isEditing()));
+        server.wire();
         const palBtn = document.getElementById('palette-btn');
         if (palBtn) palBtn.addEventListener('click', openPalette);
         const done = document.getElementById('edit-done-btn');
@@ -1032,6 +1033,262 @@
         });
         wireAppearancePanel();
     }
+
+    // ------------------------------------------------------ server controls
+    /**
+     * Header power button → Server dialog: restart the webserver, update it
+     * (git pull --ff-only) and restart, or reboot the host (always confirmed).
+     * While it restarts, a full-screen overlay polls /api/server/info until a
+     * *new* webserver process (or a new boot) answers, then reloads the page.
+     */
+    const server = (function () {
+        let info = null;
+        let updateState = null;
+        let busy = false;
+        const $ = (id) => document.getElementById(id);
+
+        function hostName() {
+            const t = $('hostname-title');
+            return (t && t.textContent.trim()) || 'the server';
+        }
+
+        async function loadInfo() {
+            try { info = await fetchJSON('/api/server/info', { cache: 'no-store' }, 8000); } catch (e) { info = null; }
+            renderInfo();
+            return info;
+        }
+
+        function renderInfo() {
+            const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+            if (!info) {
+                ['srv-web-up', 'srv-host-up', 'srv-version'].forEach(id => set(id, '—'));
+                return;
+            }
+            set('srv-web-up', formatDuration(info.now - info.webserver_started));
+            set('srv-host-up', formatDuration(info.now - info.host_booted));
+            const g = info.git || {};
+            const line = $('srv-version-line');
+            if (line) clear(line);
+            if (g.error || !g.commit) {
+                set('srv-version', '—');
+                if (line) line.appendChild(h('span', { text: g.error ? `git: ${g.error}` : '' }));
+                return;
+            }
+            set('srv-version', g.commit.hash);
+            set('server-subtitle', `${g.branch} · ${info.service_unit}`);
+            if (line) {
+                line.append(
+                    h('span', { text: `“${g.commit.subject}”` }),
+                    h('span', { text: formatAgo(g.commit.time * 1000) }));
+                if (g.dirty) line.appendChild(h('span.chip.warn', { title: 'Tracked files have uncommitted changes' }, 'local changes'));
+                if (g.ahead) line.appendChild(h('span.chip.info', { title: 'Commits on this Pi that are not on the remote' }, `${g.ahead} unpushed`));
+            }
+        }
+
+        async function checkUpdates() {
+            updateState = null;
+            renderUpdate();
+            try {
+                updateState = await postJSON('/api/server/check_updates', {}, 70000);
+            } catch (e) {
+                updateState = { error: e.message };
+            }
+            renderUpdate();
+        }
+
+        function renderUpdate() {
+            const status = $('srv-update-status');
+            const list = $('srv-update-list');
+            const btn = $('srv-update-btn');
+            if (!status || !list || !btn) return;
+            clear(status);
+            clear(list);
+            list.hidden = true;
+            btn.disabled = false;
+            const label = (text) => { clear(btn).append(icon('download'), text); };
+            if (!updateState) {
+                status.append('Checking for updates…');
+                label('Update');
+                return;
+            }
+            if (updateState.error) {
+                status.append(`Couldn’t check for updates: ${updateState.error}`);
+                label('Update');
+                return;
+            }
+            const n = updateState.behind || 0;
+            if (n > 0) {
+                status.append(h('span.chip.accent', `${n} update${n === 1 ? '' : 's'} available`), ' Pulls them (fast-forward only), then restarts.');
+                (updateState.incoming || []).forEach(c => list.appendChild(h('div.update-commit', { title: `${c.subject} — ${c.author}` },
+                    h('code', { text: c.hash }), h('span', { text: c.subject }), h('time', { text: formatAgo(c.time * 1000) }))));
+                list.hidden = !(updateState.incoming || []).length;
+                label('Update & restart');
+            } else {
+                status.append(h('span.chip.ok', icon('check'), 'Up to date'), ' Nothing new on the remote.');
+                label('Update');
+                btn.disabled = true;
+            }
+            if (updateState.dirty) {
+                status.append(h('div.hint', { text: 'This checkout has uncommitted changes; git will refuse a pull that would overwrite them.' }));
+            }
+        }
+
+        function open() {
+            openModal('serverModal');
+            loadInfo();
+            checkUpdates();
+        }
+
+        function setBusy(btn, on) {
+            if (!btn) return;
+            btn.classList.toggle('spinning', on);
+            btn.disabled = on;
+        }
+
+        async function restart(update) {
+            if (busy) return;
+            busy = true;
+            const btn = $(update ? 'srv-update-btn' : 'srv-restart-btn');
+            setBusy(btn, true);
+            const before = info || await loadInfo();
+            try {
+                const res = await postJSON('/api/server/restart', { update: !!update }, 600000);
+                closeModal('serverModal');
+                let detail = '';
+                const u = res.update;
+                if (u) {
+                    detail = u.updated
+                        ? `Updated ${u.from} → ${u.to} · ${u.commits.length} commit${u.commits.length === 1 ? '' : 's'}${u.requirements_installed ? ' · dependencies installed' : ''}`
+                        : 'Already up to date — restarting anyway.';
+                }
+                overlay({ kind: update ? 'update' : 'restart', before, detail, unitChanged: !!(u && u.unit_changed) });
+            } catch (e) {
+                toast(`Couldn’t ${update ? 'update' : 'restart'} the webserver: ${e.message}`, 'error', 9000);
+            } finally {
+                busy = false;
+                setBusy(btn, false);
+                if (update) renderUpdate();
+            }
+        }
+
+        async function reboot() {
+            if (busy) return;
+            const host = hostName();
+            const ok = await confirmDialog({
+                title: `Restart ${host}?`,
+                body: `The Raspberry Pi reboots now. Every service, network share and remote connection, including this dashboard, goes offline for about a minute.`,
+                confirmLabel: 'Restart host',
+            });
+            if (!ok) return;
+            busy = true;
+            const before = info || await loadInfo();
+            try {
+                await postJSON('/api/server/reboot', { confirm: 'reboot' }, 15000);
+                closeModal('serverModal');
+                overlay({ kind: 'reboot', before });
+            } catch (e) {
+                toast(`Couldn’t restart ${host}: ${e.message}`, 'error', 9000);
+            } finally {
+                busy = false;
+            }
+        }
+
+        const KINDS = {
+            restart: { title: 'Restarting webserver', steps: ['Restart requested', 'Webserver restarting', 'Back online'], icon: 'refresh', slowAfter: 45 },
+            update: { title: 'Updating webserver', steps: ['Code updated', 'Webserver restarting', 'Back online'], icon: 'download', slowAfter: 60 },
+            reboot: { title: null, steps: ['Shutting down', 'Booting up', 'Back online'], icon: 'power', slowAfter: 240 },
+        };
+
+        function overlay({ kind, before, detail, unitChanged }) {
+            const cfg = KINDS[kind];
+            const root = $('powerOverlay');
+            const ring = $('power-ring');
+            const stepsEl = $('power-steps');
+            const title = $('power-overlay-title');
+            const detailEl = $('power-overlay-detail');
+            const elapsedEl = $('power-elapsed');
+            const reloadBtn = $('power-reload-btn');
+            root.classList.toggle('is-reboot', kind === 'reboot');
+            ring.classList.remove('done');
+            clear(ring).appendChild(icon(cfg.icon));
+            title.textContent = cfg.title || `Restarting ${hostName()}`;
+            detailEl.textContent = detail || (kind === 'reboot' ? 'This usually takes about a minute.' : 'Back in a few seconds.');
+            reloadBtn.hidden = true;
+            reloadBtn.onclick = () => location.reload();
+            clear(stepsEl);
+            const steps = cfg.steps.map(text => {
+                const li = h('li', h('span.step-dot', icon('check')), h('span', { text }));
+                stepsEl.appendChild(li);
+                return li;
+            });
+            const setStep = (i) => steps.forEach((li, j) => {
+                li.classList.toggle('done', j < i);
+                li.classList.toggle('active', j === i);
+            });
+            // the update already happened; a reboot is "shutting down" until the server stops answering
+            setStep(kind === 'reboot' ? 0 : 1);
+            root.classList.add('open');
+            document.body.style.overflow = 'hidden';
+            setConnection('connecting', kind === 'reboot' ? 'Rebooting…' : 'Restarting…');
+
+            const started = Date.now();
+            const tick = setInterval(() => {
+                const s = Math.floor((Date.now() - started) / 1000);
+                elapsedEl.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+                if (s >= cfg.slowAfter && reloadBtn.hidden) {
+                    reloadBtn.hidden = false;
+                    detailEl.textContent = 'This is taking longer than usual. It may still be coming up — or reload to check.';
+                }
+            }, 1000);
+
+            let sawDown = false;
+            const isBack = (now) => {
+                if (!now) return false;
+                if (!before) return sawDown;
+                return kind === 'reboot'
+                    ? now.host_booted > before.host_booted + 5
+                    : now.webserver_started > before.webserver_started + 0.5;
+            };
+            const poll = async () => {
+                let now = null;
+                try {
+                    now = await fetchJSON('/api/server/info', { cache: 'no-store' }, 2500);
+                } catch (e) {
+                    if (!sawDown) {
+                        sawDown = true;
+                        if (kind === 'reboot') setStep(1);
+                    }
+                }
+                if (isBack(now)) {
+                    clearInterval(tick);
+                    setStep(steps.length);
+                    ring.classList.add('done');
+                    clear(ring).appendChild(icon('check'));
+                    title.textContent = 'Back online';
+                    detailEl.textContent = unitChanged
+                        ? 'Reloading… Note: the systemd unit changed; run scripts/service_mod.sh --install to apply it.'
+                        : 'Reloading…';
+                    setTimeout(() => location.reload(), unitChanged ? 4000 : 900);
+                    return;
+                }
+                setTimeout(poll, 1000);
+            };
+            setTimeout(poll, 1200);
+        }
+
+        function wire() {
+            const pb = $('power-btn');
+            if (pb) pb.addEventListener('click', open);
+            const r = $('srv-restart-btn');
+            if (r) r.addEventListener('click', () => restart(false));
+            const u = $('srv-update-btn');
+            if (u) u.addEventListener('click', () => restart(true));
+            const b = $('srv-reboot-btn');
+            if (b) b.addEventListener('click', reboot);
+        }
+
+        return { open, restart, reboot, wire, loadInfo };
+    })();
 
     // ------------------------------------------------------ command palette
     /**
@@ -1068,6 +1325,10 @@
             { group: 'Appearance', title: 'Theme: Auto (follow system)', icon: 'sliders', run: theme('auto') },
             { group: 'Appearance', title: 'Theme: Matrix', icon: 'terminal', keywords: 'green rain classic', run: theme('matrix') },
             { group: 'Settings', title: 'Open settings', icon: 'sliders', run: () => window.openSettingsModal() },
+            { group: 'Server', title: 'Restart webserver', icon: 'refresh', keywords: 'dashboard service reload', run: () => server.restart(false) },
+            { group: 'Server', title: 'Update & restart webserver', icon: 'download', keywords: 'git pull upgrade', run: () => server.restart(true) },
+            { group: 'Server', title: 'Restart host…', icon: 'power', danger: true, keywords: 'reboot pi', run: () => server.reboot() },
+            { group: 'Server', title: 'Server info & updates', icon: 'server', keywords: 'version commit uptime', run: () => server.open() },
         ];
     }
 
@@ -1224,7 +1485,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette,
+        registerCommands, openPalette, server,
         sync, ready: sync.ready,
     };
 
