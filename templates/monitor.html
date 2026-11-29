@@ -1,280 +1,209 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>System Monitor</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='raspberry-pi-icon.svg') }}">
-    <link rel="stylesheet" href="{{ versioned_static('style.css') }}">
+{% extends 'base.html' %}
+{% set active_page = 'monitor' %}
+{% block title %}Monitor{% endblock %}
+
+{% block styles %}
     <link rel="stylesheet" href="{{ versioned_static('monitor.css') }}">
-    <link rel="stylesheet" href="{{ versioned_static('nav-dock.css') }}">
-</head>
-<body>
-    <canvas id="matrix-canvas"></canvas>
+{% endblock %}
 
-    <div class="container">
-        <h1><span id="hostname-title">system</span> monitor</h1>
+{% block content %}
+    <div class="page-head">
+        <div>
+            <h1 class="page-title">Monitor</h1>
+            <p class="page-subtitle">Time, weather, markets, sensors and service health at a glance</p>
+        </div>
+    </div>
 
-        <div class="monitor-grid">
-            <!-- Weather, Time Section -->
-            <div class="monitor-card weather-time-card">
-                <div class="card-title">WEATHER & TIME</div>
-                <div class="weather-container">
-                    <div id="weather-info">
-                        <div class="weather-temp">--°F</div>
-                        <div class="weather-condition">Loading...</div>
-                        <div class="weather-location">--</div>
-                    </div>
-                    <div id="analog-clock">
-                        <svg viewBox="0 0 200 200" class="clock-face">
-                            <!-- Outer bezel ring -->
-                            <circle cx="100" cy="100" r="97" class="clock-bezel-outer"/>
-                            <circle cx="100" cy="100" r="95" class="clock-circle"/>
-                            <circle cx="100" cy="100" r="93" class="clock-bezel-inner"/>
-
-                            <!-- Minute tick marks (60 total) -->
-                            <g class="clock-ticks">
-                                <!-- Minor ticks (every minute except 5-min marks) -->
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(6deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(12deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(18deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(24deg)"/>
-                                <!-- 5-min major tick at 30deg (1 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(30deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(36deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(42deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(48deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(54deg)"/>
-                                <!-- 5-min major tick at 60deg (2 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(60deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(66deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(72deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(78deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(84deg)"/>
-                                <!-- 5-min major tick at 90deg (3 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="20" class="tick-quarter" style="transform: rotate(90deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(96deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(102deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(108deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(114deg)"/>
-                                <!-- 5-min major tick at 120deg (4 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(120deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(126deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(132deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(138deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(144deg)"/>
-                                <!-- 5-min major tick at 150deg (5 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(150deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(156deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(162deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(168deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(174deg)"/>
-                                <!-- 5-min major tick at 180deg (6 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="20" class="tick-quarter" style="transform: rotate(180deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(186deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(192deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(198deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(204deg)"/>
-                                <!-- 5-min major tick at 210deg (7 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(210deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(216deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(222deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(228deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(234deg)"/>
-                                <!-- 5-min major tick at 240deg (8 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(240deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(246deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(252deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(258deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(264deg)"/>
-                                <!-- 5-min major tick at 270deg (9 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="20" class="tick-quarter" style="transform: rotate(270deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(276deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(282deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(288deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(294deg)"/>
-                                <!-- 5-min major tick at 300deg (10 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(300deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(306deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(312deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(318deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(324deg)"/>
-                                <!-- 5-min major tick at 330deg (11 o'clock) -->
-                                <line x1="100" y1="8" x2="100" y2="18" class="tick-major" style="transform: rotate(330deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(336deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(342deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(348deg)"/>
-                                <line x1="100" y1="8" x2="100" y2="14" class="tick-minor" style="transform: rotate(354deg)"/>
-                                <!-- 12 o'clock (0deg) - quarter mark -->
-                                <line x1="100" y1="8" x2="100" y2="20" class="tick-quarter" style="transform: rotate(0deg)"/>
-                            </g>
-
-                            <!-- Clock hands -->
-                            <line x1="100" y1="100" x2="100" y2="45" class="clock-hand hour-hand" id="hour-hand"/>
-                            <line x1="100" y1="100" x2="100" y2="30" class="clock-hand minute-hand" id="minute-hand"/>
-                            <line x1="100" y1="100" x2="100" y2="20" class="clock-hand second-hand" id="second-hand"/>
-
-                            <!-- Center cap (layered for depth) -->
-                            <circle cx="100" cy="100" r="8" class="clock-center-outer"/>
-                            <circle cx="100" cy="100" r="5" class="clock-center"/>
-                            <circle cx="100" cy="100" r="2" class="clock-center-dot"/>
-                        </svg>
-                    </div>
-                </div>
-                <div class="digital-time" id="digital-time">--:--:--</div>
-                <div class="date-display" id="date-display">--</div>
+    <div class="widget-grid monitor-grid" id="monitor-grid">
+        <!-- Clock -->
+        <article class="card widget clock-card" data-widget-id="clock" data-w="4" data-label="Clock">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-clock"/></svg><span>Time</span></div>
+                <div class="card-meta" id="clock-zone"></div>
             </div>
+            <div class="card-body clock-body">
+                <div class="clock-analog" id="analog-clock" aria-hidden="true">
+                    <svg viewBox="0 0 200 200" class="clock-face">
+                        <circle cx="100" cy="100" r="96" class="clock-rim"/>
+                        <g id="clock-ticks"></g>
+                        <line x1="100" y1="100" x2="100" y2="52" class="clock-hand hour-hand" id="hour-hand"/>
+                        <line x1="100" y1="100" x2="100" y2="30" class="clock-hand minute-hand" id="minute-hand"/>
+                        <line x1="100" y1="114" x2="100" y2="22" class="clock-hand second-hand" id="second-hand"/>
+                        <circle cx="100" cy="100" r="4.5" class="clock-center"/>
+                    </svg>
+                </div>
+                <div class="clock-digital">
+                    <div class="digital-time tnum" id="digital-time">--:--</div>
+                    <div class="date-display" id="date-display">—</div>
+                </div>
+            </div>
+        </article>
 
-            <!-- Stock Charts Section -->
-            <div class="monitor-card stock-card">
-                <div class="card-title">
-                    STOCK PERFORMANCE (% RETURN)
-                    <div class="card-title-controls">
-                        <select id="stock-date-range-inline" class="inline-select" onchange="onDateRangeChange(this.value)" title="Date Range">
-                            <option value="1w">1W</option>
-                            <option value="1m">1M</option>
-                            <option value="6m">6M</option>
-                            <option value="1y">1Y</option>
-                            <option value="5y">5Y</option>
-                            <option value="10y">10Y</option>
-                        </select>
+        <!-- Weather -->
+        <article class="card widget weather-card" data-widget-id="weather" data-w="4" data-label="Weather">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-cloud-sun"/></svg><span>Weather</span></div>
+                <div class="card-actions">
+                    <button type="button" class="btn btn-ghost btn-icon btn-sm" title="Refresh weather" aria-label="Refresh weather" id="weather-refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
+                </div>
+            </div>
+            <div class="card-body weather-body" id="weather-info">
+                <div class="weather-now">
+                    <span class="weather-icon" id="weather-icon"><svg class="icon"><use href="#i-cloud"/></svg></span>
+                    <div>
+                        <div class="weather-temp tnum">--°</div>
+                        <div class="weather-condition">Loading…</div>
                     </div>
                 </div>
+                <div class="weather-location" title="Location"><svg class="icon"><use href="#i-globe"/></svg><span id="weather-location-text">—</span></div>
+                <div class="weather-stats" id="weather-stats"></div>
+                <div class="forecast" id="weather-forecast"></div>
+            </div>
+        </article>
+
+        <!-- Quick status -->
+        <article class="card widget status-card" data-widget-id="status" data-w="4" data-label="Services">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-server"/></svg><span>Services</span></div>
+                <div class="card-meta" id="services-glance-summary"></div>
+            </div>
+            <div class="card-body">
+                <div class="service-glance" id="service-indicators"><div class="skeleton" style="height:84px"></div></div>
+                <dl class="kv glance-kv">
+                    <dt>Uptime</dt><dd id="uptime-status">—</dd>
+                    <dt>Disk</dt><dd id="disk-status">—</dd>
+                    <dt>CPU</dt><dd id="cpu-status">—</dd>
+                </dl>
+            </div>
+        </article>
+
+        <!-- Stocks -->
+        <article class="card widget stock-card" data-widget-id="stocks" data-w="8" data-default-h="380" data-label="Markets">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-trend-up"/></svg><span>Markets</span><span class="card-meta">% return</span></div>
+                <div class="card-actions">
+                    <div class="segmented" id="stock-range" role="group" aria-label="Date range">
+                        <button type="button" data-range="1w">1W</button>
+                        <button type="button" data-range="1m">1M</button>
+                        <button type="button" data-range="6m">6M</button>
+                        <button type="button" data-range="1y">1Y</button>
+                        <button type="button" data-range="5y">5Y</button>
+                        <button type="button" data-range="10y">10Y</button>
+                    </div>
+                </div>
+            </div>
+            <div class="card-body stock-body">
+                <div class="stock-legend" id="stock-legend"></div>
                 <div id="stock-chart" class="chart-container"></div>
             </div>
+        </article>
 
-            <!-- Quick Status Section -->
-            <div class="monitor-card status-card">
-                <div class="card-title">QUICK STATUS</div>
-                <div class="status-content">
-                    <div class="status-item">
-                        <div class="status-label">SERVICE STATUSES</div>
-                        <div class="status-indicators" id="service-indicators">
-                            <!-- Service LEDs will be dynamically generated -->
-                        </div>
-                    </div>
-                    <div class="status-item">
-                        <div class="status-label">UPTIME</div>
-                        <div class="status-value" id="uptime-status">--</div>
-                    </div>
-                    <div class="status-item">
-                        <div class="status-label">DISK SPACE</div>
-                        <div class="status-value" id="disk-status">--</div>
-                    </div>
+        <!-- Claude Usage (hidden unless enabled in config/claude_usage_config.json) -->
+        <article class="card widget claude-usage-card" id="claude-usage-card" data-widget-id="claude" data-w="4" data-label="Claude usage" style="display: none;">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-sparkles"/></svg><span>Claude usage</span></div>
+                <div class="card-actions card-title-controls">
+                    <button type="button" class="btn btn-ghost btn-icon btn-sm card-settings-btn" id="claude-usage-refresh" onclick="refreshClaudeUsage()" title="Refresh now" aria-label="Refresh Claude usage"><svg class="icon"><use href="#i-refresh"/></svg></button>
                 </div>
             </div>
-
-            <!-- Claude Usage Section (hidden unless enabled in claude_usage_config.local.json) -->
-            <div class="monitor-card claude-usage-card" id="claude-usage-card" style="display: none;">
-                <div class="card-title">
-                    CLAUDE USAGE
-                    <div class="card-title-controls">
-                        <span class="card-settings-btn" id="claude-usage-refresh" onclick="refreshClaudeUsage()" title="Refresh now">⟳</span>
-                    </div>
-                </div>
+            <div class="card-body">
                 <div id="claude-usage-content" class="claude-usage-container">
-                    <div class="claude-usage-message">Loading...</div>
+                    <div class="claude-usage-message">Loading…</div>
                 </div>
             </div>
+        </article>
 
-            <!-- Sensor Data Section -->
-            <div class="monitor-card sensor-card">
-                <div class="card-title">SENSOR DATA</div>
+        <!-- Sensors -->
+        <article class="card widget sensor-card" data-widget-id="sensors" data-w="12" data-label="Sensors">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-radio"/></svg><span>Sensors</span><span class="card-meta" id="sensor-meta"></span></div>
+                <div class="card-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="openSettingsModal('sensors')"><svg class="icon"><use href="#i-pencil"/></svg>Choose sensors</button>
+                </div>
+            </div>
+            <div class="card-body">
                 <div id="sensor-data" class="sensor-data-container">
-                    <div class="sensor-data-empty">No sensors configured. Click ⚙ to add sensors.</div>
+                    <div class="sensor-data-empty">No sensors configured. Use “Choose sensors” to add some.</div>
                 </div>
+            </div>
+        </article>
+    </div>
+{% endblock %}
+
+{% block settings_tabs %}
+    <button type="button" role="tab" data-tab="sensors">Sensors</button>
+    <button type="button" role="tab" data-tab="weather">Weather &amp; clock</button>
+    <button type="button" role="tab" data-tab="stocks">Markets</button>
+{% endblock %}
+
+{% block settings_panels %}
+    <div class="settings-panel" data-panel="sensors">
+        <div class="field">
+            <label for="sensor-search">Sensors to display</label>
+            <input type="search" class="input" id="sensor-search" placeholder="Filter sensors…" autocomplete="off">
+            <div id="sensor-selection-list" class="sensor-selection-list">
+                <div class="loading-text">Loading available sensors…</div>
+            </div>
+            <div class="hint">Shows each sensor's latest value. Drag tiles on the page to reorder them.</div>
+        </div>
+        <div class="field-grid">
+            <div class="field">
+                <label for="sensor-update-interval">Refresh interval</label>
+                <div class="field-inline"><input class="input" type="number" id="sensor-update-interval" min="1" max="3600" step="1" value="5"><span class="subtle">sec</span></div>
+            </div>
+            <div class="field">
+                <label for="sensor-minmax-hours">Min / max window</label>
+                <div class="field-inline"><input class="input" type="number" id="sensor-minmax-hours" min="1" max="168" step="1" value="24"><span class="subtle">hours</span></div>
             </div>
         </div>
     </div>
 
-    <!-- Monitor Settings Modal -->
-    <div id="settingsModal" class="modal">
-        <div class="modal-content">
-            <span class="modal-close" onclick="closeSettingsModal()">&times;</span>
-            <div class="modal-header">MONITOR SETTINGS</div>
-            <div class="settings-container">
-                <!-- Clock Settings Section -->
-                <div class="settings-section-title">CLOCK</div>
-                <div class="setting-item setting-item-inline">
-                    <label for="clock-tick-minor-color">1-MIN TICK COLOR</label>
-                    <input type="color" id="clock-tick-minor-color" value="#00ff41">
-                </div>
-                <div class="setting-item setting-item-inline">
-                    <label for="clock-tick-major-color">5-MIN TICK COLOR</label>
-                    <input type="color" id="clock-tick-major-color" value="#00ff41">
-                </div>
-                <div class="setting-item setting-item-inline">
-                    <label for="clock-tick-quarter-color">15-MIN TICK COLOR</label>
-                    <input type="color" id="clock-tick-quarter-color" value="#00ff41">
-                </div>
-
-                <!-- Weather Settings Section -->
-                <div class="settings-section-title">WEATHER</div>
-                <div class="setting-item">
-                    <label for="weather-address">LOCATION</label>
-                    <input type="text" id="weather-address" placeholder="Enter address or city, state">
-                    <div class="setting-hint">Examples: "123 Main St, City, State" or "San Francisco, CA"</div>
-                </div>
-
-                <!-- Stock Settings Section -->
-                <div class="settings-section-title">STOCKS</div>
-                <div class="setting-item">
-                    <label for="stock-symbols">SYMBOLS TO TRACK</label>
-                    <textarea id="stock-symbols" rows="5" placeholder="Enter stock symbols, one per line&#10;Format: SYMBOL:Display Name&#10;Example: AAPL:Apple Inc"></textarea>
-                    <div class="setting-hint">One symbol per line. Use SYMBOL:Name format for custom display names.<br>Index symbols: ^IXIC (NASDAQ), ^DJI (Dow Jones), ^GSPC (S&P 500)</div>
-                </div>
-                <div class="setting-item">
-                    <label for="stock-max-points">MAX STOCK DATA POINTS</label>
-                    <input type="number" id="stock-max-points" min="100" max="100000" step="100" value="10000">
-                    <div class="setting-hint">Maximum data points per symbol. Uses LTTB downsampling to preserve visual fidelity.</div>
-                </div>
-
-                <!-- Sensor Settings Section -->
-                <div class="settings-section-title">SENSORS</div>
-                <div class="setting-item">
-                    <label>SELECT SENSORS TO DISPLAY</label>
-                    <div id="sensor-selection-list" class="sensor-selection-list">
-                        <div class="loading-text">Loading available sensors...</div>
-                    </div>
-                    <div class="setting-hint">Select which timeseries to display as sensors. Latest values will be shown.</div>
-                </div>
-                <div class="setting-item">
-                    <label for="sensor-update-interval">SENSOR UPDATE INTERVAL (seconds)</label>
-                    <input type="number" id="sensor-update-interval" min="1" max="3600" step="1" value="5">
-                    <div class="setting-hint">How often to refresh sensor values (1-3600 seconds).</div>
-                </div>
-                <div class="setting-item">
-                    <label for="sensor-minmax-hours">MIN/MAX TIME RANGE (hours)</label>
-                    <input type="number" id="sensor-minmax-hours" min="1" max="168" step="1" value="24">
-                    <div class="setting-hint">Time range for calculating min/max values (1-168 hours / 7 days).</div>
-                </div>
-
-                <div class="settings-buttons">
-                    <button class="details-btn" onclick="saveSettings()">SAVE</button>
-                    <button class="details-btn secondary" onclick="resetSettings()">RESET</button>
-                    <button class="details-btn cancel" onclick="closeSettingsModal()">CANCEL</button>
-                </div>
+    <div class="settings-panel" data-panel="weather">
+        <div class="field">
+            <label for="weather-address">Weather location</label>
+            <input type="text" class="input" id="weather-address" placeholder="City, state or address">
+            <div class="hint">For example “San Francisco, CA” or “123 Main St, City, State”.</div>
+        </div>
+        <div class="field-row">
+            <div class="field-text">
+                <span class="field-label">24-hour clock</span>
+                <span class="hint">Show 14:05 instead of 2:05 PM.</span>
             </div>
+            <button type="button" class="switch" role="switch" id="clock-24h-toggle" aria-checked="false" aria-label="24-hour clock"></button>
+        </div>
+        <div class="field-row">
+            <div class="field-text">
+                <span class="field-label">Show seconds</span>
+            </div>
+            <button type="button" class="switch" role="switch" id="clock-seconds-toggle" aria-checked="true" aria-label="Show seconds"></button>
         </div>
     </div>
 
-    <!-- Navigation Dock -->
-    <div class="nav-dock">
-        <button class="nav-btn nav-toggle" title="Menu">
-            <span class="toggle-icon">☰</span>
-        </button>
-        <button class="nav-btn nav-refresh" onclick="refreshPage()" title="Refresh Page">⟳</button>
-        <button class="nav-btn nav-settings" onclick="openSettingsModal()" title="Settings">⚙</button>
-        <button class="nav-btn nav-charts" onclick="navigateTo('/charts')" title="View Charts">📊</button>
-        <button class="nav-btn nav-home" onclick="navigateTo('/')" title="Back to Dashboard">🏠</button>
+    <div class="settings-panel" data-panel="stocks">
+        <div class="field">
+            <label for="stock-symbols">Symbols to track</label>
+            <textarea class="textarea mono" id="stock-symbols" rows="5" placeholder="One per line, SYMBOL or SYMBOL:Display name&#10;AAPL:Apple"></textarea>
+            <div class="hint">One per line. Indexes: ^IXIC (NASDAQ), ^DJI (Dow Jones), ^GSPC (S&amp;P 500).</div>
+        </div>
+        <div class="field">
+            <label for="stock-max-points">Max data points per symbol</label>
+            <input class="input" type="number" id="stock-max-points" min="100" max="100000" step="100" value="10000" style="max-width:180px">
+            <div class="hint">Downsampled with LTTB to keep the shape.</div>
+        </div>
+        <div>
+            <button type="button" class="btn btn-sm btn-ghost" onclick="resetSettings()"><svg class="icon"><use href="#i-rotate-ccw"/></svg>Reset monitor settings</button>
+        </div>
     </div>
+{% endblock %}
 
-    <script defer src="{{ versioned_static('viewport-heal.js') }}"></script>
+{% block settings_save %}
+    <button type="button" class="btn btn-primary" data-page-settings-only onclick="saveSettings()">Save</button>
+{% endblock %}
+
+{% block vendor_scripts %}
     <script defer src="{{ versioned_static('vendor/plotly.min.js') }}"></script>
-    <script defer src="{{ versioned_static('service-links.js') }}"></script>
-    <script defer src="{{ versioned_static('dashboard.js') }}"></script>
-    <script defer src="{{ versioned_static('sortable.js') }}"></script>
+{% endblock %}
+
+{% block scripts %}
     <script defer src="{{ versioned_static('monitor.js') }}"></script>
-    <script defer src="{{ versioned_static('nav-dock.js') }}"></script>
-</body>
-</html>
+{% endblock %}

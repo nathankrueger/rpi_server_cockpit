@@ -21,6 +21,7 @@ if os.environ.get('DEBUG_MODE') != '1':
     import eventlet
     eventlet.monkey_patch()
 
+import socket  # noqa: E402
 from datetime import timedelta  # noqa: E402
 
 from flask import Flask, url_for  # noqa: E402
@@ -57,6 +58,13 @@ def inject_versioned_static():
         except OSError:
             return url
     return dict(versioned_static=versioned_static)
+
+
+@app.context_processor
+def inject_server_hostname():
+    """Expose the server's hostname to every page (header brand + <title>), so
+    it renders server-side instead of popping in once the first stats arrive."""
+    return dict(server_hostname=socket.gethostname())
 
 # Create SocketIO with appropriate async mode
 async_mode = 'threading' if DEBUG_MODE else 'eventlet'

@@ -2,34 +2,34 @@
   "services": [
     {
       "id": "tailscaled",
-      "display_name": "TAILSCALE",
+      "display_name": "Tailscale",
       "service_name": "tailscaled",
       "enabled": true
     },
     {
       "id": "gateway",
-      "display_name": "GATEWAY",
+      "display_name": "Gateway",
       "service_name": "gateway",
       "link_url": "http://{hostname}.local:5001",
       "enabled": true
     },
     {
       "id": "minidlna",
-      "display_name": "MINIDLNA",
+      "display_name": "MiniDLNA",
       "service_name": "minidlna",
       "enabled": true,
       "group": "Media Services"
     },
     {
       "id": "smbd",
-      "display_name": "SAMBA",
+      "display_name": "Samba",
       "service_name": "smbd",
       "enabled": true,
       "group": "Media Services"
     },
     {
       "id": "qbittorrent",
-      "display_name": "QBITTORRENT",
+      "display_name": "qBittorrent",
       "service_name": "qbittorrent",
       "link_url": "http://{hostname}.local:8080",
       "enabled": true,

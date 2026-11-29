@@ -1,979 +1,461 @@
-/**
- * Charts Page Specific Styles
- *
- * Additional styles for the timeseries charting page.
- * Inherits base styles from style.css
- */
+/* ==========================================================================
+   Charts page (/charts) — toolbar, chart widgets, manage-charts dialog.
+   Built only from app.css tokens.
+   ========================================================================== */
 
-/* Define fallback colors in case CSS variables aren't loaded */
-:root {
-    --chart-green: #00ff41;
-    --chart-green-rgb: 0, 255, 65;
-}
-
-/* Ensure matrix canvas is visible and behind content */
-#matrix-canvas {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    z-index: 0;
-}
-
-/* Ensure container is above matrix canvas */
-.container {
-    position: relative;
-    z-index: 1;
-}
-
-/* Charts Dashboard Layout */
-.charts-dashboard {
-    max-width: 1400px;
-    margin: 0 auto;
-}
-
-/* Chart Controls */
-.chart-controls {
-    background: rgba(0, 0, 0, 0.7);
-    border: 2px solid var(--foreground-color, var(--chart-green));
-    border-radius: 8px;
-    padding: 20px;
-    margin-bottom: 20px;
-    box-shadow: 0 0 20px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.3);
-}
-
-.control-group {
-    margin-bottom: 20px;
-}
-
-.control-group:last-child {
-    margin-bottom: 0;
-}
-
-.control-group label {
-    display: block;
-    font-size: 14px;
-    font-weight: bold;
-    margin-bottom: 10px;
-    color: var(--foreground-color, var(--chart-green));
-    text-transform: uppercase;
-    letter-spacing: 1px;
-}
-
-/* Search Container */
-.search-container {
-    position: relative;
-    margin-bottom: 15px;
-}
-
-.timeseries-search-input {
-    width: 100%;
-    padding: 10px 15px;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid #00ff41;
-    border-radius: 4px;
-    color: #00ff41;
-    font-family: 'Courier New', monospace;
-    font-size: 14px;
-    transition: all 0.3s;
-}
-
-.timeseries-search-input:focus {
-    outline: none;
-    background: rgba(0, 0, 0, 0.7);
-    border-color: #00ff41;
-    box-shadow: 0 0 10px rgba(0, 255, 65, 0.3);
-}
-
-.timeseries-search-input::placeholder {
-    color: rgba(0, 255, 65, 0.5);
-}
-
-/* Search Results Dropdown */
-.search-results {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    max-height: 300px;
-    overflow-y: auto;
-    background: rgba(0, 0, 0, 0.95);
-    border: 1px solid #00ff41;
-    border-top: none;
-    border-radius: 0 0 4px 4px;
-    z-index: 1000;
-    margin-top: -4px;
-}
-
-.search-result-item {
-    padding: 10px 15px;
-    cursor: pointer;
-    border-bottom: 1px solid rgba(0, 255, 65, 0.2);
-    transition: background 0.2s;
-}
-
-.search-result-item:last-child {
-    border-bottom: none;
-}
-
-.search-result-item:hover {
-    background: rgba(0, 255, 65, 0.2);
-}
-
-.search-result-item.disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-    background: rgba(0, 0, 0, 0.3);
-}
-
-.search-result-item.disabled:hover {
-    background: rgba(0, 0, 0, 0.3);
-}
-
-.result-name {
-    color: #00ff41;
-    font-weight: bold;
-    margin-bottom: 3px;
-}
-
-.result-meta {
-    font-size: 11px;
-    color: rgba(0, 255, 65, 0.7);
-    display: flex;
-    gap: 10px;
-}
-
-.result-category {
-    font-weight: bold;
-}
-
-.result-tags {
-    opacity: 0.8;
-}
-
-.result-description {
-    font-size: 12px;
-    color: rgba(0, 255, 65, 0.6);
-    margin-top: 3px;
-    font-style: italic;
-}
-
-.no-results {
-    padding: 15px;
-    text-align: center;
-    color: rgba(0, 255, 65, 0.5);
-    font-style: italic;
-}
-
-/* Selected Series Pills */
-.selected-series {
-    display: flex;
+/* -------------------------------------------------------------- toolbar */
+.chart-toolbar {
+    position: sticky;
+    top: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 10px);
+    z-index: 20;
+    flex-direction: row;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
-    margin-bottom: 15px;
+    align-items: center;
+    gap: 10px 16px;
+    padding: 10px 12px;
+    margin-bottom: var(--gap);
+    background: var(--surface-solid);
+    border-radius: var(--radius);
 }
 
-.series-pill {
-    display: inline-flex;
+.toolbar-group {
+    display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 12px;
-    background: rgba(0, 255, 65, 0.2);
-    border: 1px solid #00ff41;
-    border-radius: 20px;
-    color: #00ff41;
-    font-size: 12px;
-    font-family: 'Courier New', monospace;
-    transition: all 0.3s;
-}
-
-.series-pill:hover {
-    background: rgba(0, 255, 65, 0.3);
-    box-shadow: 0 0 8px rgba(0, 255, 65, 0.4);
-}
-
-.series-pill-name {
-    font-weight: bold;
-}
-
-.series-pill-unit {
-    opacity: 0.7;
-    font-size: 11px;
-}
-
-.series-pill-remove {
-    cursor: pointer;
-    font-weight: bold;
-    padding: 0 4px;
-    margin-left: 4px;
-    color: #00ff41;
-    transition: color 0.2s;
-}
-
-.series-pill-remove:hover {
-    color: #ff4444;
-}
-
-/* Scrollbar styling for search results */
-.search-results::-webkit-scrollbar {
-    width: 8px;
-}
-
-.search-results::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.3);
-}
-
-.search-results::-webkit-scrollbar-thumb {
-    background: rgba(0, 255, 65, 0.5);
-    border-radius: 4px;
-}
-
-.search-results::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 255, 65, 0.7);
-}
-
-/* Time Range Controls */
-.time-range-controls {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 10px;
     flex-wrap: wrap;
+}
+
+.toolbar-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-3);
+}
+
+.toolbar-spacer {
+    flex: 1;
 }
 
 .time-input {
-    flex: 1;
-    min-width: 220px;
-    padding: 8px 12px;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 4px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 14px;
-    cursor: pointer;
+    width: auto;
+    min-width: 0;
+    font-variant-numeric: tabular-nums;
 }
 
-.time-input:focus {
-    outline: none;
-    box-shadow: 0 0 10px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.5);
-}
-
-/* Style the calendar icon for datetime-local inputs */
 .time-input::-webkit-calendar-picker-indicator {
+    filter: invert(0.6);
     cursor: pointer;
-    filter: invert(1);
-    opacity: 0.8;
 }
 
-.time-input::-webkit-calendar-picker-indicator:hover {
-    opacity: 1;
+[data-theme="light"] .time-input::-webkit-calendar-picker-indicator {
+    filter: none;
 }
 
-.time-separator {
-    color: var(--foreground-color, var(--chart-green));
-    font-weight: bold;
-}
-
-/* Quick Range Buttons */
-.quick-ranges {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.quick-range-btn {
-    padding: 8px 16px;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 4px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 12px;
-    font-weight: bold;
+.toggle-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--text-2);
     cursor: pointer;
-    transition: all 0.3s;
-    text-transform: uppercase;
+    user-select: none;
 }
 
-.quick-range-btn:hover {
-    background: var(--foreground-color, var(--chart-green));
-    color: black;
-    box-shadow: 0 0 15px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.6);
+.chart-toolbar .select-sm {
+    width: auto;
 }
 
-/* Update Chart Button */
-.update-chart-btn {
-    padding: 5px 10px;
-    background: rgba(0, 255, 65, 0.2);
-    border: 1px solid #00ff41;
-    border-radius: 5px;
-    color: #00ff41;
-    font-family: 'Courier New', monospace;
-    font-size: 0.8em;
-    cursor: pointer;
-    transition: all 0.3s;
-    text-shadow: 0 0 3px #00ff41;
-    margin-right: 10px;
+@media (max-width: 760px) {
+    .chart-toolbar {
+        position: static;
+    }
+
+    .time-range-controls {
+        width: 100%;
+    }
+
+    .time-range-controls .time-input {
+        flex: 1;
+    }
+
+    .toolbar-spacer {
+        display: none;
+    }
+
+    .update-chart-btn .btn-label {
+        display: none;
+    }
 }
 
-.update-chart-btn:hover {
-    background: rgba(0, 255, 65, 0.4);
-    box-shadow: 0 0 10px #00ff41;
-}
-
-/* Auto-refresh Toggle Button */
-.auto-refresh-btn {
-    padding: 5px 10px;
-    background: rgba(255, 68, 68, 0.2);
-    border: 1px solid #ff4444;
-    border-radius: 5px;
-    color: #ff4444;
-    font-family: 'Courier New', monospace;
-    font-size: 0.8em;
-    cursor: pointer;
-    transition: all 0.3s;
-    text-shadow: 0 0 3px #ff4444;
-}
-
-.auto-refresh-btn:hover {
-    background: rgba(255, 68, 68, 0.4);
-    box-shadow: 0 0 10px #ff4444;
-}
-
-.auto-refresh-btn.active {
-    background: rgba(0, 255, 65, 0.5);
-    border: 1px solid #00ff41;
-    color: #00ff41;
-    text-shadow: 0 0 3px #00ff41;
-    box-shadow: 0 0 15px #00ff41;
-}
-
-/* Charts Container */
-#charts-container {
-    display: flex;
-    flex-direction: column;
-    gap: 30px;
+/* ----------------------------------------------------------- chart card */
+.charts-grid {
+    align-items: start;
 }
 
 .chart-wrapper {
-    background: rgba(0, 0, 0, 0.7);
-    border: 2px solid var(--foreground-color, var(--chart-green));
-    border-radius: 8px;
-    padding: 10px 20px 20px;
-    box-shadow: 0 0 20px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.3);
-    height: 400px;
-    overflow: hidden;
-    position: relative;
-    display: flex;
-    flex-direction: column;
+    min-height: 0;
 }
 
-/* Header bar: collapse toggle carrying the chart name (the drag handle is
-   absolutely positioned in the wrapper corner, off this row). The name
-   is here rather than in Plotly so a collapsed chart still shows it. */
 .chart-header {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex: 0 0 auto;
-    min-width: 0;
+    gap: 8px;
+    min-height: 48px;
+    padding: 8px 30px 4px 10px;
 }
 
 .chart-collapse-btn {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 8px;
+    margin-right: auto;
+    border: 0;
+    border-radius: var(--radius-sm);
     background: none;
-    border: none;
-    padding: 6px 4px;
+    color: var(--text);
     cursor: pointer;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
     text-align: left;
 }
 
+.chart-collapse-btn:hover {
+    background: var(--surface-hover);
+}
+
+.chart-collapse-btn .collapse-arrow {
+    width: 15px;
+    height: 15px;
+    color: var(--text-3);
+}
+
 .chart-title {
-    font-size: 16px;
-    font-weight: bold;
-    letter-spacing: 1px;
+    font-size: 14px;
+    font-weight: 620;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chart-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+}
+
+.chart-meta {
+    font-size: 12.5px;
+    color: var(--text-2);
+    margin-right: 6px;
+    white-space: nowrap;
+}
+
+.chart-plot {
+    height: 400px;
+    min-height: 0;
+    padding: 0 8px 8px;
+}
+
+.chart-wrapper[data-h] .chart-plot {
+    height: auto;
+    flex: 1 1 auto;
+}
+
+.chart-wrapper.collapsed {
+    height: auto !important;
+}
+
+.chart-wrapper.collapsed .chart-plot,
+.chart-wrapper.collapsed .resize-grip,
+.chart-wrapper.collapsed .chart-meta + .btn {
+    display: none;
+}
+
+.chart-wrapper.collapsed .chart-header {
+    padding-bottom: 8px;
+}
+
+/* Fullscreen chart */
+.chart-fullscreen {
+    position: fixed !important;
+    inset: calc(env(safe-area-inset-top, 0px) + 10px) 10px calc(env(safe-area-inset-bottom, 0px) + 10px) 10px;
+    z-index: 900;
+    height: auto !important;
+    background: var(--surface-solid);
+    box-shadow: var(--shadow-lg);
+    animation: modal-pop 220ms var(--ease-out);
+}
+
+.chart-fullscreen .chart-plot {
+    flex: 1 1 auto;
+    height: auto;
+}
+
+.chart-fullscreen .resize-grip,
+.chart-fullscreen > .drag-handle {
+    display: none;
+}
+
+body.chart-fullscreen-active {
+    overflow: hidden;
+}
+
+body.chart-fullscreen-active .tabbar,
+body.chart-fullscreen-active .app-header {
+    visibility: hidden;
+}
+
+/* Plotly bits that don't take a layout option */
+.chart-plot .modebar {
+    background: transparent !important;
+}
+
+.chart-plot .modebar-btn path {
+    fill: var(--text-3) !important;
+}
+
+.chart-plot .modebar-btn:hover path,
+.chart-plot .modebar-btn.active path {
+    fill: var(--text) !important;
+}
+
+/* Empty / error states */
+.no-data-message,
+.error-message {
+    grid-column: 1 / -1;
+    padding: 24px;
+}
+
+button.error-message {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: center;
+}
+
+.error-details {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--bad);
+    max-width: 640px;
+    word-break: break-word;
+}
+
+.error-banner {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    border: 1px solid rgba(var(--warn-rgb), 0.35);
+    background: rgba(var(--warn-rgb), 0.1);
+    color: var(--warn);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.error-banner-detail {
+    color: var(--text-3);
+    font-size: 12px;
+    margin-left: auto;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
 }
 
-.chart-plot {
-    flex: 1 1 auto;
-    min-height: 0;
-    width: 100%;
-}
-
-/* Collapsed: just the header bar */
-.chart-wrapper.collapsed {
-    height: auto;
-    padding-bottom: 10px;
-}
-
-.chart-wrapper.collapsed .chart-plot {
-    display: none;
-}
-
-/* No reordering/collapsing from inside a fullscreen chart */
-.chart-fullscreen .drag-handle,
-.chart-fullscreen .collapse-arrow {
-    display: none;
-}
-
-/* Messages */
-.no-data-message,
-.error-message {
-    text-align: center;
-    padding: 40px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 16px;
-    background: rgba(0, 0, 0, 0.7);
-    border: 2px solid var(--foreground-color, var(--chart-green));
-    border-radius: 8px;
-}
-
-.error-message {
-    border-color: #ff0000;
-    color: #ff0000;
-}
-
-.error-details {
-    margin-top: 12px;
-    font-size: 11px;
-    color: rgba(255, 0, 0, 0.6);
-    word-break: break-word;
-}
-
-/* Subtle error banner shown over stale charts (tap to dismiss & retry) */
-.error-banner {
-    text-align: center;
-    padding: 10px 16px;
-    font-family: 'Courier New', monospace;
-    font-size: 13px;
-    color: #ffaa00;
-    background: rgba(0, 0, 0, 0.85);
-    border: 1px solid #ffaa00;
-    border-radius: 6px;
-    margin-bottom: 12px;
-    cursor: pointer;
-}
-
-.error-banner:hover {
-    background: rgba(40, 30, 0, 0.9);
-}
-
-.error-banner-detail {
-    display: block;
-    margin-top: 4px;
-    font-size: 10px;
-    color: rgba(255, 170, 0, 0.5);
-    word-break: break-word;
-}
-
-/* Navigation buttons - now handled by nav-dock.css */
-
-/* Settings Modal Adjustments */
-.settings-container .setting-item {
-    margin-bottom: 25px;
-}
-
-
-/* Responsive Design */
-@media (max-width: 768px) {
-    .time-range-controls {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .time-input {
-        min-width: 100%;
-    }
-
-    .quick-ranges {
-        flex-direction: column;
-    }
-
-    .quick-range-btn {
-        width: 100%;
-    }
-
-    .update-chart-btn,
-    .auto-refresh-btn {
-        width: 100%;
-        margin-right: 0;
-        margin-bottom: 10px;
-    }
-
-    .smoothing-control {
-        width: 100%;
-        margin-left: 0;
-        margin-bottom: 10px;
-        justify-content: center;
-    }
-
-    .chart-wrapper {
-        padding: 10px;
-    }
-}
-
-/* Fullscreen Chart Styles */
-.chart-fullscreen {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    width: 100vw !important;
-    height: 100vh !important;
-    z-index: 9999 !important;
-    background: rgba(0, 0, 0, 0.95) !important;
-    padding: 10px !important;
-    margin: 0 !important;
-    overflow: hidden !important;
-    animation: fullscreenFadeIn 0.3s ease-out;
-    box-sizing: border-box;
-}
-
-/* Prevent body scrolling when chart is fullscreen */
-body.chart-fullscreen-active {
-    overflow: hidden !important;
-    position: fixed;
-    width: 100%;
-    height: 100%;
-}
-
-/* Hide other UI elements when a chart is fullscreen */
-.chart-fullscreen-active .chart-controls,
-.chart-fullscreen-active h1,
-.chart-fullscreen-active .chart-wrapper:not(.chart-fullscreen),
-.chart-fullscreen-active .refresh-btn,
-.chart-fullscreen-active .settings-btn,
-.chart-fullscreen-active .home-btn {
-    display: none !important;
-}
-
-/* Hover effect for normal charts */
-.chart-wrapper:not(.chart-fullscreen) {
-    transition: transform 0.2s ease, box-shadow 0.2s ease;
-}
-
-.chart-wrapper:not(.chart-fullscreen):not(.sort-placeholder):not(.sort-ghost):hover {
-    transform: scale(1.01);
-    box-shadow: 0 0 30px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.5);
-}
-
-/* Fullscreen animation */
-@keyframes fullscreenFadeIn {
-    from {
-        opacity: 0;
-        transform: scale(0.95);
-    }
-    to {
-        opacity: 1;
-        transform: scale(1);
-    }
-}
-
-/* Plotly legend text wrapping */
-.chart-wrapper .legend text {
-    white-space: normal !important;
-    max-width: 120px;
-}
-
-.chart-wrapper .legend .legendtext {
-    white-space: normal !important;
-}
-
-/* Smoothing Control */
-.smoothing-control {
-    display: inline-flex;
-    align-items: center;
-    margin-left: 10px;
-    vertical-align: middle;
-    gap: 8px;
-}
-
-.smoothing-control .toggle-text {
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 12px;
-    font-weight: bold;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-}
-
-/* Use the same toggle switch from dashboard */
-.smoothing-control .toggle-switch {
-    position: relative;
-    width: 60px;
-    height: 30px;
-    background-color: rgba(255, 0, 0, 0.3);
-    border: 1px solid #ff0000;
-    border-radius: 30px;
-    cursor: pointer;
-    transition: all 0.3s;
-    box-shadow: inset 0 0 10px rgba(255, 0, 0, 0.5);
-}
-
-.smoothing-control .toggle-switch.active {
-    background-color: rgba(0, 100, 30, 0.5);
-    border-color: #00aa2b;
-    box-shadow: inset 0 0 10px rgba(0, 100, 30, 0.7), 0 0 10px #00aa2b;
-}
-
-.smoothing-control .toggle-slider {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 24px;
-    height: 24px;
-    background-color: #ff0000;
-    border-radius: 50%;
-    transition: all 0.3s;
-    box-shadow: 0 0 10px #ff0000;
-}
-
-.smoothing-control .toggle-switch.active .toggle-slider {
-    transform: translateX(30px);
-    background-color: #00aa2b;
-    box-shadow: 0 0 10px #00aa2b;
-}
-
-/* Downsample algorithm select */
-.smoothing-control select {
-    background-color: rgba(0, 0, 0, 0.6);
-    color: var(--foreground-color, var(--chart-green));
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 5px;
-    padding: 5px 8px;
-    font-family: 'Courier New', monospace;
-    font-size: 12px;
-    cursor: pointer;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-}
-
-.smoothing-control select:focus {
-    outline: none;
-    box-shadow: 0 0 8px var(--foreground-color, var(--chart-green));
-}
-
-.smoothing-control select option {
-    background-color: #111;
-    color: var(--foreground-color, var(--chart-green));
-}
-
-/* ==========================================
-   Chart Configuration Controls
-   ========================================== */
-
-.chart-controls-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 10px;
-}
-
-.chart-controls-header label {
-    margin-bottom: 0;
-}
-
-.manage-charts-btn {
-    padding: 5px 12px;
-    background: rgba(0, 255, 65, 0.2);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 5px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 0.8em;
-    font-weight: bold;
-    cursor: pointer;
-    transition: all 0.3s;
-    text-shadow: 0 0 3px var(--foreground-color, var(--chart-green));
-    letter-spacing: 1px;
-}
-
-.manage-charts-btn:hover {
-    background: rgba(0, 255, 65, 0.4);
-    box-shadow: 0 0 10px var(--foreground-color, var(--chart-green));
-}
-
-/* Chart Summary (grouped pills in controls area) */
-.chart-summary-group {
-    margin-bottom: 12px;
-}
-
-.chart-summary-group:last-child {
-    margin-bottom: 0;
-}
-
-.chart-summary-name {
-    font-size: 12px;
-    font-weight: bold;
-    color: var(--foreground-color, var(--chart-green));
-    margin-bottom: 4px;
-    opacity: 0.7;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-}
-
-/* Chart Picker Dropdown (for top search bar) */
-.chart-picker {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    background: rgba(0, 0, 0, 0.95);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 4px;
-    z-index: 1001;
-    padding: 5px 0;
-    margin-top: 2px;
-}
-
-.chart-picker-item {
-    padding: 8px 15px;
-    cursor: pointer;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 13px;
-    transition: background 0.2s;
-}
-
-.chart-picker-item:hover {
-    background: rgba(0, 255, 65, 0.2);
-}
-
-.chart-picker-new {
-    border-top: 1px solid rgba(0, 255, 65, 0.3);
-    font-weight: bold;
-}
-
-/* ==========================================
-   Manage Charts Modal
-   ========================================== */
-
-.manage-charts-modal-content {
-    max-width: 900px !important;
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-}
-
-.manage-charts-toolbar {
-    margin-bottom: 15px;
-}
-
-.add-chart-btn {
-    padding: 8px 16px;
-    background: rgba(0, 255, 65, 0.2);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 5px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 13px;
-    font-weight: bold;
-    cursor: pointer;
-    transition: all 0.3s;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-}
-
-.add-chart-btn:hover {
-    background: var(--foreground-color, var(--chart-green));
-    color: black;
-    box-shadow: 0 0 15px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.6);
+/* ------------------------------------------------------- manage charts */
+.manage-charts-modal-content .modal-body {
+    padding-top: 14px;
 }
 
 .charts-list {
-    flex: 1;
-    overflow-y: auto;
-    padding-right: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
-.charts-list::-webkit-scrollbar {
-    width: 8px;
-}
-
-.charts-list::-webkit-scrollbar-track {
-    background: rgba(0, 0, 0, 0.3);
-}
-
-.charts-list::-webkit-scrollbar-thumb {
-    background: rgba(0, 255, 65, 0.5);
-    border-radius: 4px;
-}
-
-/* Chart Config Card */
 .chart-config-card {
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-radius: 8px;
-    margin-bottom: 12px;
-    background: rgba(0, 0, 0, 0.5);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
     padding: 12px;
-    box-shadow: 0 0 8px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.15);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
 .chart-config-header {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 10px;
+    gap: 8px;
+}
+
+.chart-config-index {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: var(--surface-3);
+    color: var(--text-3);
+    font-size: 11.5px;
+    font-weight: 650;
 }
 
 .chart-name-input {
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 16px;
-    font-weight: bold;
-    flex: 1;
-    padding: 4px 8px;
-    border-radius: 4px;
-    transition: all 0.2s;
-}
-
-.chart-name-input:focus {
-    border-color: var(--foreground-color, var(--chart-green));
-    background: rgba(0, 0, 0, 0.5);
-    outline: none;
-    box-shadow: 0 0 8px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.3);
-}
-
-.chart-name-input::placeholder {
-    color: rgba(0, 255, 65, 0.4);
-}
-
-.delete-chart-btn {
-    padding: 4px 10px;
-    background: rgba(255, 68, 68, 0.2);
-    border: 1px solid #ff4444;
-    border-radius: 4px;
-    color: #ff4444;
-    font-family: 'Courier New', monospace;
-    font-size: 11px;
-    font-weight: bold;
-    cursor: pointer;
-    transition: all 0.3s;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    white-space: nowrap;
-}
-
-.delete-chart-btn:hover {
-    background: rgba(255, 68, 68, 0.4);
-    box-shadow: 0 0 10px #ff4444;
+    font-weight: 600;
 }
 
 .chart-config-body {
-    padding-left: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
 .chart-series-pills {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 10px;
+    font-size: 12.5px;
 }
 
-/* Inline search within chart card */
+.series-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 4px 0 10px;
+    border-radius: 99px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-solid);
+    font-size: 12.5px;
+    max-width: 100%;
+}
+
+.series-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: 0 0 auto;
+}
+
+.series-pill-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.series-pill-unit {
+    color: var(--text-3);
+    font-size: 11.5px;
+}
+
+.series-pill-remove {
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--text-3);
+    cursor: pointer;
+    padding: 0;
+}
+
+.series-pill-remove:hover {
+    background: rgba(var(--bad-rgb), 0.14);
+    color: var(--bad);
+}
+
+.series-pill-remove .icon {
+    width: 12px;
+    height: 12px;
+}
+
 .chart-search-container {
     position: relative;
-    margin-top: 8px;
+}
+
+.chart-search-container .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 9px;
+    width: 15px;
+    height: 15px;
+    color: var(--text-3);
+    pointer-events: none;
 }
 
 .chart-series-search {
-    width: 100%;
-    padding: 6px 10px;
-    background: rgba(0, 0, 0, 0.5);
-    border: 1px solid rgba(0, 255, 65, 0.4);
-    border-radius: 4px;
-    color: var(--foreground-color, var(--chart-green));
-    font-family: 'Courier New', monospace;
-    font-size: 12px;
-    transition: all 0.3s;
-}
-
-.chart-series-search:focus {
-    outline: none;
-    border-color: var(--foreground-color, var(--chart-green));
-    box-shadow: 0 0 8px rgba(var(--foreground-color-rgb, var(--chart-green-rgb)), 0.3);
-}
-
-.chart-series-search::placeholder {
-    color: rgba(0, 255, 65, 0.4);
+    padding-left: 32px;
 }
 
 .chart-search-results {
+    margin-top: 6px;
+    max-height: 260px;
+    overflow: auto;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface-solid);
+    box-shadow: var(--shadow);
+}
+
+.results-note,
+.no-results {
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--text-3);
+    border-bottom: 1px solid var(--divider);
+}
+
+.search-result-item {
+    position: relative;
+    padding: 8px 34px 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--divider);
+}
+
+.search-result-item:last-child {
+    border-bottom: 0;
+}
+
+.search-result-item:hover {
+    background: var(--surface-hover);
+}
+
+.search-result-item.disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.search-result-item.disabled:hover {
+    background: none;
+}
+
+.result-name {
+    font-size: 13px;
+    font-weight: 560;
+}
+
+.result-meta {
+    display: flex;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--text-3);
+}
+
+.result-check {
     position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    max-height: 200px;
-    overflow-y: auto;
-    background: rgba(0, 0, 0, 0.95);
-    border: 1px solid var(--foreground-color, var(--chart-green));
-    border-top: none;
-    border-radius: 0 0 4px 4px;
-    z-index: 1002;
-}
-
-.chart-search-results::-webkit-scrollbar {
-    width: 6px;
-}
-
-.chart-search-results::-webkit-scrollbar-thumb {
-    background: rgba(0, 255, 65, 0.5);
-    border-radius: 3px;
-}
-
-.manage-charts-footer {
-    margin-top: 15px;
-    text-align: center;
-}
-
-.manage-charts-footer .details-btn {
-    min-width: 120px;
-}
-
-/* ==========================================
-   Responsive: Manage Charts Modal
-   ========================================== */
-
-@media (max-width: 768px) {
-    .manage-charts-modal-content {
-        width: 95% !important;
-        margin: 2% auto !important;
-        max-height: 90vh;
-        padding: 12px !important;
-    }
-
-    .chart-config-header {
-        flex-wrap: wrap;
-    }
-
-    .chart-name-input {
-        font-size: 14px;
-        min-width: 0;
-        flex: 1 1 60%;
-    }
-
-    .chart-controls-header {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 8px;
-    }
-
-    .manage-charts-btn {
-        width: 100%;
-    }
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--ok);
 }

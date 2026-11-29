@@ -1,8 +1,14 @@
 /**
- * Monitor Page JavaScript
+ * Monitor page (/monitor) — clock, weather, markets, service health, Claude
+ * usage and sensor tiles, laid out in a reorderable / resizable widget grid.
  *
- * Handles stock charts, weather data, clock, and status updates
+ * Polls over HTTP (no socket). Sensor tiles are reconciled by id in place and
+ * reorderable by drag (static/sortable.js); their order IS the
+ * `selectedSensors` localStorage array (see CLAUDE.md).
  */
+
+const C = window.Cockpit;
+const { h, icon } = C;
 
 // Default stock symbols
 const DEFAULT_STOCK_SYMBOLS = ['AMD', 'INTC', '^IXIC', '^DJI', '^GSPC'];
@@ -24,660 +30,551 @@ const DATE_RANGE_OPTIONS = {
     '10y': { label: '10 Years', days: 3650 }
 };
 
-// Default max data points for LTTB downsampling
 const DEFAULT_MAX_DATA_POINTS = 10000;
 
-// Load stock settings from localStorage
-function loadStockSettings() {
-    const savedSymbols = localStorage.getItem('stockSymbols');
-    const savedNames = localStorage.getItem('stockNames');
-    const savedRange = localStorage.getItem('stockDateRange');
-    const savedMaxPoints = localStorage.getItem('stockMaxDataPoints');
-
-    return {
-        symbols: savedSymbols ? JSON.parse(savedSymbols) : DEFAULT_STOCK_SYMBOLS,
-        names: savedNames ? JSON.parse(savedNames) : DEFAULT_STOCK_NAMES,
-        dateRange: savedRange || '1m',
-        maxDataPoints: savedMaxPoints ? parseInt(savedMaxPoints, 10) : DEFAULT_MAX_DATA_POINTS
-    };
-}
-
-// Save stock settings to localStorage
-function saveStockSettings(symbols, names, dateRange, maxDataPoints) {
-    localStorage.setItem('stockSymbols', JSON.stringify(symbols));
-    localStorage.setItem('stockNames', JSON.stringify(names));
-    localStorage.setItem('stockDateRange', dateRange);
-    if (maxDataPoints !== undefined) {
-        localStorage.setItem('stockMaxDataPoints', maxDataPoints.toString());
-    }
-}
-
-// Current stock settings
-let stockSettings = loadStockSettings();
-
-// Update intervals (in milliseconds)
-const STOCK_UPDATE_INTERVAL = 5 * 60 * 1000; // 5 minutes
+const STOCK_UPDATE_INTERVAL = 5 * 60 * 1000;   // 5 minutes
 const WEATHER_UPDATE_INTERVAL = 10 * 60 * 1000; // 10 minutes
-const STATUS_UPDATE_INTERVAL = 5000; // 5 seconds
-const CLOCK_UPDATE_INTERVAL = 1000; // 1 second
-const DEFAULT_SENSOR_UPDATE_INTERVAL = 5; // 5 seconds (in seconds, not milliseconds)
-const DEFAULT_SENSOR_MINMAX_HOURS = 24; // 24 hours for min/max range
-const CLAUDE_USAGE_UPDATE_INTERVAL = 60 * 1000; // 1 minute
+const STATUS_UPDATE_INTERVAL = 5000;           // 5 seconds
+const SPARK_UPDATE_INTERVAL = 60 * 1000;       // sensor sparklines: 1 minute
+const DEFAULT_SENSOR_UPDATE_INTERVAL = 5;      // seconds
+const DEFAULT_SENSOR_MINMAX_HOURS = 24;        // hours for min/max range
+const CLAUDE_USAGE_UPDATE_INTERVAL = 60 * 1000;
 
 // Error codes from /api/claude/usage, mapped to what the tile should say.
 const CLAUDE_USAGE_ERRORS = {
-    no_credentials: 'NO CLAUDE CREDENTIALS FOUND',
-    bad_credentials: 'CREDENTIALS UNREADABLE',
-    expired: 'AUTH EXPIRED — RUN CLAUDE CODE TO REFRESH',
-    unauthorized: 'AUTH REJECTED — RUN CLAUDE CODE TO REFRESH',
-    unreachable: 'USAGE API UNREACHABLE',
-    rate_limited: 'RATE LIMITED BY USAGE API',
+    no_credentials: 'No Claude credentials found',
+    bad_credentials: 'Credentials unreadable',
+    expired: 'Auth expired — run Claude Code to refresh',
+    unauthorized: 'Auth rejected — run Claude Code to refresh',
+    unreachable: 'Usage API unreachable',
+    rate_limited: 'Rate limited by the usage API',
 };
 
 // While the usage API is rate limiting us, the refresh button is a no-op - pressing it
 // again is what caused the lockout in the first place.
 let claudeUsageBlockedUntil = 0;
 
-// Weather settings (persistent in localStorage)
-let weatherLocation = localStorage.getItem('weatherLocation') || null;
+function loadStockSettings() {
+    const symbols = C.store.getJSON('stockSymbols', null);
+    const names = C.store.getJSON('stockNames', null);
+    const maxPoints = parseInt(C.store.get('stockMaxDataPoints'), 10);
+    return {
+        symbols: Array.isArray(symbols) && symbols.length ? symbols : DEFAULT_STOCK_SYMBOLS.slice(),
+        names: names && typeof names === 'object' ? names : Object.assign({}, DEFAULT_STOCK_NAMES),
+        dateRange: DATE_RANGE_OPTIONS[C.store.get('stockDateRange')] ? C.store.get('stockDateRange') : '1m',
+        maxDataPoints: isFinite(maxPoints) && maxPoints > 0 ? maxPoints : DEFAULT_MAX_DATA_POINTS,
+    };
+}
+
+function saveStockSettings(symbols, names, dateRange, maxDataPoints) {
+    C.store.setJSON('stockSymbols', symbols);
+    C.store.setJSON('stockNames', names);
+    C.store.set('stockDateRange', dateRange);
+    if (maxDataPoints !== undefined) C.store.set('stockMaxDataPoints', String(maxDataPoints));
+}
+
+let stockSettings = loadStockSettings();
+let lastStockData = null;
+let weatherLocation = C.store.get('weatherLocation') || null;
 
 // Sensor settings
 let availableTimeseries = [];
 let selectedSensorIds = new Set();
-let sensorUpdateInterval = DEFAULT_SENSOR_UPDATE_INTERVAL; // in seconds
-let sensorMinmaxHours = DEFAULT_SENSOR_MINMAX_HOURS; // hours for min/max range
+let sensorUpdateInterval = DEFAULT_SENSOR_UPDATE_INTERVAL; // seconds
+let sensorMinmaxHours = DEFAULT_SENSOR_MINMAX_HOURS;
 let sensorIntervalId = null;
 let sensorUpdateInProgress = false; // Guard against concurrent requests
-let sensorSorter = null; // drag-to-reorder controller (static/sortable.js)
+let sensorSorter = null;            // drag-to-reorder controller (static/sortable.js)
+const sensorSparks = {};            // id -> [values] for the tile sparklines
+let monitorGrid = null;
 
-/**
- * Load sensor settings from localStorage
- */
 function loadSensorSettings() {
-    const saved = localStorage.getItem('selectedSensors');
-    if (saved) {
-        selectedSensorIds = new Set(JSON.parse(saved));
-    }
-    const savedInterval = localStorage.getItem('sensorUpdateInterval');
-    if (savedInterval) {
-        sensorUpdateInterval = parseInt(savedInterval, 10);
-    }
-    const savedMinmaxHours = localStorage.getItem('sensorMinmaxHours');
-    if (savedMinmaxHours) {
-        sensorMinmaxHours = parseInt(savedMinmaxHours, 10);
-    }
+    const saved = C.store.getJSON('selectedSensors', null);
+    if (Array.isArray(saved)) selectedSensorIds = new Set(saved);
+    const savedInterval = parseInt(C.store.get('sensorUpdateInterval'), 10);
+    if (savedInterval >= 1) sensorUpdateInterval = savedInterval;
+    const savedMinmax = parseInt(C.store.get('sensorMinmaxHours'), 10);
+    if (savedMinmax >= 1) sensorMinmaxHours = savedMinmax;
     return selectedSensorIds;
 }
 
-/**
- * Save sensor settings to localStorage
- */
 function saveSensorSettings() {
-    localStorage.setItem('selectedSensors', JSON.stringify([...selectedSensorIds]));
-    localStorage.setItem('sensorUpdateInterval', sensorUpdateInterval.toString());
-    localStorage.setItem('sensorMinmaxHours', sensorMinmaxHours.toString());
+    C.store.setJSON('selectedSensors', [...selectedSensorIds]);
+    C.store.set('sensorUpdateInterval', String(sensorUpdateInterval));
+    C.store.set('sensorMinmaxHours', String(sensorMinmaxHours));
 }
 
-/**
- * Start or restart the sensor update interval
- */
 function startSensorUpdates() {
-    // Clear any existing interval
-    if (sensorIntervalId) {
-        clearInterval(sensorIntervalId);
-    }
-    
-    // Start new interval with current setting (convert seconds to milliseconds)
+    if (sensorIntervalId) clearInterval(sensorIntervalId);
     sensorIntervalId = setInterval(updateSensorDisplay, sensorUpdateInterval * 1000);
 }
 
-/**
- * Initialize the monitor page
- */
+// ============================================================ init
 async function initMonitor() {
-    console.log('Initializing monitor page...');
-
-    // Apply saved theme colors
-    applyThemeColors();
+    monitorGrid = Layout.attach(document.getElementById('monitor-grid'), {
+        key: 'widgets',
+        minH: 120,
+        onResize: (el) => {
+            if (el.dataset.widgetId === 'stocks') resizeStockChart();
+        },
+    });
 
     // Claude usage tile: bootstrap on its own so the lookup neither delays the rest of
     // init nor gets skipped if something later in init fails. Keeps polling only when
     // the server reports the meter as enabled.
     updateClaudeUsage().then(enabled => {
-        if (enabled) {
-            setInterval(updateClaudeUsage, CLAUDE_USAGE_UPDATE_INTERVAL);
-        }
+        if (enabled) setInterval(updateClaudeUsage, CLAUDE_USAGE_UPDATE_INTERVAL);
     });
 
-    // Initialize inline date range selector
-    initInlineDateRange();
-
-    // Start clock
+    initRangeControl();
+    buildClockFace();
     updateClock();
-    setInterval(updateClock, CLOCK_UPDATE_INTERVAL);
+    setInterval(updateClock, 1000);
 
-    // Initialize weather location if not set
-    if (!weatherLocation) {
-        await initializeWeatherLocation();
-    }
+    document.getElementById('weather-refresh').addEventListener('click', () => updateWeather(true));
+    ['clock-24h-toggle', 'clock-seconds-toggle'].forEach(id => {
+        const t = document.getElementById(id);
+        t.addEventListener('click', () => setSwitch(t, t.getAttribute('aria-checked') !== 'true'));
+    });
+    const search = document.getElementById('sensor-search');
+    if (search) search.addEventListener('input', () => filterSensorList(search.value));
 
-    // Load sensor settings and available timeseries
     loadSensorSettings();
+    updateStatus();
+    setInterval(updateStatus, STATUS_UPDATE_INTERVAL);
+
+    if (!weatherLocation) await initializeWeatherLocation();
     await loadAvailableTimeseries();
 
-    // Load initial data
     updateStockChart();
     updateWeather();
-    updateStatus();
     updateSensorDisplay();
+    updateSensorSparks();
 
-    // Set up periodic updates
     setInterval(updateStockChart, STOCK_UPDATE_INTERVAL);
     setInterval(updateWeather, WEATHER_UPDATE_INTERVAL);
-    setInterval(updateStatus, STATUS_UPDATE_INTERVAL);
+    setInterval(updateSensorSparks, SPARK_UPDATE_INTERVAL);
     startSensorUpdates();
-
-    console.log('Monitor page initialized');
 }
 
-/**
- * Initialize the inline date range selector with saved value
- */
-function initInlineDateRange() {
-    const inlineSelect = document.getElementById('stock-date-range-inline');
-    if (inlineSelect) {
-        inlineSelect.value = stockSettings.dateRange;
+function setSwitch(toggle, on) {
+    toggle.classList.toggle('active', !!on);
+    toggle.setAttribute('aria-checked', on ? 'true' : 'false');
+}
+
+// ============================================================ clock
+function clockPrefs() {
+    return {
+        h24: C.store.get('cockpit.clock24h') === 'true',
+        seconds: C.store.get('cockpit.clockSeconds') !== 'false',
+    };
+}
+
+function buildClockFace() {
+    const g = document.getElementById('clock-ticks');
+    if (!g) return;
+    const NS = 'http://www.w3.org/2000/svg';
+    for (let i = 0; i < 60; i++) {
+        const major = i % 5 === 0;
+        const quarter = i % 15 === 0;
+        const line = document.createElementNS(NS, 'line');
+        line.setAttribute('x1', '100');
+        line.setAttribute('x2', '100');
+        line.setAttribute('y1', '10');
+        line.setAttribute('y2', quarter ? '24' : major ? '20' : '15');
+        line.setAttribute('class', quarter ? 'tick-quarter' : major ? 'tick-major' : 'tick-minor');
+        line.setAttribute('transform', `rotate(${i * 6} 100 100)`);
+        g.appendChild(line);
+    }
+    try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (tz) document.getElementById('clock-zone').textContent = tz.replace(/_/g, ' ');
+    } catch (e) { /* ignore */ }
+}
+
+function updateClock() {
+    const now = new Date();
+    const { h24, seconds } = clockPrefs();
+    const el = document.getElementById('digital-time');
+    let hours = now.getHours();
+    let suffix = '';
+    if (!h24) {
+        suffix = hours >= 12 ? 'PM' : 'AM';
+        hours = hours % 12 || 12;
+    }
+    const hh = h24 ? String(hours).padStart(2, '0') : String(hours);
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    C.clear(el).append(
+        `${hh}:${mm}`,
+        seconds ? h('span.clock-seconds', { text: `:${ss}` }) : null,
+        suffix ? h('span.clock-suffix', { text: suffix }) : null);
+    document.getElementById('date-display').textContent =
+        now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+
+    const secondsDegrees = now.getSeconds() * 6;
+    const minutesDegrees = now.getMinutes() * 6 + now.getSeconds() * 0.1;
+    const hoursDegrees = (now.getHours() % 12) * 30 + now.getMinutes() * 0.5;
+    document.getElementById('second-hand').setAttribute('transform', `rotate(${secondsDegrees} 100 100)`);
+    document.getElementById('minute-hand').setAttribute('transform', `rotate(${minutesDegrees} 100 100)`);
+    document.getElementById('hour-hand').setAttribute('transform', `rotate(${hoursDegrees} 100 100)`);
+}
+
+// ============================================================ weather
+async function initializeWeatherLocation() {
+    try {
+        // Free IP geolocation for a sensible first-run default; the user can
+        // set a location in Settings → Weather & clock.
+        const response = await fetch('https://ipapi.co/json/');
+        const data = await response.json();
+        if (data.city && data.region) {
+            weatherLocation = `${data.city}, ${data.region}`;
+            C.store.set('weatherLocation', weatherLocation);
+        }
+    } catch (error) {
+        console.warn('IP geolocation failed; set a weather location in Settings:', error.message);
     }
 }
 
-/**
- * Handle inline date range change
- */
+/** wttr.in / WWO weather code -> icon name */
+function weatherIconFor(code, isDay) {
+    const c = Number(code);
+    if (c === 113) return isDay === false ? 'moon' : 'sun';
+    if (c === 116) return isDay === false ? 'cloud-moon' : 'cloud-sun';
+    if ([119, 122].includes(c)) return 'cloud';
+    if ([143, 248, 260].includes(c)) return 'cloud-fog';
+    if ([200, 386, 389, 392, 395].includes(c)) return 'cloud-lightning';
+    if ([179, 182, 185, 227, 230, 281, 284, 311, 314, 317, 320, 323, 326, 329, 332, 335, 338, 350, 362, 365, 368, 371, 374, 377].includes(c)) return 'cloud-snow';
+    if (c >= 176) return 'cloud-rain';
+    return 'cloud';
+}
+
+function setWeatherIcon(name) {
+    const wrap = document.getElementById('weather-icon');
+    C.clear(wrap).appendChild(icon(name));
+    wrap.dataset.kind = name;
+}
+
+async function updateWeather(manual = false) {
+    const tempEl = document.querySelector('.weather-temp');
+    const condEl = document.querySelector('.weather-condition');
+    const locEl = document.getElementById('weather-location-text');
+
+    if (!weatherLocation) {
+        tempEl.textContent = '--°';
+        condEl.textContent = 'No location set';
+        locEl.textContent = 'Set one in Settings → Weather & clock';
+        return;
+    }
+
+    const btn = document.getElementById('weather-refresh');
+    if (manual) btn.classList.add('spinning');
+    const maxRetries = 3;
+    try {
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                const data = await C.postJSON('/api/weather', { location: weatherLocation }, 45000);
+                if (!data.success) throw new Error(data.error || 'Failed to fetch weather data');
+                renderWeather(data);
+                return;
+            } catch (error) {
+                console.warn(`Weather fetch attempt ${attempt}/${maxRetries} failed:`, error.message);
+                if (attempt < maxRetries && error.name !== 'TypeError') {
+                    await new Promise(r => setTimeout(r, 5000 * attempt));
+                } else {
+                    tempEl.textContent = '--°';
+                    condEl.textContent = 'Weather unavailable';
+                    locEl.textContent = weatherLocation;
+                    return;
+                }
+            }
+        }
+    } finally {
+        btn.classList.remove('spinning');
+    }
+}
+
+function renderWeather(data) {
+    document.querySelector('.weather-temp').textContent = `${Math.round(data.temperature)}°`;
+    document.querySelector('.weather-condition').textContent = data.condition;
+    document.getElementById('weather-location-text').textContent = data.location;
+    setWeatherIcon(weatherIconFor(data.weather_code, data.is_day));
+
+    const stats = document.getElementById('weather-stats');
+    C.clear(stats);
+    const stat = (iconName, label, value) => value === null || value === undefined ? null
+        : h('div.wstat', icon(iconName), h('span.wstat-label', { text: label }), h('span.wstat-val.tnum', { text: value }));
+    stats.append(...[
+        stat('thermometer', 'Feels like', data.feels_like !== null && data.feels_like !== undefined ? `${Math.round(data.feels_like)}°` : null),
+        stat('arrow-up', 'High / low', data.high !== null && data.high !== undefined ? `${Math.round(data.high)}° / ${Math.round(data.low)}°` : null),
+        stat('droplet', 'Humidity', data.humidity !== null && data.humidity !== undefined ? `${data.humidity}%` : null),
+        stat('wind', 'Wind', data.wind_mph !== null && data.wind_mph !== undefined ? `${Math.round(data.wind_mph)} mph ${data.wind_dir || ''}`.trim() : null),
+    ].filter(Boolean));
+
+    const fc = document.getElementById('weather-forecast');
+    C.clear(fc);
+    (data.forecast || []).forEach((day, i) => {
+        const d = new Date(`${day.date}T12:00:00`);
+        const label = i === 0 ? 'Today' : d.toLocaleDateString(undefined, { weekday: 'short' });
+        fc.appendChild(h('div.fday', { title: day.condition || '' },
+            h('span.fday-name', { text: label }),
+            icon(weatherIconFor(day.weather_code, true)),
+            h('span.fday-temps.tnum',
+                h('b', { text: `${Math.round(day.high)}°` }),
+                h('span', { text: `${Math.round(day.low)}°` }))));
+    });
+}
+
+// ============================================================ status
+let servicesList = null;
+
+async function updateStatus() {
+    try {
+        if (!servicesList) {
+            servicesList = (await C.fetchJSON('/api/services')).filter(s => s.enabled !== false);
+        }
+        const [statusData, systemData] = await Promise.all([C.fetchJSON('/api/status'), C.fetchJSON('/api/system')]);
+        C.setConnection('ok');
+        renderServiceGlance(statusData);
+
+        document.getElementById('uptime-status').textContent = systemData.uptime || '—';
+        const diskPercent = systemData.disk_percent || 0;
+        document.getElementById('disk-status').textContent = `${diskPercent}% used · ${systemData.disk_free_gb || 0} GB free`;
+        const temp = systemData.cpu_temp !== null && systemData.cpu_temp !== undefined ? ` · ${Math.round(systemData.cpu_temp)}°F` : '';
+        document.getElementById('cpu-status').textContent = systemData.cpu_percent !== undefined ? `${Math.round(systemData.cpu_percent)}%${temp}` : '—';
+        if (systemData.hostname) document.getElementById('hostname-title').textContent = systemData.hostname;
+    } catch (error) {
+        console.error('Error updating status:', error);
+        C.setConnection('offline', 'Server unreachable');
+    }
+}
+
+function renderServiceGlance(statusData) {
+    const container = document.getElementById('service-indicators');
+    if (!servicesList || !servicesList.length) {
+        C.clear(container).appendChild(h('div.subtle', { text: 'No services configured' }));
+        return;
+    }
+    const existing = new Map();
+    container.querySelectorAll('.glance-item').forEach(el => existing.set(el.dataset.id, el));
+    if (existing.size !== servicesList.length) {
+        C.clear(container);
+        existing.clear();
+        servicesList.forEach(service => {
+            const el = h('div.glance-item', { dataset: { id: service.id } },
+                h('span.dot'), h('span.glance-name', { text: C.humanizeName(service.display_name || service.name) }));
+            container.appendChild(el);
+            existing.set(service.id, el);
+        });
+    }
+    let up = 0;
+    servicesList.forEach(service => {
+        const s = statusData[service.id];
+        // Handle both old format (boolean) and new format (object)
+        const isActive = typeof s === 'boolean' ? s : !!(s && s.running);
+        if (isActive) up++;
+        const el = existing.get(service.id);
+        el.classList.toggle('is-down', !isActive);
+        el.querySelector('.dot').className = `dot ${isActive ? 'ok' : 'bad'}`;
+        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}`;
+    });
+    const summary = document.getElementById('services-glance-summary');
+    summary.textContent = up === servicesList.length ? `All ${up} running` : `${up}/${servicesList.length} running`;
+    summary.classList.toggle('is-warn', up !== servicesList.length);
+}
+
+// ============================================================ stocks
+function initRangeControl() {
+    const group = document.getElementById('stock-range');
+    const sync = () => group.querySelectorAll('button').forEach(b =>
+        b.setAttribute('aria-pressed', b.dataset.range === stockSettings.dateRange ? 'true' : 'false'));
+    sync();
+    group.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-range]');
+        if (!b) return;
+        onDateRangeChange(b.dataset.range);
+        sync();
+    });
+}
+
 function onDateRangeChange(value) {
     stockSettings.dateRange = value;
     saveStockSettings(stockSettings.symbols, stockSettings.names, value, stockSettings.maxDataPoints);
     updateStockChart();
 }
 
-/**
- * Apply theme colors from localStorage (synced with index.html settings)
- */
-function applyThemeColors() {
-    const foregroundColor = localStorage.getItem('foregroundColor');
-    const backgroundColor = localStorage.getItem('backgroundColor');
+let stockRequestSeq = 0;
 
-    if (foregroundColor) {
-        document.documentElement.style.setProperty('--theme-primary', foregroundColor);
-
-        // Parse hex to RGB for rgba usage
-        const r = parseInt(foregroundColor.slice(1, 3), 16);
-        const g = parseInt(foregroundColor.slice(3, 5), 16);
-        const b = parseInt(foregroundColor.slice(5, 7), 16);
-        document.documentElement.style.setProperty('--theme-primary-rgb', `${r}, ${g}, ${b}`);
-
-        // Calculate dimmed version (70% brightness) for --theme-primary-dim
-        const dimR = Math.floor(r * 0.7);
-        const dimG = Math.floor(g * 0.7);
-        const dimB = Math.floor(b * 0.7);
-        const dimHex = `#${dimR.toString(16).padStart(2, '0')}${dimG.toString(16).padStart(2, '0')}${dimB.toString(16).padStart(2, '0')}`;
-        document.documentElement.style.setProperty('--theme-primary-dim', dimHex);
-    }
-
-    if (backgroundColor) {
-        document.documentElement.style.setProperty('--background-color', backgroundColor);
-    }
-
-    // Apply clock tick colors
-    const tickMinorColor = localStorage.getItem('clockTickMinorColor');
-    const tickMajorColor = localStorage.getItem('clockTickMajorColor');
-    const tickQuarterColor = localStorage.getItem('clockTickQuarterColor');
-
-    if (tickMinorColor) {
-        document.documentElement.style.setProperty('--clock-tick-minor-color', tickMinorColor);
-    }
-    if (tickMajorColor) {
-        document.documentElement.style.setProperty('--clock-tick-major-color', tickMajorColor);
-    }
-    if (tickQuarterColor) {
-        document.documentElement.style.setProperty('--clock-tick-quarter-color', tickQuarterColor);
-    }
-}
-
-/**
- * Initialize weather location using IP geolocation
- */
-async function initializeWeatherLocation() {
-    console.log('No weather location set, using IP geolocation...');
-
-    try {
-        // Use ipapi.co for free IP geolocation
-        const response = await fetch('https://ipapi.co/json/');
-        const data = await response.json();
-
-        if (data.city && data.region) {
-            weatherLocation = `${data.city}, ${data.region}`;
-            localStorage.setItem('weatherLocation', weatherLocation);
-            console.log(`Set weather location to: ${weatherLocation}`);
-        }
-    } catch (error) {
-        console.error('Error getting IP geolocation:', error);
-        // Fallback to a default if geolocation fails
-        weatherLocation = 'New York, NY';
-        localStorage.setItem('weatherLocation', weatherLocation);
-    }
-}
-
-/**
- * Update the analog and digital clock
- */
-function updateClock() {
-    const now = new Date();
-
-    // Update digital time
-    const hours = String(now.getHours()).padStart(2, '0');
-    const minutes = String(now.getMinutes()).padStart(2, '0');
-    const seconds = String(now.getSeconds()).padStart(2, '0');
-    document.getElementById('digital-time').textContent = `${hours}:${minutes}:${seconds}`;
-
-    // Update date
-    const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
-    document.getElementById('date-display').textContent = now.toLocaleDateString('en-US', options);
-
-    // Update analog clock hands
-    const secondsDegrees = (now.getSeconds() / 60) * 360;
-    const minutesDegrees = (now.getMinutes() / 60) * 360 + (now.getSeconds() / 60) * 6;
-    const hoursDegrees = ((now.getHours() % 12) / 12) * 360 + (now.getMinutes() / 60) * 30;
-
-    document.getElementById('second-hand').style.transform = `rotate(${secondsDegrees}deg)`;
-    document.getElementById('minute-hand').style.transform = `rotate(${minutesDegrees}deg)`;
-    document.getElementById('hour-hand').style.transform = `rotate(${hoursDegrees}deg)`;
-}
-
-/**
- * Update stock chart with daily percentage changes
- */
 async function updateStockChart() {
-    console.log('Updating stock chart...');
-
+    const seq = ++stockRequestSeq;
+    const chartEl = document.getElementById('stock-chart');
     try {
-        // Get current settings
-        const { symbols, names, dateRange, maxDataPoints } = stockSettings;
-        const rangeDays = DATE_RANGE_OPTIONS[dateRange]?.days ?? 30;
-
-        // Fetch stock data from backend
-        const response = await fetch('/api/stocks/daily-change', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                symbols: symbols,
-                days: rangeDays,
-                max_points: maxDataPoints
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-
-        if (!data.success) {
-            throw new Error(data.error || 'Failed to fetch stock data');
-        }
-
-        // Prepare data for plotting
-        const traces = [];
-        const stockData = data.data;
-
-        // Collect all date labels for X-axis tick labels
-        // Use the first symbol's labels as reference for tick positions
-        let tickvals = [];
-        let ticktext = [];
-        const firstSymbolData = stockData[symbols[0]];
-        if (firstSymbolData && firstSymbolData.date_labels) {
-            const labels = firstSymbolData.date_labels;
-
-            // Calculate number of ticks based on container width
-            // Each label is approximately 60-70px wide (e.g., "Jan 15")
-            const chartContainer = document.getElementById('stock-chart');
-            const containerWidth = chartContainer ? chartContainer.clientWidth : 400;
-            const labelWidth = 70; // Approximate width of a date label in pixels
-            const maxLabels = Math.max(3, Math.floor(containerWidth / labelWidth));
-            const numTicks = Math.min(maxLabels, labels.length);
-
-            const step = Math.max(1, Math.floor(labels.length / numTicks));
-            for (let i = 0; i < labels.length; i += step) {
-                tickvals.push(i);
-                ticktext.push(labels[i]);
-            }
-            // Include the last label only if it's far enough from the previous tick
-            const lastTickIndex = tickvals[tickvals.length - 1];
-            const lastLabelIndex = labels.length - 1;
-            if (lastTickIndex !== lastLabelIndex && (lastLabelIndex - lastTickIndex) > step / 2) {
-                tickvals.push(lastLabelIndex);
-                ticktext.push(labels[lastLabelIndex]);
-            }
-        }
-
-        // Create a trace for each stock
-        symbols.forEach(symbol => {
-            const symData = stockData[symbol];
-            if (symData && symData.cumulative_return) {
-                // Use indices for X if available, otherwise fall back to date_labels
-                const xData = symData.indices || symData.date_labels || [];
-                traces.push({
-                    x: xData,
-                    y: symData.cumulative_return,
-                    text: symData.date_labels,  // For hover text
-                    type: 'scatter',
-                    mode: 'lines',
-                    name: names[symbol] || symbol,
-                    line: { width: 2 },
-                    hovertemplate: '%{text}<br>%{fullData.name}: %{y:.2f}%<extra></extra>'
-                });
-            }
-        });
-
-        // Get theme color for consistent styling
-        const themeColor = getComputedStyle(document.documentElement).getPropertyValue('--theme-primary').trim();
-        const themeRgb = getComputedStyle(document.documentElement).getPropertyValue('--theme-primary-rgb').trim();
-
-        // Plot configuration
-        const layout = {
-            paper_bgcolor: 'rgba(0,0,0,0)',
-            plot_bgcolor: 'rgba(0,0,0,0.3)',
-            font: {
-                family: 'Courier New, monospace',
-                color: themeColor,
-                size: 10
-            },
-            xaxis: {
-                gridcolor: `rgba(${themeRgb}, 0.1)`,
-                showgrid: true,
-                tickvals: tickvals.length > 0 ? tickvals : undefined,
-                ticktext: ticktext.length > 0 ? ticktext : undefined,
-                tickangle: 0,
-                tickfont: { size: 9 }
-            },
-            yaxis: {
-                title: 'Return %',
-                gridcolor: `rgba(${themeRgb}, 0.1)`,
-                showgrid: true,
-                zeroline: true,
-                zerolinecolor: 'rgba(255, 255, 255, 0.5)',
-                zerolinewidth: 2
-            },
-            legend: {
-                orientation: 'h',
-                y: -0.15,
-                x: 0.5,
-                xanchor: 'center',
-                bgcolor: 'rgba(40, 40, 50, 0.95)',
-                bordercolor: themeColor,
-                borderwidth: 1,
-                font: {
-                    color: themeColor,
-                    size: 10
-                }
-            },
-            margin: {
-                l: 50,
-                r: 20,
-                t: 10,
-                b: 70
-            },
-            hovermode: 'x unified'
-        };
-
-        const config = {
-            responsive: true,
-            displayModeBar: false
-        };
-
-        Plotly.newPlot('stock-chart', traces, layout, config);
-
-        console.log('Stock chart updated successfully');
+        const { symbols, dateRange, maxDataPoints } = stockSettings;
+        const rangeDays = DATE_RANGE_OPTIONS[dateRange] ? DATE_RANGE_OPTIONS[dateRange].days : 30;
+        const data = await C.postJSON('/api/stocks/daily-change', { symbols, days: rangeDays, max_points: maxDataPoints }, 60000);
+        if (seq !== stockRequestSeq) return; // a newer range was picked meanwhile
+        if (!data.success) throw new Error(data.error || 'Failed to fetch stock data');
+        lastStockData = data.data;
+        drawStockChart();
     } catch (error) {
+        if (seq !== stockRequestSeq) return;
         console.error('Error updating stock chart:', error);
-        document.getElementById('stock-chart').innerHTML = `
-            <div class="placeholder-text">
-                ERROR LOADING STOCK DATA<br>
-                <span style="font-size: 0.6em;">${error.message}</span>
-            </div>
-        `;
+        if (typeof Plotly !== 'undefined') Plotly.purge(chartEl);
+        C.clear(chartEl).appendChild(h('div.empty',
+            icon('alert-triangle'), h('div.empty-title', { text: 'Market data unavailable' }), h('div', { text: error.message })));
+        C.clear(document.getElementById('stock-legend'));
     }
 }
 
-/**
- * Update weather information
- */
-async function updateWeather() {
-    console.log('Updating weather...');
+function drawStockChart() {
+    const stockData = lastStockData;
+    if (!stockData || typeof Plotly === 'undefined') return;
+    const { symbols, names } = stockSettings;
+    const chartEl = document.getElementById('stock-chart');
+    const colors = C.seriesColors();
 
-    if (!weatherLocation) {
-        document.querySelector('.weather-temp').textContent = '--°F';
-        document.querySelector('.weather-condition').textContent = 'No location set';
-        document.querySelector('.weather-location').textContent = 'Click ⚙ to configure';
-        return;
+    // X positions are sample indices (so nights/weekends don't leave gaps);
+    // label ticks from the first symbol's dates, as many as fit the width.
+    let tickvals = [];
+    let ticktext = [];
+    const first = symbols.map(s => stockData[s]).find(d => d && d.date_labels);
+    if (first) {
+        const labels = first.date_labels;
+        const width = chartEl.clientWidth || 400;
+        const numTicks = Math.min(Math.max(3, Math.floor(width / 90)), labels.length);
+        const step = Math.max(1, Math.floor(labels.length / numTicks));
+        for (let i = 0; i < labels.length; i += step) {
+            tickvals.push(i);
+            ticktext.push(labels[i]);
+        }
     }
 
-    const maxRetries = 3;
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-        try {
-            const response = await fetch('/api/weather', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ location: weatherLocation })
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const data = await response.json();
-
-            if (!data.success) {
-                throw new Error(data.error || 'Failed to fetch weather data');
-            }
-
-            // Update UI with weather data
-            document.querySelector('.weather-temp').textContent = `${Math.round(data.temperature)}°F`;
-            document.querySelector('.weather-condition').textContent = data.condition;
-            document.querySelector('.weather-location').textContent = data.location;
-
-            console.log('Weather updated successfully');
+    const traces = [];
+    const legend = document.getElementById('stock-legend');
+    C.clear(legend);
+    symbols.forEach((symbol, i) => {
+        const d = stockData[symbol];
+        const color = colors[i % colors.length];
+        const name = names[symbol] || symbol;
+        if (!d || !d.cumulative_return) {
+            legend.appendChild(h('span.legend-item.is-missing', { title: d && d.error ? d.error : 'No data' },
+                h('span.legend-swatch', { style: { background: color } }), h('span', { text: name }), h('span.legend-val', { text: 'n/a' })));
             return;
-        } catch (error) {
-            console.warn(`Weather fetch attempt ${attempt}/${maxRetries} failed:`, error.message);
-            if (attempt < maxRetries) {
-                await new Promise(r => setTimeout(r, 5000 * attempt));
-            } else {
-                console.error('All weather fetch attempts failed');
-                document.querySelector('.weather-temp').textContent = '--°F';
-                document.querySelector('.weather-condition').textContent = 'Error loading weather';
-                document.querySelector('.weather-location').textContent = weatherLocation;
-            }
         }
+        traces.push({
+            x: d.indices || d.date_labels || [],
+            y: d.cumulative_return,
+            text: d.date_labels,
+            type: 'scatter',
+            mode: 'lines',
+            name,
+            line: { width: 2, color, shape: 'linear' },
+            hovertemplate: '%{text}<br><b>%{fullData.name}</b>: %{y:+.2f}%<extra></extra>',
+        });
+        const last = d.cumulative_return[d.cumulative_return.length - 1];
+        legend.appendChild(h('span.legend-item', { title: symbol },
+            h('span.legend-swatch', { style: { background: color } }),
+            h('span.legend-name', { text: name }),
+            h('span', { class: `legend-val ${last >= 0 ? 'up' : 'down'}`, text: `${last >= 0 ? '+' : ''}${last.toFixed(2)}%` })));
+    });
+
+    const theme = C.plotlyTheme();
+    const layout = Object.assign(theme, {
+        margin: { l: 44, r: 12, t: 6, b: 28 },
+        showlegend: false,
+        hovermode: 'x unified',
+        autosize: true,
+    });
+    layout.xaxis = Object.assign(theme.xaxis, {
+        showgrid: false,
+        tickvals: tickvals.length ? tickvals : undefined,
+        ticktext: ticktext.length ? ticktext : undefined,
+        tickangle: 0,
+        zeroline: false,
+    });
+    layout.yaxis = Object.assign(theme.yaxis, {
+        ticksuffix: '%',
+        zeroline: true,
+        zerolinewidth: 1,
+    });
+
+    if (!chartEl.querySelector('.main-svg')) C.clear(chartEl);
+    Plotly.react(chartEl, traces, layout, { responsive: true, displayModeBar: false });
+}
+
+function resizeStockChart() {
+    const chartEl = document.getElementById('stock-chart');
+    if (chartEl && chartEl.querySelector('.main-svg') && typeof Plotly !== 'undefined') {
+        Plotly.Plots.resize(chartEl);
     }
 }
 
+document.addEventListener('cockpit:theme', () => drawStockChart());
+
+// ============================================================ Claude usage
 /**
- * Update quick status information
- */
-async function updateStatus() {
-    try {
-        // Fetch service statuses
-        const statusResponse = await fetch('/api/status');
-        const statusData = await statusResponse.json();
-
-        // Fetch system stats
-        const systemResponse = await fetch('/api/system');
-        const systemData = await systemResponse.json();
-
-        // Update service indicators - only show enabled services
-        const servicesResponse = await fetch('/api/services');
-        const servicesData = await servicesResponse.json();
-
-        const indicatorsContainer = document.getElementById('service-indicators');
-        indicatorsContainer.innerHTML = '';
-
-        // Filter and display only enabled services
-        const enabledServices = servicesData.filter(service => service.enabled !== false);
-
-        if (enabledServices.length === 0) {
-            indicatorsContainer.innerHTML = '<div style="color: var(--theme-primary-dim); font-size: 0.9em;">No services configured</div>';
-        } else {
-            enabledServices.forEach(service => {
-                // Handle both old format (boolean) and new format (object)
-                const serviceStatus = statusData[service.id];
-                const isActive = typeof serviceStatus === 'boolean' ? serviceStatus : (serviceStatus?.running || false);
-                const ledEl = document.createElement('div');
-                ledEl.className = 'service-led';
-                ledEl.innerHTML = `
-                    <div class="service-led-indicator ${isActive ? 'green' : 'red'}"></div>
-                    <div class="service-led-name">${service.display_name || service.name}</div>
-                `;
-                indicatorsContainer.appendChild(ledEl);
-            });
-        }
-
-        // Update uptime
-        document.getElementById('uptime-status').textContent = systemData.uptime || '--';
-
-        // Update disk space
-        const diskPercent = systemData.disk_percent || 0;
-        const diskFree = systemData.disk_free_gb || 0;
-        document.getElementById('disk-status').textContent = `${diskPercent}% used (${diskFree}GB free)`;
-
-    } catch (error) {
-        console.error('Error updating status:', error);
-    }
-}
-
-/**
- * Format how long until a limit window resets, e.g. "RESETS IN 2H 14M · 8:29 PM".
+ * Format how long until a limit window resets, e.g. "Resets in 2h 14m · 8:29 PM".
  */
 function formatClaudeReset(resetsAt) {
-    if (!resetsAt) {
-        return '';
-    }
-
+    if (!resetsAt) return '';
     const resetDate = new Date(resetsAt);
-    if (isNaN(resetDate.getTime())) {
-        return '';
-    }
-
+    if (isNaN(resetDate.getTime())) return '';
     const clock = resetDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const minutesAway = Math.round((resetDate.getTime() - Date.now()) / 60000);
-
-    if (minutesAway <= 0) {
-        return `RESETS ${clock}`;
-    }
-
+    if (minutesAway <= 0) return `Resets ${clock}`;
     const days = Math.floor(minutesAway / (60 * 24));
     const hours = Math.floor((minutesAway % (60 * 24)) / 60);
     const minutes = minutesAway % 60;
-
     let away;
-    if (days > 0) {
-        away = `${days}D ${hours}H`;
-    } else if (hours > 0) {
-        away = `${hours}H ${minutes}M`;
-    } else {
-        away = `${minutes}M`;
-    }
-
-    return `RESETS IN ${away} · ${clock}`;
+    if (days > 0) away = `${days}d ${hours}h`;
+    else if (hours > 0) away = `${hours}h ${minutes}m`;
+    else away = `${minutes}m`;
+    const dayLabel = days > 0 ? resetDate.toLocaleDateString([], { weekday: 'short' }) + ' ' : '';
+    return `Resets in ${away} · ${dayLabel}${clock}`;
 }
 
-/**
- * Build one limit row (session / weekly / model-scoped weekly).
- */
+/** Build one limit row (session / weekly / model-scoped weekly). */
 function buildClaudeUsageItem(limit) {
     const used = Math.max(0, Math.min(100, limit.percent_used));
     const remaining = Math.round(limit.percent_remaining);
-
-    const item = document.createElement('div');
-    item.className = `claude-usage-item severity-${limit.severity || 'normal'}`;
-
-    const header = document.createElement('div');
-    header.className = 'claude-usage-header';
-
     // Labels include model display names straight from the API - keep them as text.
-    const label = document.createElement('div');
-    label.className = 'claude-usage-label';
-    label.textContent = limit.label;
-
-    const remainingEl = document.createElement('div');
-    remainingEl.className = 'claude-usage-remaining';
-    remainingEl.textContent = `${remaining}% LEFT`;
-
-    header.appendChild(label);
-    header.appendChild(remainingEl);
-
-    const bar = document.createElement('div');
-    bar.className = 'claude-usage-bar';
-    const fill = document.createElement('div');
-    fill.className = 'claude-usage-bar-fill';
-    fill.style.width = `${used}%`;
-    bar.appendChild(fill);
-
-    item.appendChild(header);
-    item.appendChild(bar);
-
+    const item = h('div', { class: `claude-usage-item severity-${limit.severity || 'normal'}` },
+        h('div.claude-usage-header',
+            h('div.claude-usage-label', { text: C.humanizeName(limit.label) }),
+            h('div.claude-usage-remaining.tnum', { text: `${remaining}% left` })),
+        h('div.meter.claude-usage-bar', h('div.meter-fill.claude-usage-bar-fill', { style: { width: `${used}%` } })));
     const resetText = formatClaudeReset(limit.resets_at);
-    if (resetText) {
-        const reset = document.createElement('div');
-        reset.className = 'claude-usage-reset';
-        reset.textContent = resetText;
-        item.appendChild(reset);
-    }
-
+    if (resetText) item.appendChild(h('div.claude-usage-reset', { text: resetText }));
     return item;
 }
 
 /**
- * Update the Claude usage tile.
- *
- * The tile stays hidden unless the server reports the meter as enabled, so a Pi with
- * no Claude credentials configured shows no trace of it.
- *
- * Returns true if the meter is enabled (used to decide whether to keep polling).
- *
- * Pass force to bypass the server-side cache (the refresh button).
+ * Update the Claude usage tile. Hidden unless the server reports the meter as
+ * enabled, so a Pi with no Claude credentials shows no trace of it. Returns
+ * true if enabled (used to decide whether to keep polling). Pass force to
+ * bypass the server-side cache (the refresh button).
  */
 async function updateClaudeUsage(force = false) {
     const card = document.getElementById('claude-usage-card');
     const container = document.getElementById('claude-usage-content');
-
-    if (!card || !container) {
-        return false;
-    }
+    if (!card || !container) return false;
 
     let data;
     try {
-        const response = await fetch(`/api/claude/usage${force ? '?force=1' : ''}`);
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        data = await response.json();
+        data = await C.fetchJSON(`/api/claude/usage${force ? '?force=1' : ''}`);
     } catch (error) {
         console.error('Error updating Claude usage:', error);
         // Leave whatever is on screen rather than blanking the tile on a blip.
         return card.style.display !== 'none';
     }
 
-    if (!data.enabled) {
+    if (!data || !data.enabled) {
         card.style.display = 'none';
         return false;
     }
 
     card.style.display = '';
-    container.innerHTML = '';
+    C.clear(container);
 
     // The usage API rate limits aggressively; while it is doing so, gray the button out
     // so a frustrated click can't extend the lockout.
@@ -685,176 +582,147 @@ async function updateClaudeUsage(force = false) {
         ? Date.now() + data.retry_after * 1000
         : 0;
     const button = document.getElementById('claude-usage-refresh');
-    if (button) {
-        button.classList.toggle('disabled', claudeUsageBlockedUntil > Date.now());
-    }
+    if (button) button.classList.toggle('disabled', claudeUsageBlockedUntil > Date.now());
 
     if (!data.available) {
-        const message = document.createElement('div');
-        message.className = 'claude-usage-message';
-        message.textContent = describeClaudeUsageError(data);
-        container.appendChild(message);
+        container.appendChild(h('div.claude-usage-message', icon('alert-circle'), h('span', { text: describeClaudeUsageError(data) })));
         return true;
     }
 
     const limits = data.limits || [];
     if (limits.length === 0) {
-        const message = document.createElement('div');
-        message.className = 'claude-usage-message';
-        message.textContent = 'NO LIMITS REPORTED';
-        container.appendChild(message);
+        container.appendChild(h('div.claude-usage-message', { text: 'No limits reported' }));
         return true;
     }
-
     limits.forEach(limit => container.appendChild(buildClaudeUsageItem(limit)));
 
     // Server fell back to the last good reading (rate limit, network blip, ...). Numbers
     // are real but not current, so say so rather than passing them off as live.
     if (data.stale) {
-        const note = document.createElement('div');
-        note.className = 'claude-usage-stale';
         const asOf = data.fetched_at
             ? new Date(data.fetched_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
             : null;
-        note.textContent = `${describeClaudeUsageError(data)} · SHOWING ${asOf ? `READING FROM ${asOf}` : 'LAST READING'}`;
-        container.appendChild(note);
+        container.appendChild(h('div.claude-usage-stale', icon('history'),
+            h('span', { text: `${describeClaudeUsageError(data)} · showing ${asOf ? `reading from ${asOf}` : 'last reading'}` })));
     }
-
     return true;
 }
 
-/**
- * Turn an error payload into tile text, including the rate-limit countdown.
- */
+/** Turn an error payload into tile text, including the rate-limit countdown. */
 function describeClaudeUsageError(data) {
-    const base = CLAUDE_USAGE_ERRORS[data.error] || 'USAGE UNAVAILABLE';
-
+    const base = CLAUDE_USAGE_ERRORS[data.error] || 'Usage unavailable';
     if (data.error === 'rate_limited' && data.retry_after) {
         const seconds = Math.max(1, Math.round(data.retry_after));
-        const wait = seconds >= 60
-            ? `${Math.ceil(seconds / 60)}M`
-            : `${seconds}S`;
-        return `${base} · RETRY IN ${wait}`;
+        const wait = seconds >= 60 ? `${Math.ceil(seconds / 60)}m` : `${seconds}s`;
+        return `${base} · retry in ${wait}`;
     }
-
     return base;
 }
 
 /**
  * Refresh button handler: skip the server-side cache and re-render immediately.
- *
  * The spin runs for as long as the request takes, with a floor so a cache-warm
- * response still reads as "something happened" rather than an imperceptible blink.
+ * response still reads as "something happened".
  */
 let claudeUsageRefreshing = false;
 
 async function refreshClaudeUsage() {
-    if (claudeUsageRefreshing || Date.now() < claudeUsageBlockedUntil) {
-        return;
-    }
-
+    if (claudeUsageRefreshing || Date.now() < claudeUsageBlockedUntil) return;
     claudeUsageRefreshing = true;
     const button = document.getElementById('claude-usage-refresh');
-    if (button) {
-        button.classList.add('spinning');
-    }
-
+    if (button) button.classList.add('spinning');
     try {
-        await Promise.all([
-            updateClaudeUsage(true),
-            new Promise(resolve => setTimeout(resolve, 500))
-        ]);
+        await Promise.all([updateClaudeUsage(true), new Promise(resolve => setTimeout(resolve, 500))]);
     } finally {
         claudeUsageRefreshing = false;
-        if (button) {
-            button.classList.remove('spinning');
-        }
+        if (button) button.classList.remove('spinning');
     }
 }
 
-/**
- * Load available timeseries from the API
- */
+// ============================================================ sensors
 async function loadAvailableTimeseries() {
     try {
-        const response = await fetch('/api/timeseries/list');
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        availableTimeseries = await response.json();
-        console.log(`Loaded ${availableTimeseries.length} available timeseries`);
+        availableTimeseries = await C.fetchJSON('/api/timeseries/list');
     } catch (error) {
         console.error('Error loading timeseries list:', error);
         availableTimeseries = [];
     }
 }
 
-/**
- * Turn one API sensor record into the plain values a tile displays.
- */
+function formatSensorValue(v) {
+    if (typeof v !== 'number') return String(v);
+    return v.toFixed(2);
+}
+
+/** Turn one API sensor record into the plain values a tile displays. */
 function buildSensorView(sensor, minmax, rangeLabel) {
-    const view = { id: sensor.id, name: sensor.name, units: sensor.units || '', hasData: false };
+    const meta = availableTimeseries.find(t => t.id === sensor.id) || {};
+    const view = { id: sensor.id, name: sensor.name, units: sensor.units || '', category: meta.category || sensor.category || '', hasData: false };
     if (!sensor.data || sensor.data.length === 0) return view;
 
-    const latestValue = sensor.data[sensor.data.length - 1].value;
+    const latest = sensor.data[sensor.data.length - 1];
     view.hasData = true;
-    view.value = typeof latestValue === 'number' ? latestValue.toFixed(2) : String(latestValue);
+    view.value = formatSensorValue(latest.value);
+    view.timestamp = latest.timestamp;
 
     // Trend arrow based on slope over the min/max window
-    if (minmax && minmax.oldest !== null && typeof latestValue === 'number') {
-        const slope = latestValue - minmax.oldest;
+    if (minmax && minmax.oldest !== null && minmax.oldest !== undefined && typeof latest.value === 'number') {
+        const slope = latest.value - minmax.oldest;
         view.trend = slope > 0.01 ? 'up' : slope < -0.01 ? 'down' : 'flat';
     }
-    if (minmax) {
-        view.minmax = [
-            `${rangeLabel} Min: ${minmax.min.toFixed(2)}`,
-            `${rangeLabel} Max: ${minmax.max.toFixed(2)}`,
-        ];
+    if (minmax && typeof minmax.min === 'number' && typeof minmax.max === 'number') {
+        view.minmax = [`${rangeLabel} min ${minmax.min.toFixed(2)}`, `max ${minmax.max.toFixed(2)}`];
     }
     return view;
 }
 
-const TREND_ARROWS = { up: '↑', down: '↓', flat: '→' };
+const TREND_ICONS = { up: 'arrow-up', down: 'arrow-down', flat: 'arrow-right' };
 
 function createSensorTile(id) {
-    const item = document.createElement('div');
-    item.className = 'sensor-item';
-    item.dataset.sortId = id;
-    item.innerHTML = `
-        <button type="button" class="drag-handle" title="Drag to reorder" aria-label="Drag to reorder sensor"></button>
-        <span class="sensor-name"></span>
-        <div class="sensor-value-row">
-            <span class="sensor-value"></span>
-            <div class="sensor-trend"></div>
-            <div class="sensor-minmax"></div>
-        </div>`;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const spark = document.createElementNS(svgNS, 'svg');
+    spark.setAttribute('class', 'sparkline sensor-spark');
+    spark.setAttribute('aria-hidden', 'true');
+    const item = h('div.sensor-item', { dataset: { sortId: id } },
+        h('button.drag-handle', { type: 'button', title: 'Drag to reorder', 'aria-label': 'Drag to reorder sensor' }),
+        h('span.sensor-name'),
+        h('div.sensor-value-row',
+            h('span.sensor-value.tnum'),
+            h('span.sensor-units'),
+            h('div.sensor-trend')),
+        h('div.sensor-minmax.tnum'),
+        spark);
     return item;
 }
 
 /** Write a view's values into an existing tile (text only — names come from config). */
 function updateSensorTile(item, view) {
-    const label = `${view.name}:`;
     const nameEl = item.querySelector('.sensor-name');
-    nameEl.textContent = label;
-    nameEl.title = view.name;
+    nameEl.textContent = view.name;
+    nameEl.title = view.category ? `${view.name} · ${view.category}` : view.name;
 
-    const valueText = view.hasData ? `${view.value} ${view.units}`.trim() : 'No data';
-    item.querySelector('.sensor-value').textContent = valueText;
+    item.querySelector('.sensor-value').textContent = view.hasData ? view.value : 'No data';
+    item.querySelector('.sensor-units').textContent = view.hasData ? view.units : '';
 
     const trendEl = item.querySelector('.sensor-trend');
     trendEl.className = 'sensor-trend' + (view.trend ? ` trend-${view.trend}` : '');
-    trendEl.textContent = view.trend ? TREND_ARROWS[view.trend] : '';
+    C.clear(trendEl);
+    if (view.trend) trendEl.appendChild(icon(TREND_ICONS[view.trend]));
     trendEl.hidden = !view.trend;
+    trendEl.title = view.trend ? `Trend over the last ${sensorMinmaxHours}h` : '';
 
     const minmaxEl = item.querySelector('.sensor-minmax');
-    minmaxEl.replaceChildren(...(view.minmax || []).map(line => {
-        const div = document.createElement('div');
-        div.textContent = line;
-        return div;
-    }));
+    minmaxEl.replaceChildren(...(view.minmax || []).map(line => h('span', { text: line })));
     minmaxEl.hidden = !view.minmax;
 
     item.classList.toggle('sensor-no-data', !view.hasData);
+    item.title = view.timestamp ? `Updated ${C.formatAgo(view.timestamp * 1000)}` : '';
+    drawSensorSpark(item, view.id);
+}
+
+function drawSensorSpark(item, id) {
+    const svg = item.querySelector('.sensor-spark');
+    if (svg) C.sparkline(svg, sensorSparks[id] || [], { height: 28 });
 }
 
 function onSensorsReordered(ids) {
@@ -865,9 +733,9 @@ function onSensorsReordered(ids) {
 /**
  * Reconcile the sensor grid with fresh views, keyed by sensor id: tiles are
  * created/updated/removed in place (never rebuilt wholesale), so a periodic
- * refresh can't interrupt a drag. Display order is the
- * user's saved order (selectedSensorIds). While a drag is in progress only
- * values are updated — the user's finger owns the order.
+ * refresh can't interrupt a drag. Display order is the user's saved order
+ * (selectedSensorIds). While a drag is in progress only values are updated —
+ * the user's finger owns the order.
  */
 function renderSensorTiles(container, views) {
     if (!sensorSorter) {
@@ -891,7 +759,7 @@ function renderSensorTiles(container, views) {
     }
 
     if (views.length === 0) {
-        container.innerHTML = '<div class="sensor-data-empty">No sensor data available</div>';
+        C.clear(container).appendChild(h('div.sensor-data-empty', { text: 'No sensor data available' }));
         return;
     }
 
@@ -911,349 +779,247 @@ function renderSensorTiles(container, views) {
         const slot = container.children[i] || null;
         if (slot !== item) container.insertBefore(item, slot);
     });
+    const meta = document.getElementById('sensor-meta');
+    if (meta) meta.textContent = `${views.length} selected`;
 }
 
-/**
- * Update the sensor data display with latest values
- */
+/** Update the sensor tiles with latest values */
 async function updateSensorDisplay() {
     const container = document.getElementById('sensor-data');
 
     if (selectedSensorIds.size === 0) {
-        container.innerHTML = '<div class="sensor-data-empty">No sensors configured. Click ⚙ to add sensors.</div>';
+        C.clear(container).appendChild(h('div.sensor-data-empty',
+            icon('radio'), h('span', { text: 'No sensors selected yet. Use “Choose sensors” to add some.' })));
+        const meta = document.getElementById('sensor-meta');
+        if (meta) meta.textContent = '';
         return;
     }
 
     // Skip if a request is already in progress (prevents overlapping requests on fast intervals)
-    if (sensorUpdateInProgress) {
-        console.log('Sensor update skipped - previous request still in progress');
-        return;
-    }
-
+    if (sensorUpdateInProgress) return;
     sensorUpdateInProgress = true;
 
     try {
-        // Calculate time range based on settings
-        const now = Date.now() / 1000;  // Current time in seconds
+        const now = Date.now() / 1000;
         const rangeStart = now - (sensorMinmaxHours * 60 * 60);
-
-        // Fetch latest data and min/max in parallel
-        const [latestResponse, minmaxResponse] = await Promise.all([
-            fetch('/api/timeseries/data/batch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    timeseries_ids: [...selectedSensorIds],
-                    limit: 1  // Only need the latest value
-                })
-            }),
-            fetch('/api/timeseries/minmax/batch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    timeseries_ids: [...selectedSensorIds],
-                    start: rangeStart,
-                    end: now
-                })
-            })
+        const ids = [...selectedSensorIds];
+        const [sensorData, minmaxData] = await Promise.all([
+            C.postJSON('/api/timeseries/data/batch', { timeseries_ids: ids, limit: 1 }),
+            C.postJSON('/api/timeseries/minmax/batch', { timeseries_ids: ids, start: rangeStart, end: now }).catch(() => ({})),
         ]);
-
-        if (!latestResponse.ok) {
-            throw new Error(`HTTP error! status: ${latestResponse.status}`);
-        }
-
-        const sensorData = await latestResponse.json();
-        const minmaxData = minmaxResponse.ok ? await minmaxResponse.json() : {};
-
-        // Format the time range label
-        const rangeLabel = sensorMinmaxHours >= 24
-            ? `${Math.floor(sensorMinmaxHours / 24)}D`
-            : `${sensorMinmaxHours}H`;
-
+        const rangeLabel = sensorMinmaxHours >= 24 && sensorMinmaxHours % 24 === 0
+            ? `${sensorMinmaxHours / 24}d`
+            : `${sensorMinmaxHours}h`;
         const views = sensorData.map(sensor => buildSensorView(sensor, minmaxData[sensor.id], rangeLabel));
         renderSensorTiles(container, views);
-
     } catch (error) {
         console.error('Error updating sensor display:', error);
-        // Only show error message if container doesn't already have valid sensor data
-        // This prevents flickering when a single request fails
+        // Only show an error if there's no valid data on screen (prevents flicker on one failed poll)
         if (!container.querySelector('.sensor-item')) {
-            container.innerHTML = '<div class="sensor-data-empty">Error loading sensor data</div>';
+            C.clear(container).appendChild(h('div.sensor-data-empty', icon('alert-triangle'), h('span', { text: 'Couldn’t load sensor data' })));
         }
     } finally {
         sensorUpdateInProgress = false;
     }
 }
 
-/**
- * Load sensor selection checkboxes in settings modal
- */
+/** Sparkline history for the sensor tiles (cheap: ~40 points per sensor, once a minute). */
+async function updateSensorSparks() {
+    if (!selectedSensorIds.size) return;
+    try {
+        const now = Date.now() / 1000;
+        const data = await C.postJSON('/api/timeseries/data/batch', {
+            timeseries_ids: [...selectedSensorIds],
+            start: now - sensorMinmaxHours * 3600,
+            end: now,
+            max_datapoints: 40,
+        }, 30000);
+        data.forEach(series => {
+            sensorSparks[series.id] = (series.data || []).map(p => p.value).filter(v => typeof v === 'number');
+        });
+        document.querySelectorAll('#sensor-data > .sensor-item').forEach(item => drawSensorSpark(item, item.dataset.sortId));
+    } catch (error) {
+        console.warn('Sensor sparklines unavailable:', error.message);
+    }
+}
+
+/** Sensor selection checkboxes in the settings dialog */
 function loadSensorSelectionList() {
     const container = document.getElementById('sensor-selection-list');
-    
     if (availableTimeseries.length === 0) {
-        container.innerHTML = '<div class="loading-text">No timeseries available</div>';
+        C.clear(container).appendChild(h('div.loading-text', { text: 'No timeseries available' }));
         return;
     }
-
-    // Group timeseries by category
-    const byCategory = {};
-    for (const ts of availableTimeseries) {
+    const byCategory = new Map();
+    availableTimeseries.forEach(ts => {
         const category = ts.category || 'Other';
-        if (!byCategory[category]) {
-            byCategory[category] = [];
-        }
-        byCategory[category].push(ts);
-    }
-
-    // Build checkbox list HTML
-    let html = '';
-    const categories = Object.keys(byCategory).sort();
-    
-    for (const category of categories) {
-        html += `<div class="sensor-category-header">${category}</div>`;
-        
-        for (const ts of byCategory[category]) {
-            const isChecked = selectedSensorIds.has(ts.id);
-            html += `
-                <label class="sensor-checkbox-item">
-                    <input type="checkbox" 
-                           class="sensor-checkbox" 
-                           data-sensor-id="${ts.id}" 
-                           ${isChecked ? 'checked' : ''}>
-                    <span class="sensor-checkbox-label">${ts.name}</span>
-                    ${ts.units ? `<span class="sensor-checkbox-units">(${ts.units})</span>` : ''}
-                </label>
-            `;
-        }
-    }
-
-    container.innerHTML = html;
+        if (!byCategory.has(category)) byCategory.set(category, []);
+        byCategory.get(category).push(ts);
+    });
+    C.clear(container);
+    [...byCategory.keys()].sort().forEach(category => {
+        container.appendChild(h('div.sensor-category-header', { text: category }));
+        byCategory.get(category).forEach(ts => {
+            const cb = h('input.sensor-checkbox', { type: 'checkbox', dataset: { sensorId: ts.id } });
+            cb.checked = selectedSensorIds.has(ts.id);
+            container.appendChild(h('label.sensor-checkbox-item', { dataset: { search: `${ts.name} ${category} ${ts.units || ''} ${(ts.tags || []).join(' ')}`.toLowerCase() } },
+                cb,
+                h('span.sensor-checkbox-label', { text: ts.name }),
+                ts.units ? h('span.sensor-checkbox-units', { text: ts.units }) : null));
+        });
+    });
 }
 
-/**
- * Open unified settings modal
- */
-function openSettingsModal() {
-    // Populate clock tick colors
-    const tickMinorInput = document.getElementById('clock-tick-minor-color');
-    const tickMajorInput = document.getElementById('clock-tick-major-color');
-    const tickQuarterInput = document.getElementById('clock-tick-quarter-color');
-    const defaultColor = localStorage.getItem('foregroundColor') || '#00ff41';
-    tickMinorInput.value = localStorage.getItem('clockTickMinorColor') || defaultColor;
-    tickMajorInput.value = localStorage.getItem('clockTickMajorColor') || defaultColor;
-    tickQuarterInput.value = localStorage.getItem('clockTickQuarterColor') || defaultColor;
+function filterSensorList(query) {
+    const q = String(query || '').toLowerCase().trim();
+    const list = document.getElementById('sensor-selection-list');
+    let lastHeader = null;
+    let headerHasVisible = false;
+    Array.from(list.children).forEach(el => {
+        if (el.classList.contains('sensor-category-header')) {
+            if (lastHeader) lastHeader.hidden = !headerHasVisible;
+            lastHeader = el;
+            headerHasVisible = false;
+        } else if (el.classList.contains('sensor-checkbox-item')) {
+            const show = !q || el.dataset.search.includes(q);
+            el.hidden = !show;
+            if (show) headerHasVisible = true;
+        }
+    });
+    if (lastHeader) lastHeader.hidden = !headerHasVisible;
+}
 
-    // Populate weather location
+// ============================================================ settings
+function openSettingsModal(tab) {
     document.getElementById('weather-address').value = weatherLocation || '';
-
-    // Populate stock symbols
     const symbolsText = stockSettings.symbols.map(symbol => {
         const name = stockSettings.names[symbol] || symbol;
-        return `${symbol}:${name}`;
+        return name === symbol ? symbol : `${symbol}:${name}`;
     }).join('\n');
     document.getElementById('stock-symbols').value = symbolsText;
-
-    // Populate max data points
-    const maxPointsInput = document.getElementById('stock-max-points');
-    if (maxPointsInput) {
-        maxPointsInput.value = stockSettings.maxDataPoints;
-    }
-
-    // Populate sensor selection list
+    document.getElementById('stock-max-points').value = stockSettings.maxDataPoints;
     loadSensorSelectionList();
-
-    // Populate sensor update interval
-    const sensorIntervalInput = document.getElementById('sensor-update-interval');
-    if (sensorIntervalInput) {
-        sensorIntervalInput.value = sensorUpdateInterval;
-    }
-
-    // Populate sensor minmax hours
-    const sensorMinmaxInput = document.getElementById('sensor-minmax-hours');
-    if (sensorMinmaxInput) {
-        sensorMinmaxInput.value = sensorMinmaxHours;
-    }
-
-    document.getElementById('settingsModal').style.display = 'block';
+    const search = document.getElementById('sensor-search');
+    if (search) search.value = '';
+    document.getElementById('sensor-update-interval').value = sensorUpdateInterval;
+    document.getElementById('sensor-minmax-hours').value = sensorMinmaxHours;
+    const prefs = clockPrefs();
+    setSwitch(document.getElementById('clock-24h-toggle'), prefs.h24);
+    setSwitch(document.getElementById('clock-seconds-toggle'), prefs.seconds);
+    C.openSettings(typeof tab === 'string' ? tab : 'sensors');
 }
 
-/**
- * Close settings modal
- */
-function closeSettingsModal() {
-    document.getElementById('settingsModal').style.display = 'none';
-}
-
-/**
- * Save all settings
- */
 function saveSettings() {
-    // Save clock tick colors
-    const tickMinorColor = document.getElementById('clock-tick-minor-color').value;
-    const tickMajorColor = document.getElementById('clock-tick-major-color').value;
-    const tickQuarterColor = document.getElementById('clock-tick-quarter-color').value;
-    localStorage.setItem('clockTickMinorColor', tickMinorColor);
-    localStorage.setItem('clockTickMajorColor', tickMajorColor);
-    localStorage.setItem('clockTickQuarterColor', tickQuarterColor);
-    document.documentElement.style.setProperty('--clock-tick-minor-color', tickMinorColor);
-    document.documentElement.style.setProperty('--clock-tick-major-color', tickMajorColor);
-    document.documentElement.style.setProperty('--clock-tick-quarter-color', tickQuarterColor);
-
-    // Save weather settings
+    // Weather
     const address = document.getElementById('weather-address').value.trim();
+    const weatherChanged = address && address !== weatherLocation;
     if (address) {
         weatherLocation = address;
-        localStorage.setItem('weatherLocation', address);
+        C.store.set('weatherLocation', address);
     }
+    C.store.set('cockpit.clock24h', document.getElementById('clock-24h-toggle').getAttribute('aria-checked') === 'true');
+    C.store.set('cockpit.clockSeconds', document.getElementById('clock-seconds-toggle').getAttribute('aria-checked') === 'true');
 
-    // Save stock settings
+    // Stocks
     const symbolsText = document.getElementById('stock-symbols').value.trim();
-    const dateRange = stockSettings.dateRange; // Use current date range (controlled by inline selector)
-
     if (symbolsText) {
-        // Parse symbols and names
-        const lines = symbolsText.split('\n').filter(line => line.trim());
         const symbols = [];
         const names = {};
-
-        for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed.includes(':')) {
-                const [symbol, name] = trimmed.split(':').map(s => s.trim());
-                if (symbol) {
-                    symbols.push(symbol.toUpperCase());
-                    names[symbol.toUpperCase()] = name || symbol.toUpperCase();
-                }
-            } else if (trimmed) {
-                const symbol = trimmed.toUpperCase();
+        symbolsText.split('\n').map(l => l.trim()).filter(Boolean).forEach(line => {
+            const idx = line.indexOf(':');
+            const symbol = (idx === -1 ? line : line.slice(0, idx)).trim().toUpperCase();
+            const name = idx === -1 ? symbol : (line.slice(idx + 1).trim() || symbol);
+            if (symbol && !symbols.includes(symbol)) {
                 symbols.push(symbol);
-                names[symbol] = symbol;
+                names[symbol] = name;
             }
-        }
-
+        });
         if (symbols.length > 0) {
-            // Get max data points from the input
-            const maxDataPointsInput = document.getElementById('stock-max-points');
-            const maxDataPoints = maxDataPointsInput ? parseInt(maxDataPointsInput.value, 10) || DEFAULT_MAX_DATA_POINTS : stockSettings.maxDataPoints;
-
-            // Save settings
-            stockSettings = { symbols, names, dateRange, maxDataPoints };
-            saveStockSettings(symbols, names, dateRange, maxDataPoints);
+            const maxPoints = parseInt(document.getElementById('stock-max-points').value, 10);
+            stockSettings = {
+                symbols,
+                names,
+                dateRange: stockSettings.dateRange,
+                maxDataPoints: maxPoints >= 100 ? maxPoints : DEFAULT_MAX_DATA_POINTS,
+            };
+            saveStockSettings(symbols, names, stockSettings.dateRange, stockSettings.maxDataPoints);
         }
     }
 
-    // Save sensor settings
-    // Keep the user's drag order: still-selected sensors stay put, newly
+    // Sensors. Keep the user's drag order: still-selected sensors stay put, newly
     // checked ones are appended (checkbox order is category order, not theirs).
     const checkedIds = Array.from(document.querySelectorAll('.sensor-checkbox'))
         .filter(checkbox => checkbox.checked)
         .map(checkbox => checkbox.dataset.sensorId);
     selectedSensorIds = new Set(Sortable.utils.mergeSelectionOrder([...selectedSensorIds], checkedIds));
-    
-    // Save sensor update interval
-    const sensorIntervalInput = document.getElementById('sensor-update-interval');
-    if (sensorIntervalInput) {
-        const newInterval = parseInt(sensorIntervalInput.value, 10);
-        if (newInterval >= 1 && newInterval <= 3600) {
-            sensorUpdateInterval = newInterval;
-        }
-    }
-
-    // Save sensor minmax hours
-    const sensorMinmaxInput = document.getElementById('sensor-minmax-hours');
-    if (sensorMinmaxInput) {
-        const newHours = parseInt(sensorMinmaxInput.value, 10);
-        if (newHours >= 1 && newHours <= 168) {
-            sensorMinmaxHours = newHours;
-        }
-    }
-
+    const newInterval = parseInt(document.getElementById('sensor-update-interval').value, 10);
+    if (newInterval >= 1 && newInterval <= 3600) sensorUpdateInterval = newInterval;
+    const newHours = parseInt(document.getElementById('sensor-minmax-hours').value, 10);
+    if (newHours >= 1 && newHours <= 168) sensorMinmaxHours = newHours;
     saveSensorSettings();
 
     closeSettingsModal();
 
-    // Refresh data
-    updateWeather();
+    updateClock();
+    if (weatherChanged) updateWeather();
     updateStockChart();
     updateSensorDisplay();
-    
-    // Restart sensor updates with new interval
+    updateSensorSparks();
     startSensorUpdates();
 }
 
-/**
- * Reset all settings to defaults
- */
-function resetSettings() {
-    // Reset clock tick colors (remove to use theme default)
-    localStorage.removeItem('clockTickMinorColor');
-    localStorage.removeItem('clockTickMajorColor');
-    localStorage.removeItem('clockTickQuarterColor');
-    document.documentElement.style.removeProperty('--clock-tick-minor-color');
-    document.documentElement.style.removeProperty('--clock-tick-major-color');
-    document.documentElement.style.removeProperty('--clock-tick-quarter-color');
-
-    // Reset stock settings
+async function resetSettings() {
+    const ok = await C.confirm({
+        title: 'Reset monitor settings?',
+        body: 'Stock symbols, the weather location, clock options and the sensor selection go back to their defaults.',
+        confirmLabel: 'Reset',
+    });
+    if (!ok) return;
     stockSettings = {
         symbols: [...DEFAULT_STOCK_SYMBOLS],
         names: { ...DEFAULT_STOCK_NAMES },
         dateRange: '1m',
-        maxDataPoints: DEFAULT_MAX_DATA_POINTS
+        maxDataPoints: DEFAULT_MAX_DATA_POINTS,
     };
     saveStockSettings(stockSettings.symbols, stockSettings.names, stockSettings.dateRange, stockSettings.maxDataPoints);
-
-    // Sync the inline date range selector
-    const inlineSelect = document.getElementById('stock-date-range-inline');
-    if (inlineSelect) {
-        inlineSelect.value = stockSettings.dateRange;
-    }
-
-    // Clear weather location (will prompt for new location)
     weatherLocation = null;
-    localStorage.removeItem('weatherLocation');
-
-    // Clear sensor settings
+    C.store.remove('weatherLocation');
+    C.store.remove('cockpit.clock24h');
+    C.store.remove('cockpit.clockSeconds');
     selectedSensorIds.clear();
     sensorUpdateInterval = DEFAULT_SENSOR_UPDATE_INTERVAL;
     sensorMinmaxHours = DEFAULT_SENSOR_MINMAX_HOURS;
     saveSensorSettings();
-
-    // Re-populate the form with defaults
-    openSettingsModal();
-    
-    // Refresh sensor display
+    closeSettingsModal();
+    initRangeControlSync();
+    await initializeWeatherLocation();
+    updateWeather();
+    updateStockChart();
     updateSensorDisplay();
-    
-    // Restart sensor updates with default interval
     startSensorUpdates();
 }
 
-// Close modals when clicking outside
-window.onclick = function(event) {
-    const settingsModal = document.getElementById('settingsModal');
-    if (event.target === settingsModal) {
-        closeSettingsModal();
-    }
-};
+function initRangeControlSync() {
+    document.querySelectorAll('#stock-range button').forEach(b =>
+        b.setAttribute('aria-pressed', b.dataset.range === stockSettings.dateRange ? 'true' : 'false'));
+}
 
-// Initialize when page loads
+// Debounced resize: re-lay the chart out (re-pick tick density) without refetching
+let resizeTimeout = null;
+window.addEventListener('resize', () => {
+    clearTimeout(resizeTimeout);
+    resizeTimeout = setTimeout(drawStockChart, 250);
+});
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        updateStatus();
+        updateSensorDisplay();
+    }
+});
+
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initMonitor);
 } else {
     initMonitor();
 }
-
-// Debounced resize handler to recalculate stock chart ticks on window resize
-let resizeTimeout = null;
-window.addEventListener('resize', () => {
-    if (resizeTimeout) {
-        clearTimeout(resizeTimeout);
-    }
-    resizeTimeout = setTimeout(() => {
-        // Only update if the stock chart exists
-        if (document.getElementById('stock-chart')) {
-            updateStockChart();
-        }
-    }, 250); // 250ms debounce
-});

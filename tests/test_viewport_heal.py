@@ -26,6 +26,8 @@ import subprocess
 
 import pytest
 
+from tests.page_scripts import page_scripts
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 JS_TEST = ROOT / 'tests' / 'js' / 'viewport_heal.test.js'
 MODULE = ROOT / 'static' / 'viewport-heal.js'
@@ -46,8 +48,7 @@ def test_viewport_heal_unit():
 
 @pytest.mark.parametrize('template', ['index.html', 'monitor.html', 'charts.html'])
 def test_every_page_loads_the_healer(template):
-    html = (ROOT / 'templates' / template).read_text()
-    scripts = re.findall(r"versioned_static\('([^']+\.js)'\)", html)
+    scripts = page_scripts(template)
     assert 'viewport-heal.js' in scripts, f'{template} must load viewport-heal.js'
     # load it first so it's armed before the heavier page scripts run
     assert scripts[0] == 'viewport-heal.js', scripts

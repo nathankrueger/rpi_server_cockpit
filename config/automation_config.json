@@ -2,38 +2,38 @@
   "automations": [
     {
       "name": "sync_music",
-      "display_name": "SYNC MUSIC",
+      "display_name": "Sync Music",
       "script_path": "./automation_scripts/sync_music.sh",
       "enabled": true
     },
     {
       "name": "ping_ts",
-      "display_name": "PING TAILSCALE",
+      "display_name": "Ping Tailscale",
       "script_path": "./automation_scripts/ping_ts_hosts.sh",
       "enabled": true
     },
     {
       "name": "enable_media_library",
-      "display_name": "DLNA MEDIA LIBRARY",
+      "display_name": "DLNA Media Library",
       "script_path": "./automation_scripts/media_library.sh",
       "enabled": true
     },
     {
       "name": "kasa_plug",
-      "display_name": "SMART PLUG CONTROL",
+      "display_name": "Smart Plug Control",
       "script_path": "./automation_scripts/kasa.sh",
       "enabled": true
     },
     {
       "name": "comfyui_looper",
-      "display_name": "COMFYUI LOOPER",
+      "display_name": "ComfyUI Looper",
       "script_path": "./automation_scripts/run_comfyui_looper.sh",
       "args": "-S",
       "enabled": true
     },
     {
       "name": "node_cmd",
-      "display_name": "NODE COMMAND",
+      "display_name": "Node Command",
       "script_path": "../data_log/scripts/node_cmd.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -44,7 +44,7 @@
     },
     {
       "name": "gateway_cmd",
-      "display_name": "GATEWAY COMMAND",
+      "display_name": "Gateway Command",
       "script_path": "../data_log/scripts/gateway_cmd.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -55,7 +55,7 @@
     },
     {
       "name": "radio_reconfig",
-      "display_name": "RADIO RECONFIG",
+      "display_name": "Radio Reconfig",
       "script_path": "../data_log/scripts/set_radio_params.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -66,7 +66,7 @@
     },
     {
       "name": "echo_test",
-      "display_name": "ECHO TEST",
+      "display_name": "Echo Test",
       "script_path": "../data_log/scripts/echo_test.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -77,7 +77,7 @@
     },
     {
       "name": "discover_test",
-      "display_name": "DISCOVER TEST",
+      "display_name": "Discover Test",
       "script_path": "../data_log/scripts/discover_test.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -88,7 +88,7 @@
     },
     {
       "name": "test_radio_reconfig",
-      "display_name": "TEST RADIO RECONFIG",
+      "display_name": "Test Radio Reconfig",
       "script_path": "../data_log/scripts/test_radio_rcfg.sh",
       "env": {
         "GATEWAY_HOST": "localhost",
@@ -99,35 +99,35 @@
     },
     {
       "name": "reboot",
-      "display_name": "REBOOT",
+      "display_name": "Reboot",
       "script_path": "./automation_scripts/reboot.sh",
       "enabled": true,
       "group": "System Control"
     },
     {
       "name": "update_os",
-      "display_name": "UPDATE OS",
+      "display_name": "Update OS",
       "script_path": "./automation_scripts/update_os.sh",
       "enabled": true,
       "group": "System Control"
     },
     {
       "name": "stress_test",
-      "display_name": "STRESS TEST",
+      "display_name": "Stress Test",
       "script_path": "./automation_scripts/make_heat.sh",
       "enabled": true,
       "group": "Diagnostic"
     },
     {
       "name": "proc_list",
-      "display_name": "PROCESS LIST",
+      "display_name": "Process List",
       "script_path": "./automation_scripts/proc_list.sh",
       "enabled": true,
       "group": "Diagnostic"
     },
     {
       "name": "restart_webserver",
-      "display_name": "RESTART WEBSERVER",
+      "display_name": "Restart Webserver",
       "script_path": "./automation_scripts/restart_webserver.sh",
       "enabled": true,
       "group": "System Control"

@@ -1,9 +1,15 @@
 /**
- * Timeseries Charts JavaScript
+ * Charts page (/charts) — user-defined time-series charts.
  *
- * Handles chart rendering, data fetching, and user interactions for the
- * timeseries charting page.
+ * Chart configs live in localStorage `chartConfigs` (array order = display
+ * order; see CLAUDE.md "Chart Configuration"). Each chart is a widget in a
+ * 12-column grid: drag its corner grip to reorder (Sortable, persisted into
+ * chartConfigs), drag its resize grip to change width/height (static/layout.js),
+ * collapse it from its header, or expand it fullscreen.
  */
+
+const C = window.Cockpit;
+const { h, icon } = C;
 
 // State management
 let availableTimeseries = [];
@@ -16,117 +22,68 @@ let smoothingEnabled = false;
 let maxDatapoints = 2000; // maximum datapoints per chart (~2x the pixel width of a typical chart)
 let downsampleAlgorithm = 'lttb'; // 'lttb' or 'average'
 let chartUpdateInProgress = false; // Guard against concurrent requests
+let chartUpdateQueued = null;      // an update requested mid-flight runs right after (null | {autoUpdate})
+let activeRangeSeconds = null;     // quick range in effect (null = custom range)
+let chartLayout = null;            // widget sizes (static/layout.js)
 
-// Color management (shared with dashboard.js via localStorage)
-function hexToRgb(hex) {
-    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-    return result ? {
-        r: parseInt(result[1], 16),
-        g: parseInt(result[2], 16),
-        b: parseInt(result[3], 16)
-    } : null;
-}
+const DEFAULT_CHART_HEIGHT = 400;
 
-function applyColors(foregroundColor, backgroundColor) {
-    const fgRgb = hexToRgb(foregroundColor);
-    const bgRgb = hexToRgb(backgroundColor);
-
-    if (!fgRgb || !bgRgb) return;
-
-    // Calculate darker shade for foreground (80% brightness for dimmed text)
-    const dimR = Math.floor(fgRgb.r * 0.8);
-    const dimG = Math.floor(fgRgb.g * 0.8);
-    const dimB = Math.floor(fgRgb.b * 0.8);
-
-    // Calculate darker shade for backgrounds (reduce brightness by ~92%)
-    const darkR = Math.floor(fgRgb.r * 0.08);
-    const darkG = Math.floor(fgRgb.g * 0.08);
-    const darkB = Math.floor(fgRgb.b * 0.08);
-
-    // Set CSS custom properties for foreground
-    document.documentElement.style.setProperty('--theme-primary', foregroundColor);
-    document.documentElement.style.setProperty('--theme-primary-rgb', `${fgRgb.r}, ${fgRgb.g}, ${fgRgb.b}`);
-    document.documentElement.style.setProperty('--theme-primary-dim', `rgb(${dimR}, ${dimG}, ${dimB})`);
-    document.documentElement.style.setProperty('--theme-bg-dark', `rgba(${darkR}, ${darkG}, ${darkB}, 0.9)`);
-    document.documentElement.style.setProperty('--theme-bg-medium', `rgba(${darkR}, ${darkG}, ${darkB}, 0.5)`);
-
-    // Set foreground color for charts
-    document.documentElement.style.setProperty('--foreground-color', foregroundColor);
-    document.documentElement.style.setProperty('--foreground-color-rgb', `${fgRgb.r}, ${fgRgb.g}, ${fgRgb.b}`);
-
-    // Set background color for matrix animation
-    document.documentElement.style.setProperty('--background-color', backgroundColor);
-
-    // Update matrix canvas color (function from dashboard.js)
-    if (typeof updateMatrixColor === 'function') {
-        updateMatrixColor(backgroundColor);
-    } else {
-        // Fallback if updateMatrixColor not available
-        window.matrixColor = backgroundColor;
-    }
+function setSwitch(toggle, on) {
+    if (!toggle) return;
+    toggle.classList.toggle('active', !!on);
+    toggle.setAttribute('aria-checked', on ? 'true' : 'false');
 }
 
 // Initialize the charts page
 async function initCharts() {
-    // Apply saved colors first (same as dashboard)
-    const foregroundColor = localStorage.getItem('foregroundColor') || '#00ff41';
-    const backgroundColor = localStorage.getItem('backgroundColor') || '#00ff41';
-    applyColors(foregroundColor, backgroundColor);
+    const container = document.getElementById('charts-container');
+    chartLayout = Layout.attach(container, {
+        key: 'charts',
+        itemSelector: '.chart-wrapper',
+        getId: el => el.dataset.sortId,
+        reorder: false, // order is chartConfigs, driven by the Sortable below
+        defaultSize: () => ({ w: 12 }),
+        minW: 3,
+        minH: 180,
+        onResize: (el) => {
+            const plot = el.querySelector('.chart-plot');
+            if (plot && plot.dataset.plotted === '1' && !el.classList.contains('collapsed')) Plotly.Plots.resize(plot);
+        },
+    });
 
-    // Start matrix animation (from dashboard.js)
-    // The matrix drawing code is in dashboard.js, we just need to start the interval
-    const matrixAnimationRate = parseInt(localStorage.getItem('matrixAnimationRate')) || 120;
-    if (typeof draw === 'function') {
-        // Clear any existing interval
-        if (window.matrixInterval) {
-            clearInterval(window.matrixInterval);
-        }
-        window.matrixInterval = setInterval(draw, matrixAnimationRate);
-    }
+    document.getElementById('quick-ranges').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-seconds]');
+        if (b) setQuickRange(parseInt(b.dataset.seconds, 10));
+    });
 
-    // Load available timeseries
     await loadAvailableTimeseries();
 
-    // Set default time range (last hour) - skip auto-update, handled by await below
-    setQuickRange(3600, true);
+    // Restore the last quick range (default: last hour) - skip auto-update, handled below
+    const savedRange = parseInt(C.store.get('cockpit.charts.range'), 10);
+    setQuickRange(savedRange > 0 ? savedRange : 3600, true);
 
-    // Load settings
     loadChartSettings();
 
-    // Load smoothing preference
-    const savedSmoothing = localStorage.getItem('smoothingEnabled');
-    if (savedSmoothing !== null) {
-        smoothingEnabled = savedSmoothing === 'true';
-        const toggleSwitch = document.getElementById('smoothing-toggle');
-        if (smoothingEnabled) {
-            toggleSwitch.classList.add('active');
-        }
-    }
+    const savedSmoothing = C.store.get('smoothingEnabled');
+    if (savedSmoothing !== null) smoothingEnabled = savedSmoothing === 'true';
+    setSwitch(document.getElementById('smoothing-toggle'), smoothingEnabled);
 
-    // Load downsample algorithm preference
-    const savedAlgorithm = localStorage.getItem('downsampleAlgorithm');
+    const savedAlgorithm = C.store.get('downsampleAlgorithm');
     if (savedAlgorithm) {
         downsampleAlgorithm = savedAlgorithm;
         document.getElementById('downsample-algorithm').value = savedAlgorithm;
     }
 
-    // Enable auto-refresh by default (only on first visit)
-    const savedAutoRefresh = localStorage.getItem('autoRefreshEnabled');
+    // Auto-refresh defaults on (first visit only)
+    const savedAutoRefresh = C.store.get('autoRefreshEnabled');
     if (savedAutoRefresh === null) {
-        // First visit - enable auto-refresh by default
         autoRefreshEnabled = true;
-        localStorage.setItem('autoRefreshEnabled', 'true');
+        C.store.set('autoRefreshEnabled', 'true');
     } else {
         autoRefreshEnabled = savedAutoRefresh === 'true';
     }
-
-    // Update button state
-    const autoRefreshButton = document.getElementById('auto-refresh-toggle');
-    if (autoRefreshEnabled) {
-        autoRefreshButton.textContent = 'AUTO-REFRESH: ON';
-        autoRefreshButton.classList.add('active');
-        autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
-    }
+    setSwitch(document.getElementById('auto-refresh-toggle'), autoRefreshEnabled);
+    if (autoRefreshEnabled) autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
 
     // Initial chart update (autoUpdate=true to set end time to now)
     await updateCharts(true);
@@ -135,108 +92,74 @@ async function initCharts() {
 // Load list of available timeseries
 async function loadAvailableTimeseries() {
     try {
-        const response = await fetch('/api/timeseries/list');
-        availableTimeseries = await response.json();
-
-        // Build lookup map
-        availableTimeseriesMap = {};
-        availableTimeseries.forEach(ts => {
-            availableTimeseriesMap[ts.id] = ts;
-        });
-
-        // Load chart configs
-        loadChartConfigs();
-
+        availableTimeseries = await C.fetchJSON('/api/timeseries/list');
     } catch (error) {
         console.error('Error loading timeseries list:', error);
+        availableTimeseries = [];
     }
+    availableTimeseriesMap = {};
+    availableTimeseries.forEach(ts => { availableTimeseriesMap[ts.id] = ts; });
+    loadChartConfigs();
 }
 
-// Load chart configs from localStorage
 function loadChartConfigs() {
-    const saved = localStorage.getItem('chartConfigs');
-    if (saved) {
-        try {
-            chartConfigs = JSON.parse(saved);
-        } catch (e) {
-            chartConfigs = [];
-        }
-    } else {
-        chartConfigs = [];
-    }
+    const saved = C.store.getJSON('chartConfigs', []);
+    chartConfigs = Array.isArray(saved) ? saved.filter(c => c && c.id && Array.isArray(c.seriesIds)) : [];
 }
 
-// Save chart configs to localStorage
 function saveChartConfigs() {
-    localStorage.setItem('chartConfigs', JSON.stringify(chartConfigs));
+    C.store.setJSON('chartConfigs', chartConfigs);
 }
 
 // Generate a smart default name for a chart based on its series
 function generateChartName(seriesIds, chartIndex) {
     if (seriesIds.length === 0) return `Chart ${chartIndex + 1}`;
-
     const metadatas = seriesIds.map(id => availableTimeseriesMap[id]).filter(Boolean);
     if (metadatas.length === 0) return `Chart ${chartIndex + 1}`;
-
-    // If all series share the same units, use units
+    if (metadatas.length === 1) return metadatas[0].name;
     const units = new Set(metadatas.map(m => m.units));
-    if (units.size === 1) {
-        const unit = [...units][0];
-        return `${unit} Timeseries`;
-    }
-
-    // If all series share the same category, use category
+    if (units.size === 1) return `${[...units][0]} — ${metadatas.length} series`;
     const categories = new Set(metadatas.map(m => m.category));
-    if (categories.size === 1) {
-        return [...categories][0];
-    }
-
+    if (categories.size === 1) return [...categories][0];
     return `Chart ${chartIndex + 1}`;
 }
 
-// Add a series to a specific chart
 function addSeriesToChart(seriesId, chartId) {
     const config = chartConfigs.find(c => c.id === chartId);
     if (!config) return;
-    if (!config.seriesIds.includes(seriesId)) {
-        config.seriesIds.push(seriesId);
-    }
-    if (!config.nameManuallySet) {
-        const idx = chartConfigs.indexOf(config);
-        config.name = generateChartName(config.seriesIds, idx);
-    }
+    if (!config.seriesIds.includes(seriesId)) config.seriesIds.push(seriesId);
+    if (!config.nameManuallySet) config.name = generateChartName(config.seriesIds, chartConfigs.indexOf(config));
     saveChartConfigs();
     updateCharts();
 }
 
-// Remove a series from a specific chart
 function removeSeriesFromChart(seriesId, chartId) {
     const config = chartConfigs.find(c => c.id === chartId);
     if (!config) return;
     config.seriesIds = config.seriesIds.filter(id => id !== seriesId);
-    if (!config.nameManuallySet) {
-        const idx = chartConfigs.indexOf(config);
-        config.name = generateChartName(config.seriesIds, idx);
-    }
+    if (!config.nameManuallySet) config.name = generateChartName(config.seriesIds, chartConfigs.indexOf(config));
     saveChartConfigs();
     updateCharts();
 }
 
-// Set quick time range
+// ------------------------------------------------------------ time range
 function setQuickRange(seconds, skipUpdate = false) {
     const now = new Date();
     const start = new Date(now.getTime() - seconds * 1000);
-
     document.getElementById('end-time').value = formatDatetimeLocal(now);
     document.getElementById('start-time').value = formatDatetimeLocal(start);
-
-    // Auto-update charts when quick range is selected (skip during init)
-    if (!skipUpdate) {
-        updateCharts(true); // Pass true to indicate this is from a quick range/auto-refresh
-    }
+    activeRangeSeconds = seconds;
+    C.store.set('cockpit.charts.range', String(seconds));
+    syncRangeButtons();
+    if (!skipUpdate) updateCharts(true);
 }
 
-// Format date for datetime-local input
+function syncRangeButtons() {
+    document.querySelectorAll('#quick-ranges [data-seconds]').forEach(b => {
+        b.setAttribute('aria-pressed', parseInt(b.dataset.seconds, 10) === activeRangeSeconds ? 'true' : 'false');
+    });
+}
+
 function formatDatetimeLocal(date) {
     const year = date.getFullYear();
     const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -246,23 +169,19 @@ function formatDatetimeLocal(date) {
     return `${year}-${month}-${day}T${hours}:${minutes}`;
 }
 
-// Parse datetime-local input to Unix timestamp
 function parseDatetimeLocal(datetimeString) {
     return new Date(datetimeString).getTime() / 1000;
 }
 
+// ------------------------------------------------------------ fetching
 // Retry configuration for transient network errors (e.g. iOS Safari resume)
-const FETCH_TIMEOUT_MS = 10000;
+const FETCH_TIMEOUT_MS = 15000;
 const RETRY_DELAYS_MS = [1000, 2000, 4000]; // 3 retries with backoff
 
-// Check if an error is transient and worth retrying
 function isRetriableError(error) {
     // TypeError is what fetch() throws for network failures.
-    // iOS Safari: "Load failed", Chrome: "Failed to fetch", Firefox: "NetworkError"
     if (error instanceof TypeError) return true;
-    // AbortError from our timeout controller
     if (error.name === 'AbortError') return true;
-    // 5xx server errors (e.g. 502/503 from reverse proxy during network recovery)
     if (error.httpStatus && error.httpStatus >= 500) return true;
     return false;
 }
@@ -274,8 +193,6 @@ async function fetchJsonWithTimeout(url, options, timeoutMs) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
         const response = await fetch(url, { ...options, signal: controller.signal });
-        // Read body as text first so a JSON parse failure on an error response
-        // doesn't mask the HTTP status with a confusing SyntaxError.
         const text = await response.text();
         let body = null;
         try { body = JSON.parse(text); } catch { /* non-JSON response */ }
@@ -285,44 +202,48 @@ async function fetchJsonWithTimeout(url, options, timeoutMs) {
     }
 }
 
-// Update all charts
-async function updateCharts(autoUpdate = false) {
-    console.log('updateCharts called with autoUpdate =', autoUpdate);
+function setRefreshing(on) {
+    const btn = document.getElementById('update-charts-btn');
+    if (btn) btn.classList.toggle('spinning', !!on);
+}
 
-    // Collect all unique series IDs across all charts
+// Update all charts. A call that arrives while one is in flight is not
+// dropped: it runs once the current one finishes (so toggling Smooth or a
+// series mid-refresh still applies).
+async function updateCharts(autoUpdate = false) {
     const allSeriesIds = new Set();
     chartConfigs.forEach(cc => cc.seriesIds.forEach(id => allSeriesIds.add(id)));
 
     if (allSeriesIds.size === 0) {
-        document.getElementById('charts-container').innerHTML =
-            '<div class="no-data-message">No charts configured. Use MANAGE CHARTS to create charts and add series.</div>';
+        renderEmptyState();
         return;
     }
 
-    // Skip if a request is already in progress (prevents overlapping requests when tab resumes)
     if (chartUpdateInProgress) {
-        console.log('Chart update skipped - previous request still in progress');
+        chartUpdateQueued = { autoUpdate: !!(autoUpdate || (chartUpdateQueued && chartUpdateQueued.autoUpdate)) };
         return;
     }
 
     chartUpdateInProgress = true;
+    setRefreshing(true);
 
     try {
-        console.log('Updating charts...');
-
-        // Get current time range from UI
-        const startTime = parseDatetimeLocal(document.getElementById('start-time').value);
+        // Custom ranges are read from the inputs; quick ranges / auto-refresh slide to now
+        let startTime = parseDatetimeLocal(document.getElementById('start-time').value);
         let endTime = parseDatetimeLocal(document.getElementById('end-time').value);
-
-        // If this is an auto-update (from auto-refresh or quick range), update end time to now
         if (autoUpdate) {
-            console.log('Auto-update mode: setting end time to now');
             const now = new Date();
             document.getElementById('end-time').value = formatDatetimeLocal(now);
             endTime = Date.now() / 1000;
+            if (activeRangeSeconds) {
+                startTime = endTime - activeRangeSeconds;
+                document.getElementById('start-time').value = formatDatetimeLocal(new Date(startTime * 1000));
+            }
         }
-
-        console.log('Fetching chart data from', new Date(startTime * 1000), 'to', new Date(endTime * 1000));
+        if (!(endTime > startTime)) {
+            C.toast('The start time must be before the end time', 'warning');
+            return;
+        }
 
         const requestBody = JSON.stringify({
             timeseries_ids: Array.from(allSeriesIds),
@@ -335,16 +256,10 @@ async function updateCharts(autoUpdate = false) {
         // Retry loop: on transient network errors, retry silently while keeping
         // existing charts visible. Only show an error after all retries fail.
         let lastError = null;
-        const maxAttempts = 1 + RETRY_DELAYS_MS.length; // 1 initial + 3 retries
-
+        const maxAttempts = 1 + RETRY_DELAYS_MS.length;
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             try {
-                if (attempt > 0) {
-                    const delay = RETRY_DELAYS_MS[attempt - 1];
-                    console.log(`Retry ${attempt}/${RETRY_DELAYS_MS.length} after ${delay}ms...`);
-                    await new Promise(resolve => setTimeout(resolve, delay));
-                }
-
+                if (attempt > 0) await new Promise(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt - 1]));
                 const { response, body } = await fetchJsonWithTimeout('/api/timeseries/data/batch', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -352,127 +267,118 @@ async function updateCharts(autoUpdate = false) {
                 }, FETCH_TIMEOUT_MS);
 
                 if (!response.ok) {
-                    const errorDetail = (body && body.error) || `HTTP ${response.status}: ${response.statusText}`;
-                    const err = new Error(errorDetail);
+                    const err = new Error((body && body.error) || `HTTP ${response.status}: ${response.statusText}`);
                     err.httpStatus = response.status;
                     throw err;
                 }
 
-                const timeseriesData = body;
-                console.log('Received timeseries data:', timeseriesData.map(ts => ({
-                    id: ts.id,
-                    dataPoints: ts.data.length
-                })));
-
-                // Build lookup map from response
                 const dataBySeriesId = {};
-                timeseriesData.forEach(ts => {
-                    dataBySeriesId[ts.id] = ts;
-                });
-
-                // Render charts per config — success clears any previous error
+                body.forEach(ts => { dataBySeriesId[ts.id] = ts; });
+                C.setConnection('ok');
                 renderCharts(chartConfigs, dataBySeriesId);
-                console.log('Charts rendered');
-                return; // Success — exit the function
-
+                updateSubtitle(startTime, endTime);
+                return; // Success
             } catch (error) {
                 lastError = error;
-                // Only retry on transient errors, not client/application errors
-                if (!isRetriableError(error) || attempt === maxAttempts - 1) {
-                    break;
-                }
+                if (!isRetriableError(error) || attempt === maxAttempts - 1) break;
                 console.warn(`Chart fetch attempt ${attempt + 1} failed (${error.message}), will retry...`);
             }
         }
 
-        // All attempts exhausted — show error
         console.error('Error fetching timeseries data after retries:', lastError);
-        const escaped = String(lastError.message).replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const container = document.getElementById('charts-container');
-        // Only replace content if there are no existing charts (preserve stale data)
-        const hasCharts = container.querySelector('.chart-wrapper');
-        if (hasCharts) {
-            // Overlay a dismissible banner instead of destroying the charts
-            let banner = document.getElementById('chart-error-banner');
-            if (!banner) {
-                banner = document.createElement('div');
-                banner.id = 'chart-error-banner';
-                banner.className = 'error-banner';
-                container.insertBefore(banner, container.firstChild);
-            }
-            banner.innerHTML = `Chart update failed. Tap to retry now. <span class="error-banner-detail">${escaped}</span>`;
-            banner.onclick = () => { banner.remove(); updateCharts(true); };
-        } else {
-            // No existing charts — show full error with tap-to-retry
-            container.innerHTML =
-                `<div class="error-message" onclick="this.remove(); updateCharts(true);" style="cursor:pointer;">` +
-                `Error loading chart data. Tap to retry.` +
-                `<div class="error-details">${escaped}</div></div>`;
-        }
-
+        C.setConnection('offline', 'Server unreachable');
+        showChartError(lastError);
     } finally {
         chartUpdateInProgress = false;
+        setRefreshing(false);
+        if (chartUpdateQueued) {
+            const next = chartUpdateQueued;
+            chartUpdateQueued = null;
+            updateCharts(next.autoUpdate);
+        }
     }
 }
 
+function updateSubtitle(start, end) {
+    const el = document.getElementById('charts-subtitle');
+    if (!el) return;
+    const fmt = (t) => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const shown = document.querySelectorAll('#charts-container > .chart-wrapper').length;
+    el.textContent = `${shown} chart${shown === 1 ? '' : 's'} · ${fmt(start)} – ${fmt(end)}${autoRefreshEnabled ? ' · live' : ''}`;
+}
+
+function renderEmptyState() {
+    const container = document.getElementById('charts-container');
+    container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
+    C.clear(container);
+    currentChartIds = [];
+    container.appendChild(h('div.card.no-data-message', { style: { '--w': '12' } },
+        h('div.empty',
+            icon('chart'),
+            h('div.empty-title', { text: 'No charts yet' }),
+            h('div', { text: 'Create a chart and add the series you want to compare.' }),
+            h('button.btn.btn-primary', { type: 'button', onclick: () => openManageChartsModal(true) }, icon('plus'), 'New chart'))));
+}
+
+function showChartError(lastError) {
+    const container = document.getElementById('charts-container');
+    const message = String(lastError && lastError.message || lastError);
+    if (container.querySelector('.chart-wrapper')) {
+        // Overlay a banner instead of destroying the (stale) charts
+        let banner = document.getElementById('chart-error-banner');
+        if (!banner) {
+            banner = h('button.error-banner#chart-error-banner', { type: 'button', style: { '--w': '12' } });
+            container.insertBefore(banner, container.firstChild);
+        }
+        C.clear(banner).append(icon('alert-triangle'), h('span', { text: 'Chart update failed — tap to retry.' }), h('span.error-banner-detail', { text: message }));
+        banner.onclick = () => { banner.remove(); updateCharts(true); };
+    } else {
+        container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
+        C.clear(container);
+        currentChartIds = [];
+        const box = h('button.card.error-message', { type: 'button', style: { '--w': '12' } },
+            h('div.empty', icon('alert-triangle'), h('div.empty-title', { text: 'Couldn’t load chart data' }),
+                h('div.error-details', { text: message }), h('div', { text: 'Tap to retry' })));
+        box.addEventListener('click', () => { box.remove(); updateCharts(true); });
+        container.appendChild(box);
+    }
+}
+
+// ------------------------------------------------------------ rendering
 // Build traces and layout for a chart
 function buildChartConfig(chartConfig, seriesDataList) {
-    const traces = seriesDataList.map((ts, traceIndex) => {
-        const x = ts.data.map(point => new Date(point.timestamp * 1000));
-        const y = ts.data.map(point => point.value);
+    const colors = C.seriesColors();
+    const traces = seriesDataList.map((ts, traceIndex) => ({
+        x: ts.data.map(point => new Date(point.timestamp * 1000)),
+        y: ts.data.map(point => point.value),
+        mode: 'lines',
+        name: ts.name,
+        hovertemplate: `%{y:.2f} ${ts.units || ''}<extra>${ts.name.replace(/[<>&]/g, '')}</extra>`,
+        line: {
+            width: 2,
+            // Color follows the series' slot in this chart's config, not its rank in the response
+            color: colors[Math.max(0, chartConfig.seriesIds.indexOf(ts.id)) % colors.length],
+            shape: smoothingEnabled ? 'spline' : 'linear'
+        }
+    }));
 
-        return {
-            x: x,
-            y: y,
-            mode: 'lines',
-            name: ts.name.length > 18 ? ts.name.substring(0, 17) + '…' : ts.name,
-            line: {
-                width: 2,
-                color: getColorForTrace(traceIndex),
-                shape: smoothingEnabled ? 'spline' : 'linear'
-            }
-        };
-    });
-
-    // Determine y-axis label: use common units if all series share them
+    // y-axis label: common units if all series share them
     const unitSet = new Set(seriesDataList.map(ts => ts.units));
     const yAxisTitle = unitSet.size === 1 ? [...unitSet][0] : '';
+    const multi = seriesDataList.length > 1;
 
-    // The chart name lives in the HTML header bar (.chart-header), not in
-    // Plotly, so it stays visible when the chart is collapsed.
-    const layout = {
-        paper_bgcolor: 'rgba(0, 0, 0, 0)',
-        plot_bgcolor: 'rgba(0, 0, 0, 0.5)',
-        xaxis: {
-            color: getComputedStyle(document.body).getPropertyValue('--foreground-color') || '#00ff41',
-            gridcolor: 'rgba(0, 255, 65, 0.1)',
-            fixedrange: false
-        },
-        yaxis: {
-            title: yAxisTitle,
-            color: getComputedStyle(document.body).getPropertyValue('--foreground-color') || '#00ff41',
-            gridcolor: 'rgba(0, 255, 65, 0.1)',
-            fixedrange: false
-        },
-        showlegend: true,
-        legend: {
-            font: {
-                color: getComputedStyle(document.body).getPropertyValue('--foreground-color') || '#00ff41',
-                size: 10
-            },
-            bgcolor: 'rgba(0, 0, 0, 0)',
-            borderwidth: 0,
-            x: 0.5,
-            y: -0.12,
-            xanchor: 'center',
-            yanchor: 'top',
-            orientation: 'h',
-            tracegroupgap: 10
-        },
-        margin: { l: 60, r: 40, t: 20, b: 95 },
-        autosize: true
-    };
-
+    // The chart name lives in the HTML header (.chart-header), not in Plotly,
+    // so it stays visible when the chart is collapsed.
+    const theme = C.plotlyTheme();
+    const layout = Object.assign(theme, {
+        margin: { l: 56, r: 18, t: 10, b: multi ? 70 : 36 },
+        showlegend: multi,
+        hovermode: 'x unified',
+        autosize: true,
+    });
+    layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false, showspikes: true, spikemode: 'across', spikecolor: C.cssVar('--border-strong'), spikethickness: 1, spikedash: 'solid' });
+    layout.yaxis = Object.assign(theme.yaxis, { title: { text: yAxisTitle, font: theme.yaxis.title.font }, fixedrange: false });
+    layout.legend = Object.assign(theme.legend, { orientation: 'h', x: 0, y: -0.14, xanchor: 'left', yanchor: 'top' });
     return { traces, layout };
 }
 
@@ -491,8 +397,8 @@ let pendingRender = null;
 
 const PLOTLY_OPTIONS = {
     responsive: true,
-    displayModeBar: true,
-    modeBarButtonsToRemove: ['lasso2d', 'select2d'],
+    displayModeBar: 'hover',
+    modeBarButtonsToRemove: ['lasso2d', 'select2d', 'toggleSpikelines', 'hoverCompareCartesian', 'hoverClosestCartesian'],
     displaylogo: false
 };
 
@@ -518,7 +424,8 @@ function plotChart(config, dataBySeriesId) {
         plotDiv.dataset.stale = '1';
         return;
     }
-    const { traces, layout } = buildChartConfig(config, seriesDataFor(config, dataBySeriesId));
+    const series = seriesDataFor(config, dataBySeriesId);
+    const { traces, layout } = buildChartConfig(config, series);
     if (plotDiv.dataset.plotted === '1') {
         Plotly.react(plotDiv, traces, layout);
     } else {
@@ -526,6 +433,23 @@ function plotChart(config, dataBySeriesId) {
         plotDiv.dataset.plotted = '1';
     }
     delete plotDiv.dataset.stale;
+    updateChartMeta(config, series);
+}
+
+/** Header meta: latest value of a single series, or the series count. */
+function updateChartMeta(config, series) {
+    const wrapper = chartWrapperFor(config.id);
+    const meta = wrapper && wrapper.querySelector('.chart-meta');
+    if (!meta) return;
+    if (series.length === 1 && series[0].data.length) {
+        const s = series[0];
+        const last = s.data[s.data.length - 1].value;
+        meta.textContent = typeof last === 'number' ? `${last.toFixed(2)} ${s.units || ''}`.trim() : '';
+        meta.title = `Latest: ${C.formatAgo(s.data[s.data.length - 1].timestamp * 1000)}`;
+    } else {
+        meta.textContent = `${series.length} series`;
+        meta.title = '';
+    }
 }
 
 function setCollapsedClass(wrapper, collapsed) {
@@ -544,49 +468,32 @@ function toggleChartCollapsed(chartId) {
     setCollapsedClass(wrapper, config.collapsed);
     if (!config.collapsed) {
         const plotDiv = chartPlotFor(chartId);
-        if (plotDiv.dataset.plotted !== '1' || plotDiv.dataset.stale === '1') {
-            plotChart(config, lastDataBySeriesId);
-        }
+        if (plotDiv.dataset.plotted !== '1' || plotDiv.dataset.stale === '1') plotChart(config, lastDataBySeriesId);
         // The plot was display:none; size it to its now-visible box.
         requestAnimationFrame(() => Plotly.Plots.resize(plotDiv));
     }
 }
 
 function createChartElement(config) {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'chart-wrapper';
-    wrapper.id = `chart-${config.id}`;
-    wrapper.dataset.sortId = config.id;
+    const wrapper = h('article.card.widget.chart-wrapper', {
+        id: `chart-${config.id}`,
+        dataset: { sortId: config.id, w: '12', label: config.name },
+    });
 
-    const header = document.createElement('div');
-    header.className = 'chart-header';
+    const handle = h('button.drag-handle', { type: 'button', title: 'Drag to reorder', 'aria-label': 'Drag to reorder chart' });
 
-    const handle = document.createElement('button');
-    handle.type = 'button';
-    handle.className = 'drag-handle';
-    handle.title = 'Drag to reorder';
-    handle.setAttribute('aria-label', 'Drag to reorder chart');
-
-    const collapseBtn = document.createElement('button');
-    collapseBtn.type = 'button';
-    collapseBtn.className = 'chart-collapse-btn';
-    collapseBtn.title = 'Collapse / expand';
+    const collapseBtn = h('button.chart-collapse-btn', { type: 'button', title: 'Collapse / expand', 'aria-expanded': 'true' },
+        icon('chevron-down', 'collapse-arrow'),
+        h('span.chart-title', { text: config.name })); // user-provided: never innerHTML
     collapseBtn.addEventListener('click', () => toggleChartCollapsed(config.id));
 
-    const arrow = document.createElement('span');
-    arrow.className = 'collapse-arrow';
-    arrow.textContent = '▾';
+    const actions = h('div.chart-actions',
+        h('span.chart-meta.tnum'),
+        h('button.btn.btn-ghost.btn-icon.btn-sm', { type: 'button', title: 'Download CSV', 'aria-label': 'Download CSV', onclick: () => downloadChartCsv(config.id) }, icon('download')),
+        h('button.btn.btn-ghost.btn-icon.btn-sm.fullscreen-btn', { type: 'button', title: 'Fullscreen', 'aria-label': 'Fullscreen', onclick: () => toggleFullscreen(wrapper) }, icon('maximize')));
 
-    const title = document.createElement('span');
-    title.className = 'chart-title';
-    title.textContent = config.name;  // user-provided: never innerHTML
-
-    collapseBtn.append(arrow, title);
-    header.append(collapseBtn);
-
-    const plotDiv = document.createElement('div');
-    plotDiv.className = 'chart-plot';
-    plotDiv.id = `chart-plot-${config.id}`;
+    const header = h('div.chart-header', collapseBtn, actions);
+    const plotDiv = h('div.chart-plot', { id: `chart-plot-${config.id}` });
 
     // The handle sits in the wrapper's corner, not on the title row
     wrapper.append(handle, header, plotDiv);
@@ -631,318 +538,253 @@ function renderCharts(configs, dataBySeriesId) {
     lastDataBySeriesId = dataBySeriesId;
     const container = document.getElementById('charts-container');
     ensureChartSorter(container);
-    if (chartSorter.isDragging()) {
+    if (chartSorter.isDragging() || (chartLayout && chartLayout.isResizing())) {
         pendingRender = dataBySeriesId;
         return;
     }
 
-    // Clear any error banner from a previous failed update
     const banner = document.getElementById('chart-error-banner');
     if (banner) banner.remove();
 
     const scrollY = window.scrollY;
 
-    // Filter to configs that have data
-    const activeConfigs = configs.filter(config => {
-        return config.seriesIds.some(id => dataBySeriesId[id] && dataBySeriesId[id].data.length > 0);
-    });
-
+    const activeConfigs = configs.filter(config =>
+        config.seriesIds.some(id => dataBySeriesId[id] && dataBySeriesId[id].data.length > 0));
     const newIds = activeConfigs.map(c => c.id);
 
-    // Check if we can do an in-place update (same chart structure)
     const canUpdateInPlace = newIds.length === currentChartIds.length &&
-        newIds.every((id, i) => id === currentChartIds[i]);
+        newIds.every((id, i) => id === currentChartIds[i]) &&
+        newIds.every(id => chartWrapperFor(id));
 
     if (canUpdateInPlace && newIds.length > 0) {
         // Update charts in-place using Plotly.react (no blink)
         activeConfigs.forEach(config => {
             const wrapper = chartWrapperFor(config.id);
             if (!wrapper) return;
-            // A rename in MANAGE CHARTS doesn't change structure
+            // A rename in Manage charts doesn't change structure
             const title = wrapper.querySelector('.chart-title');
             if (title && title.textContent !== config.name) title.textContent = config.name;
             setCollapsedClass(wrapper, config.collapsed);
             plotChart(config, dataBySeriesId);
         });
     } else {
-        // Structure changed - need full rebuild
-        // Save fullscreen state before clearing
+        // Structure changed - full rebuild (keep fullscreen state)
         const fullscreenChart = container.querySelector('.chart-fullscreen');
-        let fullscreenChartId = null;
-        if (fullscreenChart) {
-            fullscreenChartId = fullscreenChart.id;
-            document.body.classList.remove('chart-fullscreen-active');
-        }
+        const fullscreenChartId = fullscreenChart ? fullscreenChart.id : null;
+        if (fullscreenChart) document.body.classList.remove('chart-fullscreen-active');
 
         container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
-        container.innerHTML = '';
+        C.clear(container);
         currentChartIds = newIds;
 
-        activeConfigs.forEach(config => {
-            container.appendChild(createChartElement(config));
-            plotChart(config, dataBySeriesId);
-        });
+        activeConfigs.forEach(config => container.appendChild(createChartElement(config)));
+        if (chartLayout) chartLayout.apply();
+        activeConfigs.forEach(config => plotChart(config, dataBySeriesId));
 
-        // Show message if no data
         if (activeConfigs.length === 0) {
-            container.innerHTML = '<div class="no-data-message">No data available for the selected time range.</div>';
+            container.appendChild(h('div.card.no-data-message', { style: { '--w': '12' } },
+                h('div.empty', icon('clock'), h('div.empty-title', { text: 'No data in this time range' }),
+                    h('div', { text: 'Try a longer range, or check that the series are still reporting.' }))));
         }
 
-        // Restore fullscreen state if applicable
         if (fullscreenChartId) {
             const chartToRestore = document.getElementById(fullscreenChartId);
             if (chartToRestore && !chartToRestore.classList.contains('collapsed')) {
                 chartToRestore.classList.add('chart-fullscreen');
                 document.body.classList.add('chart-fullscreen-active');
-                requestAnimationFrame(() => {
-                    Plotly.Plots.resize(chartToRestore.querySelector('.chart-plot'));
-                });
+                requestAnimationFrame(() => Plotly.Plots.resize(chartToRestore.querySelector('.chart-plot')));
             }
         }
     }
 
-    // Restore scroll position
-    requestAnimationFrame(() => {
-        window.scrollTo(0, scrollY);
+    requestAnimationFrame(() => window.scrollTo(0, scrollY));
+}
+
+function downloadChartCsv(chartId) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    if (!config) return;
+    const rows = [['series_id', 'series_name', 'units', 'timestamp_iso', 'timestamp_epoch', 'value']];
+    seriesDataFor(config, lastDataBySeriesId).forEach(ts => {
+        ts.data.forEach(p => rows.push([ts.id, ts.name, ts.units || '', new Date(p.timestamp * 1000).toISOString(), p.timestamp, p.value]));
     });
+    const csv = rows.map(r => r.map(v => {
+        const s = String(v);
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const a = h('a', { href: URL.createObjectURL(blob), download: `${(config.name || 'chart').replace(/[^\w.-]+/g, '_')}.csv` });
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
-// Get color for trace (cycle through colors)
-function getColorForTrace(index) {
-    const colors = [
-        '#00ff41', // Matrix green
-        '#ff6b6b', // Red
-        '#4ecdc4', // Cyan
-        '#ffe66d', // Yellow
-        '#a8dadc', // Light blue
-        '#f1c40f', // Gold
-        '#e74c3c', // Bright red
-        '#3498db', // Blue
-        '#9b59b6', // Purple
-        '#1abc9c'  // Turquoise
-    ];
-    return colors[index % colors.length];
-}
-
-// Toggle auto-refresh
+// ------------------------------------------------------------ toolbar
 function toggleAutoRefresh() {
     autoRefreshEnabled = !autoRefreshEnabled;
-
-    const button = document.getElementById('auto-refresh-toggle');
-    button.textContent = `AUTO-REFRESH: ${autoRefreshEnabled ? 'ON' : 'OFF'}`;
-    button.classList.toggle('active', autoRefreshEnabled);
-
-    // Save preference
-    localStorage.setItem('autoRefreshEnabled', autoRefreshEnabled);
-
+    setSwitch(document.getElementById('auto-refresh-toggle'), autoRefreshEnabled);
+    C.store.set('autoRefreshEnabled', autoRefreshEnabled);
+    if (autoRefreshInterval) {
+        clearInterval(autoRefreshInterval);
+        autoRefreshInterval = null;
+    }
     if (autoRefreshEnabled) {
-        // Start auto-refresh with auto-update flag
         autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
-    } else {
-        // Stop auto-refresh
-        if (autoRefreshInterval) {
-            clearInterval(autoRefreshInterval);
-            autoRefreshInterval = null;
-        }
+        updateCharts(true);
     }
 }
 
-// Settings modal functions
-function openSettingsModal() {
-    document.getElementById('settings-modal').style.display = 'flex';
-
-    // Load auto-refresh rate from localStorage
-    const savedAutoRefreshRate = localStorage.getItem('autoRefreshRate') || '30';
-    document.getElementById('auto-refresh-rate').value = savedAutoRefreshRate;
-    document.getElementById('auto-refresh-rate-input').value = savedAutoRefreshRate;
-
-    // Load max datapoints from localStorage
-    const savedMaxDatapoints = localStorage.getItem('maxDatapoints') || '2000';
-    document.getElementById('max-datapoints').value = savedMaxDatapoints;
-    document.getElementById('max-datapoints-input').value = savedMaxDatapoints;
+function toggleSmoothing() {
+    smoothingEnabled = !smoothingEnabled;
+    setSwitch(document.getElementById('smoothing-toggle'), smoothingEnabled);
+    C.store.set('smoothingEnabled', smoothingEnabled);
+    updateCharts();
 }
 
-function closeSettingsModal() {
-    document.getElementById('settings-modal').style.display = 'none';
+function changeDownsampleAlgorithm() {
+    downsampleAlgorithm = document.getElementById('downsample-algorithm').value;
+    C.store.set('downsampleAlgorithm', downsampleAlgorithm);
+    updateCharts();
+}
+
+// ------------------------------------------------------------ settings
+function openSettingsModal() {
+    const savedAutoRefreshRate = C.store.get('autoRefreshRate') || '30';
+    document.getElementById('auto-refresh-rate').value = savedAutoRefreshRate;
+    document.getElementById('auto-refresh-rate-input').value = savedAutoRefreshRate;
+    const savedMaxDatapoints = C.store.get('maxDatapoints') || '2000';
+    document.getElementById('max-datapoints').value = savedMaxDatapoints;
+    document.getElementById('max-datapoints-input').value = savedMaxDatapoints;
+    ['auto-refresh-rate', 'max-datapoints'].forEach(id => syncRangeFill(document.getElementById(id)));
+    C.openSettings('charts');
+}
+
+function syncRangeFill(range) {
+    if (!range) return;
+    const min = parseFloat(range.min), max = parseFloat(range.max), v = parseFloat(range.value);
+    range.style.setProperty('--fill', `${((v - min) / (max - min)) * 100}%`);
 }
 
 function saveSettings() {
-    const autoRefreshRateSeconds = parseInt(document.getElementById('auto-refresh-rate-input').value);
-    const maxDatapointsValue = parseInt(document.getElementById('max-datapoints-input').value);
-
-    // Save auto-refresh rate to localStorage
-    localStorage.setItem('autoRefreshRate', autoRefreshRateSeconds);
+    const autoRefreshRateSeconds = parseInt(document.getElementById('auto-refresh-rate-input').value, 10);
+    const maxDatapointsValue = parseInt(document.getElementById('max-datapoints-input').value, 10);
+    if (!(autoRefreshRateSeconds >= 1 && autoRefreshRateSeconds <= 300)) {
+        C.toast('Auto-refresh interval must be 1–300 seconds', 'warning');
+        return;
+    }
+    if (!(maxDatapointsValue >= 100 && maxDatapointsValue <= 100000)) {
+        C.toast('Max data points must be 100–100000', 'warning');
+        return;
+    }
+    C.store.set('autoRefreshRate', autoRefreshRateSeconds);
     autoRefreshRate = autoRefreshRateSeconds * 1000;
-
-    // Save max datapoints to localStorage
-    localStorage.setItem('maxDatapoints', maxDatapointsValue);
+    C.store.set('maxDatapoints', maxDatapointsValue);
     maxDatapoints = maxDatapointsValue;
-
-    // Update auto-refresh interval if it's running
     if (autoRefreshEnabled) {
         clearInterval(autoRefreshInterval);
         autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
     }
-
     closeSettingsModal();
-
-    // Refresh charts to apply new max datapoints setting
     updateCharts();
 }
 
 function loadChartSettings() {
-    const savedAutoRefreshRate = localStorage.getItem('autoRefreshRate') || '30';
-    autoRefreshRate = parseInt(savedAutoRefreshRate) * 1000;
-
-    const savedMaxDatapoints = localStorage.getItem('maxDatapoints') || '2000';
-    maxDatapoints = parseInt(savedMaxDatapoints);
+    const rate = parseInt(C.store.get('autoRefreshRate') || '30', 10);
+    autoRefreshRate = (rate >= 1 ? rate : 30) * 1000;
+    const points = parseInt(C.store.get('maxDatapoints') || '2000', 10);
+    maxDatapoints = points >= 100 ? points : 2000;
 }
 
-// Toggle smoothing
-function toggleSmoothing() {
-    const toggleSwitch = document.getElementById('smoothing-toggle');
-    smoothingEnabled = !smoothingEnabled;
+// ------------------------------------------------------------ manage charts modal
+let manageModalWired = false;
 
-    if (smoothingEnabled) {
-        toggleSwitch.classList.add('active');
-    } else {
-        toggleSwitch.classList.remove('active');
-    }
-
-    localStorage.setItem('smoothingEnabled', smoothingEnabled);
-    updateCharts();
-}
-
-// Change downsample algorithm
-function changeDownsampleAlgorithm() {
-    downsampleAlgorithm = document.getElementById('downsample-algorithm').value;
-    localStorage.setItem('downsampleAlgorithm', downsampleAlgorithm);
-    updateCharts();
-}
-
-// ==========================================
-// Manage Charts Modal
-// ==========================================
-
-function openManageChartsModal() {
+function openManageChartsModal(createNew) {
     const modal = document.getElementById('manage-charts-modal');
-    modal.style.display = 'flex';
-
-    // Close inline search results when clicking outside them
-    modal.addEventListener('click', (e) => {
-        if (!e.target.closest('.chart-search-container')) {
-            modal.querySelectorAll('.chart-search-results').forEach(el => el.style.display = 'none');
-        }
-    });
-
+    if (!manageModalWired) {
+        // Close inline search results when clicking outside them (wired once)
+        modal.addEventListener('click', (e) => {
+            if (!e.target.closest('.chart-search-container')) {
+                modal.querySelectorAll('.chart-search-results').forEach(el => { el.hidden = true; });
+            }
+        });
+        modal.addEventListener('modal:close', () => {
+            modal.querySelectorAll('.chart-search-results').forEach(el => { el.hidden = true; });
+            updateCharts();
+        });
+        manageModalWired = true;
+    }
+    if (createNew === true) {
+        addNewChart(false);
+    }
     renderManageChartsModal();
+    C.openModal(modal);
+    if (createNew === true) {
+        const inputs = modal.querySelectorAll('.chart-series-search');
+        const last = inputs[inputs.length - 1];
+        if (last) setTimeout(() => { last.focus(); last.scrollIntoView({ block: 'nearest' }); }, 60);
+    }
 }
 
 function closeManageChartsModal() {
-    document.getElementById('manage-charts-modal').style.display = 'none';
-    // Close any open search dropdowns inside the modal
-    document.querySelectorAll('.chart-search-results').forEach(el => el.style.display = 'none');
-    // Refresh charts
-    updateCharts();
+    C.closeModal('manage-charts-modal'); // modal:close refreshes the charts
 }
 
 function renderManageChartsModal() {
     const list = document.getElementById('charts-list');
-    list.innerHTML = '';
+    C.clear(list);
 
     if (chartConfigs.length === 0) {
-        list.innerHTML = '<div class="no-series-selected" style="color: rgba(0, 255, 65, 0.5); font-style: italic; padding: 20px; text-align: center;">No charts yet. Click "+ NEW CHART" to create one.</div>';
+        list.appendChild(h('div.empty', icon('chart'), h('div.empty-title', { text: 'No charts yet' }),
+            h('div', { text: 'Use “New chart” to create one.' })));
         return;
     }
 
-    chartConfigs.forEach(config => {
-        const card = document.createElement('div');
-        card.className = 'chart-config-card';
-        card.dataset.chartId = config.id;
-
-        // Header with name input and delete button
-        const header = document.createElement('div');
-        header.className = 'chart-config-header';
-
-        const nameInput = document.createElement('input');
-        nameInput.type = 'text';
-        nameInput.className = 'chart-name-input';
+    chartConfigs.forEach((config, index) => {
+        const nameInput = h('input.input.chart-name-input', { type: 'text', placeholder: 'Chart name…', 'aria-label': 'Chart name' });
         nameInput.value = config.name;
-        nameInput.placeholder = 'Chart name...';
-        nameInput.addEventListener('input', () => {
-            renameChart(config.id, nameInput.value);
-        });
-        nameInput.addEventListener('focus', () => {
-            nameInput.select();
-        });
+        nameInput.addEventListener('input', () => renameChart(config.id, nameInput.value));
 
-        const deleteBtn = document.createElement('button');
-        deleteBtn.className = 'delete-chart-btn';
-        deleteBtn.textContent = 'DELETE';
-        deleteBtn.addEventListener('click', () => {
-            deleteChart(config.id);
+        const deleteBtn = h('button.btn.btn-ghost.btn-icon.btn-sm.delete-chart-btn', { type: 'button', title: 'Delete chart', 'aria-label': `Delete ${config.name}` }, icon('trash'));
+        deleteBtn.addEventListener('click', async () => {
+            const ok = await C.confirm({ title: `Delete “${config.name}”?`, body: 'The chart is removed from this browser. Its data stays on the server.', confirmLabel: 'Delete' });
+            if (ok) deleteChart(config.id);
         });
 
-        header.appendChild(nameInput);
-        header.appendChild(deleteBtn);
-
-        // Body with series pills and search
-        const body = document.createElement('div');
-        body.className = 'chart-config-body';
-
-        // Series pills
-        const pillsContainer = document.createElement('div');
-        pillsContainer.className = 'chart-series-pills';
-        config.seriesIds.forEach(seriesId => {
+        const pills = h('div.chart-series-pills');
+        const colors = C.seriesColors();
+        config.seriesIds.forEach((seriesId, i) => {
             const ts = availableTimeseriesMap[seriesId];
-            if (!ts) return;
-            const pill = document.createElement('div');
-            pill.className = 'series-pill';
-            pill.innerHTML = `
-                <span class="series-pill-name">${ts.name}</span>
-                <span class="series-pill-unit">(${ts.units})</span>
-                <span class="series-pill-remove">&times;</span>
-            `;
+            const pill = h('span.series-pill', { title: ts ? (ts.description || ts.name) : seriesId },
+                h('span.series-swatch', { style: { background: colors[i % colors.length] } }),
+                h('span.series-pill-name', { text: ts ? ts.name : `${seriesId} (missing)` }),
+                ts && ts.units ? h('span.series-pill-unit', { text: ts.units }) : null,
+                h('button.series-pill-remove', { type: 'button', 'aria-label': 'Remove series', title: 'Remove' }, icon('x')));
             pill.querySelector('.series-pill-remove').addEventListener('click', () => {
                 removeSeriesFromChart(seriesId, config.id);
                 renderManageChartsModal();
             });
-            pillsContainer.appendChild(pill);
+            pills.appendChild(pill);
         });
+        if (!config.seriesIds.length) pills.appendChild(h('span.subtle', { text: 'No series yet — search below to add some.' }));
 
-        // Inline search for adding series to this chart
-        const searchContainer = document.createElement('div');
-        searchContainer.className = 'chart-search-container';
-
-        const searchInput = document.createElement('input');
-        searchInput.type = 'text';
-        searchInput.className = 'chart-series-search';
-        searchInput.placeholder = 'Search to add series...';
-        searchInput.autocomplete = 'off';
-
-        const searchResults = document.createElement('div');
-        searchResults.className = 'chart-search-results';
-        searchResults.style.display = 'none';
-
-        searchInput.addEventListener('input', () => {
-            renderModalSearchResults(searchInput.value, config.id, searchResults);
+        const searchInput = h('input.input.chart-series-search', { type: 'search', placeholder: 'Search to add series…', autocomplete: 'off', 'aria-label': 'Search series' });
+        const searchResults = h('div.chart-search-results', { hidden: true, role: 'listbox' });
+        searchInput.addEventListener('input', () => renderModalSearchResults(searchInput.value, config.id, searchResults));
+        searchInput.addEventListener('focus', () => renderModalSearchResults(searchInput.value, config.id, searchResults));
+        searchInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !searchResults.hidden) {
+                e.stopPropagation();
+                searchResults.hidden = true;
+            } else if (e.key === 'Enter') {
+                const first = searchResults.querySelector('.search-result-item:not(.disabled)');
+                if (first) { e.preventDefault(); first.click(); }
+            }
         });
-        searchInput.addEventListener('focus', () => {
-            renderModalSearchResults(searchInput.value, config.id, searchResults);
-        });
+        const searchContainer = h('div.chart-search-container', h('svg'), searchInput, searchResults);
+        searchContainer.replaceChild(icon('search', 'search-icon'), searchContainer.firstChild);
 
-        // Close search on click outside
-        searchContainer.addEventListener('click', (e) => e.stopPropagation());
-
-        searchContainer.appendChild(searchInput);
-        searchContainer.appendChild(searchResults);
-
-        body.appendChild(pillsContainer);
-        body.appendChild(searchContainer);
-
-        card.appendChild(header);
-        card.appendChild(body);
-        list.appendChild(card);
+        list.appendChild(h('div.chart-config-card', { dataset: { chartId: config.id } },
+            h('div.chart-config-header', h('span.chart-config-index', { text: String(index + 1) }), nameInput, deleteBtn),
+            h('div.chart-config-body', pills, searchContainer)));
     });
 }
 
@@ -953,76 +795,66 @@ function renderModalSearchResults(query, chartId, resultsContainer) {
 
     let filtered = availableTimeseries;
     if (normalizedQuery !== '') {
+        const words = normalizedQuery.split(/\s+/);
         filtered = filtered.filter(ts => {
-            const searchText = [ts.name, ts.category, ...ts.tags, ts.description].join(' ').toLowerCase();
-            return searchText.includes(normalizedQuery);
+            const searchText = [ts.name, ts.category, ...(ts.tags || []), ts.description, ts.units].join(' ').toLowerCase();
+            return words.every(w => searchText.includes(w));
         });
     }
 
-    // Filter by units if the chart already has series
+    // One axis per chart: once a chart has series, only same-unit series can join it
+    let unitNote = null;
     if (config && config.seriesIds.length > 0) {
-        const existingUnits = new Set(
-            config.seriesIds.map(id => availableTimeseriesMap[id]?.units).filter(Boolean)
-        );
+        const existingUnits = new Set(config.seriesIds.map(id => availableTimeseriesMap[id] && availableTimeseriesMap[id].units).filter(Boolean));
         if (existingUnits.size > 0) {
             filtered = filtered.filter(ts => existingUnits.has(ts.units));
+            unitNote = `Showing series in ${[...existingUnits].join(', ')} — a chart has one y-axis.`;
         }
     }
 
-    // Sort by category and name
-    filtered.sort((a, b) => {
-        if (a.category !== b.category) return a.category.localeCompare(b.category);
-        return a.name.localeCompare(b.name);
-    });
+    filtered = filtered.slice().sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
 
-    resultsContainer.innerHTML = '';
-
+    C.clear(resultsContainer);
+    if (unitNote) resultsContainer.appendChild(h('div.results-note', { text: unitNote }));
     if (filtered.length === 0) {
-        resultsContainer.innerHTML = '<div class="no-results">No timeseries found</div>';
-        resultsContainer.style.display = 'block';
+        resultsContainer.appendChild(h('div.no-results', { text: 'No matching series' }));
+        resultsContainer.hidden = false;
         return;
     }
 
-    filtered.forEach(ts => {
-        const item = document.createElement('div');
-        item.className = 'search-result-item';
-
+    filtered.slice(0, 200).forEach(ts => {
         const isInChart = config && config.seriesIds.includes(ts.id);
-        if (isInChart) {
-            item.classList.add('disabled');
-        }
-
-        item.innerHTML = `
-            <div class="result-name">${ts.name}</div>
-            <div class="result-meta">
-                <span class="result-category">${ts.category}</span>
-                <span class="result-unit">${ts.units}</span>
-            </div>
-        `;
-
+        const item = h('div.search-result-item', { role: 'option', class: isInChart ? 'disabled' : '' },
+            h('div.result-name', { text: ts.name }),
+            h('div.result-meta', h('span.result-category', { text: ts.category || '' }), h('span.result-unit', { text: ts.units || '' })));
+        if (isInChart) item.appendChild(icon('check', 'result-check'));
         if (!isInChart) {
             item.addEventListener('click', () => {
                 addSeriesToChart(ts.id, chartId);
                 renderManageChartsModal();
+                const input = document.querySelector(`.chart-config-card[data-chart-id="${chartId}"] .chart-series-search`);
+                if (input) input.focus();
             });
         }
-
         resultsContainer.appendChild(item);
     });
-
-    resultsContainer.style.display = 'block';
+    resultsContainer.hidden = false;
 }
 
-function addNewChart() {
-    const newChart = {
+function addNewChart(rerender = true) {
+    chartConfigs.push({
         id: 'chart_' + Date.now(),
         name: `Chart ${chartConfigs.length + 1}`,
         seriesIds: [],
         nameManuallySet: false
-    };
-    chartConfigs.push(newChart);
+    });
     saveChartConfigs();
-    renderManageChartsModal();
+    if (rerender) {
+        renderManageChartsModal();
+        const inputs = document.querySelectorAll('#charts-list .chart-series-search');
+        const last = inputs[inputs.length - 1];
+        if (last) setTimeout(() => last.focus(), 30);
+    }
 }
 
 function deleteChart(chartId) {
@@ -1039,134 +871,82 @@ function renameChart(chartId, newName) {
     saveChartConfigs();
 }
 
-// Sync slider and text input values
+// Sync slider and number input values
 function syncSliderAndInput(sliderId, inputId) {
     const slider = document.getElementById(sliderId);
     const input = document.getElementById(inputId);
-
     if (!slider || !input) return;
-
-    // Sync slider to input
-    slider.oninput = function() {
+    slider.oninput = function () {
         input.value = this.value;
+        syncRangeFill(slider);
     };
-
-    // Sync input to slider (with validation)
-    input.oninput = function() {
-        const min = parseInt(this.min);
-        const max = parseInt(this.max);
-        let val = parseInt(this.value);
-
-        // Clamp value to min/max range
+    const clampTo = (el) => {
+        const min = parseInt(el.min, 10);
+        const max = parseInt(el.max, 10);
+        let val = parseInt(el.value, 10);
+        if (isNaN(val) || val < min) val = min;
+        else if (val > max) val = max;
+        return val;
+    };
+    input.oninput = function () {
+        const val = parseInt(this.value, 10);
         if (!isNaN(val)) {
-            if (val < min) val = min;
-            if (val > max) val = max;
-            this.value = val;
-            slider.value = val;
+            slider.value = Math.max(parseInt(this.min, 10), Math.min(parseInt(this.max, 10), val));
+            syncRangeFill(slider);
         }
     };
-
-    // Also handle blur event to ensure valid value on focus loss
-    input.onblur = function() {
-        const min = parseInt(this.min);
-        const max = parseInt(this.max);
-        let val = parseInt(this.value);
-
-        if (isNaN(val) || val < min) {
-            val = min;
-        } else if (val > max) {
-            val = max;
-        }
-
+    input.onblur = function () {
+        const val = clampTo(this);
         this.value = val;
         slider.value = val;
+        syncRangeFill(slider);
     };
 }
 
-// Update slider and input synchronization
-document.addEventListener('DOMContentLoaded', () => {
-    syncSliderAndInput('auto-refresh-rate', 'auto-refresh-rate-input');
-    syncSliderAndInput('max-datapoints', 'max-datapoints-input');
-
-    // Add event listeners to datetime inputs to auto-update charts when changed
-    const startTimeInput = document.getElementById('start-time');
-    const endTimeInput = document.getElementById('end-time');
-
-    if (startTimeInput) {
-        startTimeInput.addEventListener('change', () => {
-            updateCharts();
-        });
-    }
-
-    if (endTimeInput) {
-        endTimeInput.addEventListener('change', () => {
-            updateCharts();
-        });
-    }
-});
-
-// Add double-tap to fullscreen functionality for a chart. Listeners go on the
-// plot area only, so tapping the header (collapse toggle, drag handle) never
-// counts toward a double-tap.
+// ------------------------------------------------------------ fullscreen
+// Double-tap / double-click on the plot area toggles fullscreen. Listeners go
+// on the plot only, so tapping the header (collapse, handle) never counts.
 function addFullscreenToggle(chartDiv, plotDiv) {
     let lastTap = 0;
-
-    // Handle double-tap for both mouse and touch
-    const handleDoubleTap = (event) => {
-        const currentTime = new Date().getTime();
-        const tapLength = currentTime - lastTap;
-
-        if (tapLength < 300 && tapLength > 0) {
-            // Double tap detected
+    plotDiv.addEventListener('dblclick', () => toggleFullscreen(chartDiv));
+    plotDiv.addEventListener('touchend', (event) => {
+        const now = Date.now();
+        if (now - lastTap < 300 && now - lastTap > 0) {
             event.preventDefault();
             toggleFullscreen(chartDiv);
             lastTap = 0;
         } else {
-            lastTap = currentTime;
+            lastTap = now;
         }
-    };
-
-    // Add mouse double-click listener
-    plotDiv.addEventListener('dblclick', () => {
-        toggleFullscreen(chartDiv);
     });
-
-    // Add touch double-tap listener for mobile
-    plotDiv.addEventListener('touchend', handleDoubleTap);
 }
 
 // Toggle fullscreen mode for a chart (chartDiv is the .chart-wrapper)
 function toggleFullscreen(chartDiv) {
     const plotDiv = chartDiv.querySelector('.chart-plot');
-    if (chartDiv.classList.contains('chart-fullscreen')) {
-        // Exit fullscreen
-        chartDiv.classList.remove('chart-fullscreen');
-        document.body.classList.remove('chart-fullscreen-active');
-    } else {
-        // Enter fullscreen
-        chartDiv.classList.add('chart-fullscreen');
-        document.body.classList.add('chart-fullscreen-active');
+    const on = !chartDiv.classList.contains('chart-fullscreen');
+    document.querySelectorAll('.chart-fullscreen').forEach(el => el.classList.remove('chart-fullscreen'));
+    chartDiv.classList.toggle('chart-fullscreen', on);
+    document.body.classList.toggle('chart-fullscreen-active', on);
+    const btn = chartDiv.querySelector('.fullscreen-btn');
+    if (btn) {
+        C.clear(btn).appendChild(icon(on ? 'minimize' : 'maximize'));
+        btn.title = on ? 'Exit fullscreen' : 'Fullscreen';
     }
-    // Resize the plot to its new box (again after the CSS animation settles)
+    if (on && chartDiv.classList.contains('collapsed')) toggleChartCollapsed(chartDiv.dataset.sortId);
     Plotly.Plots.resize(plotDiv);
-    setTimeout(() => {
-        Plotly.Plots.resize(plotDiv);
-    }, 350);
+    setTimeout(() => Plotly.Plots.resize(plotDiv), 350);
 }
 
-// Exit fullscreen or close modals on Escape key
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-        const manageModal = document.getElementById('manage-charts-modal');
-        if (manageModal && manageModal.style.display === 'flex') {
-            closeManageChartsModal();
-            return;
-        }
+    if (e.key === 'Escape' && !document.querySelector('.modal.open')) {
         const fullscreenChart = document.querySelector('.chart-fullscreen');
-        if (fullscreenChart) {
-            toggleFullscreen(fullscreenChart);
-        }
+        if (fullscreenChart) toggleFullscreen(fullscreenChart);
     }
+});
+
+document.addEventListener('cockpit:theme', () => {
+    if (Object.keys(lastDataBySeriesId).length) renderCharts(chartConfigs, lastDataBySeriesId);
 });
 
 // Handle tab visibility changes to prevent stale intervals from queuing up.
@@ -1177,39 +957,46 @@ const VISIBILITY_RESUME_DELAY_MS = 1500;
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-        // Tab became hidden - pause auto-refresh to prevent queued intervals
         if (autoRefreshInterval) {
             clearInterval(autoRefreshInterval);
             autoRefreshInterval = null;
-            console.log('Tab hidden - paused auto-refresh');
         }
-        // Cancel any pending resume timer
         if (visibilityResumeTimer) {
             clearTimeout(visibilityResumeTimer);
             visibilityResumeTimer = null;
         }
-    } else {
-        // Tab became visible - restart auto-refresh if enabled, after a delay
-        // to let the network stack recover (critical for iOS Safari)
-        if (autoRefreshEnabled && !autoRefreshInterval) {
-            console.log(`Tab visible - will resume auto-refresh in ${VISIBILITY_RESUME_DELAY_MS}ms`);
-            // Clear any error banner from a previous failed attempt
-            const banner = document.getElementById('chart-error-banner');
-            if (banner) banner.remove();
-
-            visibilityResumeTimer = setTimeout(() => {
-                visibilityResumeTimer = null;
-                updateCharts(true);
-                autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
-                console.log('Tab visible - resumed auto-refresh');
-            }, VISIBILITY_RESUME_DELAY_MS);
-        }
+    } else if (autoRefreshEnabled && !autoRefreshInterval) {
+        const banner = document.getElementById('chart-error-banner');
+        if (banner) banner.remove();
+        visibilityResumeTimer = setTimeout(() => {
+            visibilityResumeTimer = null;
+            updateCharts(true);
+            autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
+        }, VISIBILITY_RESUME_DELAY_MS);
     }
 });
 
-// Initialize when DOM is ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initCharts);
-} else {
+function wireInputs() {
+    syncSliderAndInput('auto-refresh-rate', 'auto-refresh-rate-input');
+    syncSliderAndInput('max-datapoints', 'max-datapoints-input');
+    // Editing the range by hand switches to a custom (fixed) range
+    ['start-time', 'end-time'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('change', () => {
+            activeRangeSeconds = null;
+            syncRangeButtons();
+            updateCharts();
+        });
+    });
+}
+
+function boot() {
+    wireInputs();
     initCharts();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+} else {
+    boot();
 }

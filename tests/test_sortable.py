@@ -10,9 +10,9 @@ collapse for charts (sensor tiles are deliberately not collapsible).
     assert on DOM order, collapse state, localStorage persistence, and that a
     periodic refresh neither rebuilds the tiles nor fights an in-progress drag.
 
-dashboard.js (matrix animation + socket.io) is dropped from the harness: a
-never-idle page hangs headless Chromium (see CLAUDE.md), and neither feature
-depends on it.
+dashboard.js (socket.io) is dropped from the harness: a never-idle page hangs
+headless Chromium (see CLAUDE.md), and neither page loads it anyway. The matrix
+rain (app.js) only runs when chosen in Appearance, so a fresh profile is idle.
 """
 
 import json
@@ -23,6 +23,8 @@ import subprocess
 
 import jinja2
 import pytest
+
+from tests.page_scripts import page_scripts
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 STATIC = ROOT / 'static'
@@ -137,6 +139,7 @@ def _render(template, seed_js, test_js, tmp_path):
     html = env.get_template(template).render(
         versioned_static=lambda f: (STATIC / f).as_uri(),
         url_for=lambda *a, **k: (STATIC / k.get('filename', '')).as_uri(),
+        server_hostname='testhost',
     )
     # Drop the never-idle matrix/socket script (see module docstring).
     html = re.sub(r'<script[^>]*dashboard\.js[^>]*></script>', '', html)
@@ -183,10 +186,12 @@ def test_sortable_unit():
 @pytest.mark.parametrize('template, page_script', [
     ('charts.html', 'charts.js'), ('monitor.html', 'monitor.js')])
 def test_pages_load_sortable_before_page_script(template, page_script):
-    html = (ROOT / 'templates' / template).read_text()
-    scripts = re.findall(r"versioned_static\('([^']+\.js)'\)", html)
+    scripts = page_scripts(template)
     assert 'sortable.js' in scripts
     assert scripts.index('sortable.js') < scripts.index(page_script), scripts
+    # the shared shell + layout engine load before the page script too
+    assert scripts.index('app.js') < scripts.index('layout.js') < scripts.index(page_script), scripts
+    assert scripts.index('sortable.js') < scripts.index('layout.js'), scripts
 
 
 # ------------------------------------------------------------------- charts
@@ -255,7 +260,8 @@ await dragTo(wrap('A').querySelector('.drag-handle'), gx, gy, {
         const clip = id && document.getElementById(id);
         return !!clip && ghost.contains(clip);
       })(),
-      ghostOpaque: !!ghost && getComputedStyle(ghost).backgroundColor === 'rgb(10, 12, 14)',
+      // themed surface color, but always fully opaque (rgb, never rgba / transparent)
+      ghostOpaque: !!ghost && /^rgb\(/.test(getComputedStyle(ghost).backgroundColor),
       // the pointer is still inside the ghost: it follows the finger
       ghostUnderPointer: !!gr && gx >= gr.left && gx <= gr.right && gy >= gr.top && gy <= gr.bottom,
       ghostRect: gr && [gr.left, gr.top, gr.right, gr.bottom].map(Math.round),

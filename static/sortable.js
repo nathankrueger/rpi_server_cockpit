@@ -500,20 +500,25 @@
             if (e.key === 'Escape') finish(false);
         }
 
+        // Sortables can nest (rows inside a reorderable card, sensor tiles inside
+        // a reorderable widget). The innermost one sees the event first while it
+        // bubbles and claims it, so an outer sortable never starts a second drag.
         function onPointerDown(e) {
-            if (drag) return;
+            if (drag || e.__sortableClaimed) return;
             if (e.pointerType === 'mouse' && e.button !== 0) return;
             const handle = e.target.closest && e.target.closest(handleSelector);
             if (!handle || !container.contains(handle)) return;
             start(e, handle);
+            if (drag) e.__sortableClaimed = true;
         }
 
         function onKeyDown(e) {
-            if (drag) return;
+            if (drag || e.__sortableClaimed) return;
             const handle = e.target.closest && e.target.closest(handleSelector);
             if (!handle || !container.contains(handle)) return;
             const item = handle.closest(itemSelector);
             if (!item || item.parentElement !== container) return;
+            e.__sortableClaimed = true;
             const list = items();
             const i = list.indexOf(item);
             let mutate = null;

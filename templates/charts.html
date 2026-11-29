@@ -1,137 +1,119 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Timeseries Charts</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='raspberry-pi-icon.svg') }}">
-    <link rel="stylesheet" href="{{ versioned_static('style.css') }}">
+{% extends 'base.html' %}
+{% set active_page = 'charts' %}
+{% block title %}Charts{% endblock %}
+
+{% block styles %}
     <link rel="stylesheet" href="{{ versioned_static('charts.css') }}">
-    <link rel="stylesheet" href="{{ versioned_static('nav-dock.css') }}">
-</head>
-<body>
-    <canvas id="matrix-canvas"></canvas>
+{% endblock %}
 
-    <div class="container">
-        <h1><span id="hostname-title">timeseries</span> charts</h1>
-
-        <div class="charts-dashboard">
-            <!-- Controls Section -->
-            <div class="chart-controls">
-                <div class="control-group">
-                    <div class="chart-controls-header">
-                        <label>Chart Configuration:</label>
-                        <button class="manage-charts-btn" onclick="openManageChartsModal()">MANAGE CHARTS</button>
-                    </div>
-                </div>
-
-                <div class="control-group">
-                    <label for="time-range">Time Range:</label>
-                    <div class="time-range-controls">
-                        <input type="datetime-local" id="start-time" class="time-input">
-                        <span class="time-separator">to</span>
-                        <input type="datetime-local" id="end-time" class="time-input">
-                    </div>
-                    <div class="quick-ranges">
-                        <button class="quick-range-btn" onclick="setQuickRange(60)">Last Minute</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(600)">Last 10 Minutes</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(3600)">Last Hour</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(21600)">Last 6 Hours</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(86400)">Last 24 Hours</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(604800)">Last Week</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(2678400)">Last Month</button>
-                        <button class="quick-range-btn" onclick="setQuickRange(31536000)">Last Year</button>
-                    </div>
-                </div>
-
-                <div class="control-group">
-                    <button class="update-chart-btn" onclick="updateCharts(true)">UPDATE CHARTS</button>
-                    <button class="auto-refresh-btn" id="auto-refresh-toggle" onclick="toggleAutoRefresh()">AUTO-REFRESH: OFF</button>
-                    <div class="smoothing-control">
-                        <span class="toggle-text">SMOOTH LINES:</span>
-                        <div class="toggle-switch" id="smoothing-toggle" onclick="toggleSmoothing()">
-                            <div class="toggle-slider"></div>
-                        </div>
-                    </div>
-                    <div class="smoothing-control">
-                        <span class="toggle-text">DOWNSAMPLE:</span>
-                        <select id="downsample-algorithm" onchange="changeDownsampleAlgorithm()">
-                            <option value="lttb">LTTB</option>
-                            <option value="average">Average</option>
-                        </select>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Charts Container -->
-            <div id="charts-container">
-                <!-- Charts will be dynamically generated here based on chart configs -->
-            </div>
+{% block content %}
+    <div class="page-head">
+        <div>
+            <h1 class="page-title">Charts</h1>
+            <p class="page-subtitle" id="charts-subtitle">Time-series history from the server and remote sensors</p>
+        </div>
+        <div class="page-head-actions">
+            <button type="button" class="btn manage-charts-btn" onclick="openManageChartsModal()"><svg class="icon"><use href="#i-pencil"/></svg>Manage charts</button>
+            <button type="button" class="btn btn-primary" onclick="openManageChartsModal(true)"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
         </div>
     </div>
 
-    <!-- Settings Modal -->
-    <div id="settings-modal" class="modal">
-        <div class="modal-content">
-            <span class="modal-close" onclick="closeSettingsModal()">&times;</span>
-            <div class="modal-header">CHART SETTINGS</div>
-            <div class="settings-container">
-                <div class="setting-item">
-                    <label for="auto-refresh-rate">Chart Auto-Refresh Rate (seconds):</label>
-                    <input type="range" id="auto-refresh-rate" min="1" max="300" step="1" value="30">
-                    <input type="number" id="auto-refresh-rate-input" min="1" max="300" step="1" value="30" style="width: 80px; margin-left: 10px;"> seconds
-                    <div class="setting-description">How often to automatically update charts when auto-refresh is enabled</div>
-                </div>
-
-                <div class="setting-item">
-                    <label for="max-datapoints">Maximum Datapoints per Chart:</label>
-                    <input type="range" id="max-datapoints" min="100" max="100000" step="100" value="10000">
-                    <input type="number" id="max-datapoints-input" min="100" max="100000" step="100" value="10000" style="width: 80px; margin-left: 10px;"> points
-                    <div class="setting-description">Limit datapoints for better performance. Data will be intelligently downsampled using LTTB algorithm to preserve visual features.</div>
-                </div>
-
-                <div class="settings-buttons">
-                    <button class="details-btn" onclick="saveSettings()">SAVE</button>
-                    <button class="details-btn cancel" onclick="closeSettingsModal()">CANCEL</button>
-                </div>
+    <div class="card chart-toolbar chart-controls">
+        <div class="toolbar-group">
+            <span class="toolbar-label">Range</span>
+            <div class="segmented quick-ranges" id="quick-ranges" role="group" aria-label="Time range">
+                <button type="button" class="quick-range-btn" data-seconds="600">10m</button>
+                <button type="button" class="quick-range-btn" data-seconds="3600">1h</button>
+                <button type="button" class="quick-range-btn" data-seconds="21600">6h</button>
+                <button type="button" class="quick-range-btn" data-seconds="86400">24h</button>
+                <button type="button" class="quick-range-btn" data-seconds="604800">7d</button>
+                <button type="button" class="quick-range-btn" data-seconds="2678400">30d</button>
+                <button type="button" class="quick-range-btn" data-seconds="31536000">1y</button>
             </div>
+        </div>
+        <div class="toolbar-group time-range-controls">
+            <input type="datetime-local" id="start-time" class="input input-sm time-input" aria-label="Start time">
+            <svg class="icon subtle"><use href="#i-arrow-right"/></svg>
+            <input type="datetime-local" id="end-time" class="input input-sm time-input" aria-label="End time">
+        </div>
+        <div class="toolbar-spacer"></div>
+        <div class="toolbar-group">
+            <label class="toggle-inline" title="Refresh charts automatically">
+                <button type="button" class="switch switch-sm" role="switch" id="auto-refresh-toggle" aria-checked="false" aria-label="Auto-refresh" onclick="toggleAutoRefresh()"></button>
+                <span>Live</span>
+            </label>
+            <label class="toggle-inline" title="Draw smoothed (spline) lines">
+                <button type="button" class="switch switch-sm" role="switch" id="smoothing-toggle" aria-checked="false" aria-label="Smooth lines" onclick="toggleSmoothing()"></button>
+                <span>Smooth</span>
+            </label>
+            <select id="downsample-algorithm" class="select select-sm" onchange="changeDownsampleAlgorithm()" title="Downsampling algorithm" aria-label="Downsampling algorithm">
+                <option value="lttb">LTTB</option>
+                <option value="average">Average</option>
+            </select>
+            <button type="button" class="btn btn-sm update-chart-btn" id="update-charts-btn" onclick="updateCharts(true)" title="Refresh now"><svg class="icon"><use href="#i-refresh"/></svg><span class="btn-label">Refresh</span></button>
         </div>
     </div>
 
+    <div id="charts-container" class="widget-grid charts-grid">
+        <!-- Charts are generated from the saved chart configs -->
+    </div>
+{% endblock %}
+
+{% block modals %}
     <!-- Manage Charts Modal -->
-    <div id="manage-charts-modal" class="modal">
+    <div id="manage-charts-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="manage-charts-title">
         <div class="modal-content manage-charts-modal-content">
-            <span class="modal-close" onclick="closeManageChartsModal()">&times;</span>
-            <div class="modal-header">MANAGE CHARTS</div>
-            <div class="manage-charts-toolbar">
-                <button class="add-chart-btn" onclick="addNewChart()">+ NEW CHART</button>
+            <div class="modal-header">
+                <span class="icon-chip accent"><svg class="icon"><use href="#i-chart"/></svg></span>
+                <span class="modal-title" id="manage-charts-title">Manage charts</span>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="closeManageChartsModal()"><svg class="icon"><use href="#i-x"/></svg></button>
             </div>
-            <div id="charts-list" class="charts-list">
-                <!-- Chart config cards will be dynamically generated -->
+            <div class="modal-body">
+                <div id="charts-list" class="charts-list"></div>
             </div>
-            <div class="manage-charts-footer">
-                <button class="details-btn" onclick="closeManageChartsModal()">DONE</button>
+            <div class="modal-footer manage-charts-footer">
+                <button type="button" class="btn add-chart-btn" onclick="addNewChart()"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-primary" onclick="closeManageChartsModal()">Done</button>
             </div>
         </div>
     </div>
+{% endblock %}
 
-    <!-- Navigation Dock -->
-    <div class="nav-dock">
-        <button class="nav-btn nav-toggle" title="Menu">
-            <span class="toggle-icon">☰</span>
-        </button>
-        <button class="nav-btn nav-refresh" onclick="updateCharts(true)" title="Refresh Charts">⟳</button>
-        <button class="nav-btn nav-settings" onclick="openSettingsModal()" title="Settings">⚙</button>
-        <button class="nav-btn nav-monitor" onclick="navigateTo('/monitor')" title="System Monitor">📺</button>
-        <button class="nav-btn nav-home" onclick="navigateTo('/')" title="Back to Dashboard">🏠</button>
+{% block settings_tabs %}
+    <button type="button" role="tab" data-tab="charts">Charts</button>
+{% endblock %}
+
+{% block settings_panels %}
+    <div class="settings-panel" data-panel="charts">
+        <div class="field">
+            <label for="auto-refresh-rate-input">Auto-refresh interval</label>
+            <div class="field-inline">
+                <input type="range" class="range" id="auto-refresh-rate" min="1" max="300" step="1" value="30">
+                <input type="number" class="input" id="auto-refresh-rate-input" min="1" max="300" step="1" value="30" style="width: 90px">
+                <span class="subtle">sec</span>
+            </div>
+            <div class="hint">How often charts refresh while Live is on.</div>
+        </div>
+        <div class="field">
+            <label for="max-datapoints-input">Max data points per chart</label>
+            <div class="field-inline">
+                <input type="range" class="range" id="max-datapoints" min="100" max="100000" step="100" value="2000">
+                <input type="number" class="input" id="max-datapoints-input" min="100" max="100000" step="100" value="2000" style="width: 110px">
+            </div>
+            <div class="hint">Data is downsampled on the server (min/max buckets + LTTB) so spikes survive. ~2× the chart's pixel width is plenty.</div>
+        </div>
     </div>
+{% endblock %}
 
-    <script defer src="{{ versioned_static('viewport-heal.js') }}"></script>
+{% block settings_save %}
+    <button type="button" class="btn btn-primary" data-page-settings-only onclick="saveSettings()">Save</button>
+{% endblock %}
+
+{% block vendor_scripts %}
     <script defer src="{{ versioned_static('vendor/plotly.min.js') }}"></script>
-    <script defer src="{{ versioned_static('service-links.js') }}"></script>
-    <script defer src="{{ versioned_static('dashboard.js') }}"></script>
-    <script defer src="{{ versioned_static('sortable.js') }}"></script>
+{% endblock %}
+
+{% block scripts %}
     <script defer src="{{ versioned_static('charts.js') }}"></script>
-    <script defer src="{{ versioned_static('nav-dock.js') }}"></script>
-</body>
-</html>
+{% endblock %}

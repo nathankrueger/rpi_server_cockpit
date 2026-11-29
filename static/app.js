@@ -1,0 +1,831 @@
+/**
+ * Cockpit app shell — shared by every page (loaded before the page script).
+ *
+ * Provides window.Cockpit:
+ *   prefs/theme     theme, accent, background effect (incl. matrix rain), density
+ *   dom helpers     h(), icon(), clear()
+ *   format          bytes, duration, relative time, humanizeName, severity
+ *   ui              toast(), openModal()/closeModal(), confirm(), setConnection()
+ *   settings        the Settings dialog shell: tabs + the global Appearance panel
+ *   layout mode     "Customize" (edit) mode toggle + reset
+ *   sparkline()     tiny inline-SVG trend lines
+ *
+ * Also keeps a few legacy globals the page scripts (and tests) call:
+ * showToast(), openSettingsModal()/closeSettingsModal() (pages override the
+ * open function to populate their own fields first).
+ *
+ * The inline boot script in templates/base.html applies the saved theme
+ * before first paint; this module owns changing it afterwards. Keep the two
+ * in sync (storage keys + defaults).
+ */
+(function () {
+    'use strict';
+
+    const root = document.documentElement;
+
+    // ------------------------------------------------------------ storage
+    const store = {
+        get(key, fallback = null) {
+            try {
+                const v = localStorage.getItem(key);
+                return v === null ? fallback : v;
+            } catch (e) {
+                return fallback;
+            }
+        },
+        set(key, value) {
+            try { localStorage.setItem(key, String(value)); } catch (e) { /* private mode */ }
+        },
+        remove(key) {
+            try { localStorage.removeItem(key); } catch (e) { /* ignore */ }
+        },
+        getJSON(key, fallback = null) {
+            const raw = store.get(key);
+            if (raw === null) return fallback;
+            try { return JSON.parse(raw); } catch (e) { return fallback; }
+        },
+        setJSON(key, value) {
+            store.set(key, JSON.stringify(value));
+        },
+        keys() {
+            try { return Object.keys(localStorage); } catch (e) { return []; }
+        },
+    };
+
+    // ---------------------------------------------------------------- DOM
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+
+    /** <svg class="icon"><use href="#i-NAME"/></svg> */
+    function icon(name, cls) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'icon' + (cls ? ' ' + cls : ''));
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS(SVG_NS, 'use');
+        use.setAttribute('href', '#i-' + name);
+        svg.appendChild(use);
+        return svg;
+    }
+
+    /**
+     * Hyperscript: h('div.card.widget#id', {attrs}, children...).
+     * Text children are always set as text (never parsed as HTML), so config
+     * strings can't inject markup. Attribute keys starting with "on" become
+     * listeners; `dataset`/`style` take objects; `class` appends.
+     */
+    function h(spec, attrs, ...children) {
+        const m = /^([a-z0-9-]+)?((?:[.#][\w-]+)*)$/i.exec(spec) || [];
+        const el = document.createElement(m[1] || 'div');
+        (m[2] || '').replace(/([.#])([\w-]+)/g, (_, kind, name) => {
+            if (kind === '.') el.classList.add(name); else el.id = name;
+            return '';
+        });
+        if (attrs && (typeof attrs !== 'object' || attrs instanceof Node || Array.isArray(attrs))) {
+            children.unshift(attrs);
+            attrs = null;
+        }
+        if (attrs) {
+            Object.keys(attrs).forEach(k => {
+                const v = attrs[k];
+                if (v === null || v === undefined || v === false) return;
+                if (k === 'class') {
+                    String(v).split(/\s+/).filter(Boolean).forEach(c => el.classList.add(c));
+                } else if (k === 'dataset') {
+                    Object.assign(el.dataset, v);
+                } else if (k === 'style' && typeof v === 'object') {
+                    Object.keys(v).forEach(p => {
+                        if (p.startsWith('--')) el.style.setProperty(p, v[p]);
+                        else el.style[p] = v[p];
+                    });
+                } else if (k.startsWith('on') && typeof v === 'function') {
+                    el.addEventListener(k.slice(2).toLowerCase(), v);
+                } else if (k === 'text') {
+                    el.textContent = v;
+                } else if (v === true) {
+                    el.setAttribute(k, '');
+                } else {
+                    el.setAttribute(k, v);
+                }
+            });
+        }
+        appendChildren(el, children);
+        return el;
+    }
+
+    function appendChildren(el, children) {
+        children.forEach(c => {
+            if (c === null || c === undefined || c === false) return;
+            if (Array.isArray(c)) appendChildren(el, c);
+            else if (c instanceof Node) el.appendChild(c);
+            else el.appendChild(document.createTextNode(String(c)));
+        });
+    }
+
+    function clear(el) {
+        while (el && el.firstChild) el.removeChild(el.firstChild);
+        return el;
+    }
+
+    // ------------------------------------------------------------- format
+    function formatBytes(bytes) {
+        if (bytes === null || bytes === undefined || isNaN(bytes)) return '';
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let v = Number(bytes);
+        let i = 0;
+        while (v >= 1024 && i < units.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+    }
+
+    function formatDuration(totalSeconds) {
+        let s = Math.max(0, Math.floor(totalSeconds || 0));
+        const d = Math.floor(s / 86400); s -= d * 86400;
+        const hr = Math.floor(s / 3600); s -= hr * 3600;
+        const m = Math.floor(s / 60); s -= m * 60;
+        if (d) return `${d}d ${hr}h`;
+        if (hr) return `${hr}h ${m}m`;
+        if (m) return `${m}m ${s}s`;
+        return `${s}s`;
+    }
+
+    /** "12s ago", "4m ago", "3h ago", "Mon 14:02" */
+    function formatAgo(date) {
+        const t = date instanceof Date ? date.getTime() : Number(date);
+        if (!t) return '';
+        const sec = Math.round((Date.now() - t) / 1000);
+        if (sec < 5) return 'just now';
+        if (sec < 60) return `${sec}s ago`;
+        if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+        if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+        return new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+    }
+
+    function formatClock(date) {
+        return (date instanceof Date ? date : new Date(date))
+            .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    const ACRONYMS = new Set(['DLNA', 'SMB', 'NAS', 'PC', 'AI', 'AP', 'TS', 'API', 'CPU', 'GPU', 'USB',
+        'VPN', 'DNS', 'LED', 'IP', 'SSH', 'TV', 'UI', 'HTTP', 'NFS', 'ID', 'RAM', 'OS', 'LAN', 'WAN', 'UPS']);
+
+    /**
+     * Config display names are often ALL CAPS ("SYNC MUSIC"); show them in
+     * title case ("Sync Music") but keep acronyms. Mixed-case names are the
+     * author's choice and are left alone.
+     */
+    function humanizeName(name) {
+        const s = String(name || '');
+        if (!/[A-Z]/.test(s) || s !== s.toUpperCase()) return s;
+        return s.toLowerCase().replace(/[a-z0-9]+/g, (word) => {
+            const up = word.toUpperCase();
+            if (ACRONYMS.has(up)) return up;
+            return word.charAt(0).toUpperCase() + word.slice(1);
+        });
+    }
+
+    /** ok / warn / bad for a 0-100 utilization value */
+    function severity(percent, warnAt = 70, badAt = 90) {
+        if (percent >= badAt) return 'bad';
+        if (percent >= warnAt) return 'warn';
+        return 'ok';
+    }
+
+    // -------------------------------------------------------------- toast
+    const TOAST_ICONS = { error: 'alert-circle', warning: 'alert-triangle', success: 'check-circle', info: 'info' };
+
+    function toast(message, type = 'error', durationMs = 4000) {
+        let container = document.getElementById('toast-container');
+        if (!container) {
+            container = h('div#toast-container', { role: 'status', 'aria-live': 'polite' });
+            document.body.appendChild(container);
+        }
+        const el = h('div', { class: `toast toast-${type}` },
+            icon(TOAST_ICONS[type] || 'info'), h('span', { text: message }));
+        container.appendChild(el);
+        requestAnimationFrame(() => el.classList.add('toast-visible'));
+        const remove = () => {
+            el.classList.remove('toast-visible');
+            setTimeout(() => el.remove(), 260);
+        };
+        el.addEventListener('click', remove);
+        setTimeout(remove, durationMs);
+        return el;
+    }
+
+    // -------------------------------------------------------------- modal
+    const openStack = [];
+
+    function modalEl(idOrEl) {
+        return typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+    }
+
+    function openModal(idOrEl) {
+        const modal = modalEl(idOrEl);
+        if (!modal) return;
+        if (!modal.classList.contains('open')) {
+            modal.__returnFocus = document.activeElement;
+            modal.classList.add('open');
+            modal.style.display = '';
+            openStack.push(modal);
+            document.body.style.overflow = 'hidden';
+        }
+        // Focus the dialog so Esc/Tab work; not an input (keeps the keyboard down on phones)
+        const content = modal.querySelector('.modal-content');
+        if (content) {
+            content.setAttribute('tabindex', '-1');
+            content.focus({ preventScroll: true });
+        }
+    }
+
+    function closeModal(idOrEl) {
+        const modal = modalEl(idOrEl);
+        if (!modal || !modal.classList.contains('open')) return;
+        modal.classList.remove('open');
+        modal.style.display = '';
+        const i = openStack.indexOf(modal);
+        if (i !== -1) openStack.splice(i, 1);
+        if (!openStack.length) document.body.style.overflow = '';
+        if (modal.__returnFocus && modal.__returnFocus.focus) {
+            try { modal.__returnFocus.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+        }
+        modal.dispatchEvent(new CustomEvent('modal:close'));
+    }
+
+    function isModalOpen(idOrEl) {
+        const modal = modalEl(idOrEl);
+        return !!modal && modal.classList.contains('open');
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && openStack.length) {
+            e.preventDefault();
+            const top = openStack[openStack.length - 1];
+            if (top.id === 'settingsModal') window.closeSettingsModal();
+            else closeModal(top);
+        }
+    });
+
+    // click on the backdrop (not the dialog) closes it
+    document.addEventListener('click', (e) => {
+        const modal = e.target;
+        if (modal && modal.classList && modal.classList.contains('modal') && modal.classList.contains('open')) {
+            if (modal.id === 'confirmModal') return; // must answer
+            if (modal.id === 'settingsModal') window.closeSettingsModal();
+            else closeModal(modal);
+        }
+    });
+
+    /**
+     * Promise-based confirm dialog (replaces window.confirm, which iOS PWAs
+     * suppress). Resolves true only on the confirm button.
+     */
+    function confirmDialog({ title = 'Are you sure?', body = '', confirmLabel = 'Confirm', danger = true } = {}) {
+        const modal = document.getElementById('confirmModal');
+        if (!modal) return Promise.resolve(window.confirm(`${title}\n\n${body}`));
+        document.getElementById('confirm-title').textContent = title;
+        document.getElementById('confirm-body').textContent = body;
+        const ok = document.getElementById('confirm-ok');
+        const cancel = document.getElementById('confirm-cancel');
+        const chip = document.getElementById('confirm-icon');
+        ok.textContent = confirmLabel;
+        ok.className = danger ? 'btn btn-danger-solid' : 'btn btn-primary';
+        chip.className = 'icon-chip ' + (danger ? 'warn' : 'accent');
+        openModal(modal);
+        setTimeout(() => ok.focus(), 30);
+        return new Promise(resolve => {
+            const done = (answer) => {
+                ok.removeEventListener('click', onOk);
+                cancel.removeEventListener('click', onCancel);
+                modal.removeEventListener('modal:close', onClose);
+                closeModal(modal);
+                resolve(answer);
+            };
+            const onOk = () => done(true);
+            const onCancel = () => done(false);
+            const onClose = () => done(false);
+            ok.addEventListener('click', onOk);
+            cancel.addEventListener('click', onCancel);
+            modal.addEventListener('modal:close', onClose);
+        });
+    }
+
+    // --------------------------------------------------------- connection
+    let connState = null;
+
+    /**
+     * Header connection pill. state: 'live' | 'connecting' | 'offline' | 'ok'
+     * ('ok' = data is flowing over plain HTTP polling, used by pages without
+     * a socket).
+     */
+    function setConnection(state, label) {
+        if (state === connState && !label) return;
+        connState = state;
+        const dot = document.getElementById('conn-dot');
+        const text = document.getElementById('conn-label');
+        const pill = document.getElementById('conn-pill');
+        if (!dot || !text) return;
+        const map = {
+            live: ['dot ok live', 'Live'],
+            ok: ['dot ok', 'Connected'],
+            connecting: ['dot warn pulse', 'Connecting…'],
+            offline: ['dot bad', 'Offline'],
+        };
+        const [cls, defLabel] = map[state] || map.connecting;
+        dot.className = cls;
+        text.textContent = label || defLabel;
+        if (pill) pill.title = label || defLabel;
+    }
+
+    // ------------------------------------------------------- fetch helper
+    /** fetch() + JSON with a timeout covering the body read. Throws on !ok. */
+    async function fetchJSON(url, options = {}, timeoutMs = 15000) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            const response = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+            const text = await response.text();
+            let body = null;
+            try { body = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+            if (!response.ok) {
+                const err = new Error((body && body.error) || `HTTP ${response.status}`);
+                err.status = response.status;
+                err.body = body;
+                throw err;
+            }
+            return body;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function postJSON(url, payload, timeoutMs) {
+        return fetchJSON(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload || {}),
+        }, timeoutMs);
+    }
+
+    // ----------------------------------------------------------- sparkline
+    /**
+     * Draw values into an <svg class="sparkline"> (viewBox 0 0 100 H). Keeps
+     * a fixed y-range when min/max are given so bars don't "breathe".
+     */
+    function sparkline(svg, values, opts = {}) {
+        if (!svg) return;
+        const W = 100;
+        const H = opts.height || 36;
+        svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        svg.setAttribute('preserveAspectRatio', 'none');
+        let line = svg.querySelector('path.line');
+        let area = svg.querySelector('path.area');
+        if (!line) {
+            area = document.createElementNS(SVG_NS, 'path');
+            area.setAttribute('class', 'area');
+            line = document.createElementNS(SVG_NS, 'path');
+            line.setAttribute('class', 'line');
+            svg.append(area, line);
+        }
+        const pts = (values || []).filter(v => typeof v === 'number' && isFinite(v));
+        if (pts.length < 2) {
+            line.setAttribute('d', '');
+            area.setAttribute('d', '');
+            return;
+        }
+        let min = opts.min !== undefined ? opts.min : Math.min(...pts);
+        let max = opts.max !== undefined ? opts.max : Math.max(...pts);
+        if (opts.max === undefined && opts.floorMax !== undefined) max = Math.max(max, opts.floorMax);
+        if (max - min < 1e-9) { max = min + 1; }
+        const pad = 2;
+        const n = opts.capacity || pts.length;
+        const step = W / Math.max(1, n - 1);
+        const x0 = W - step * (pts.length - 1);
+        const y = v => pad + (H - 2 * pad) * (1 - (v - min) / (max - min));
+        let d = '';
+        pts.forEach((v, i) => {
+            d += (i ? 'L' : 'M') + (x0 + i * step).toFixed(2) + ' ' + y(v).toFixed(2);
+        });
+        line.setAttribute('d', d);
+        area.setAttribute('d', `${d}L${W} ${H}L${x0.toFixed(2)} ${H}Z`);
+    }
+
+    /** Fixed-capacity numeric history (for sparklines). */
+    class Series {
+        constructor(capacity = 60) {
+            this.capacity = capacity;
+            this.values = [];
+        }
+        push(v) {
+            if (typeof v !== 'number' || !isFinite(v)) return;
+            this.values.push(v);
+            if (this.values.length > this.capacity) this.values.shift();
+        }
+    }
+
+    // ------------------------------------------------------------ theming
+    const ACCENTS = [
+        { name: 'Emerald', value: '#3ddc97' },
+        { name: 'Sky', value: '#38bdf8' },
+        { name: 'Indigo', value: '#818cf8' },
+        { name: 'Violet', value: '#a78bfa' },
+        { name: 'Rose', value: '#fb7185' },
+        { name: 'Amber', value: '#fbbf24' },
+        { name: 'Matrix', value: '#00ff41' },
+    ];
+    const DEFAULT_ACCENT = '#3ddc97';
+    const MATRIX_ACCENT = '#00ff41';
+    const lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+    function hexToRgb(hex) {
+        const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
+        return m ? { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) } : null;
+    }
+
+    const prefs = {
+        theme() { return store.get('cockpit.theme', 'graphite'); },
+        resolvedTheme() {
+            const t = prefs.theme();
+            if (t === 'auto') return lightQuery && lightQuery.matches ? 'light' : 'graphite';
+            return t;
+        },
+        accent() {
+            const saved = store.get('cockpit.accent');
+            if (saved) return saved;
+            if (prefs.theme() === 'matrix') return MATRIX_ACCENT;
+            const old = store.get('foregroundColor');
+            if (old && /^#[0-9a-f]{6}$/i.test(old) && old.toLowerCase() !== '#00ff41') return old;
+            return DEFAULT_ACCENT;
+        },
+        bg() { return store.get('cockpit.bg') || (prefs.theme() === 'matrix' ? 'matrix' : 'aurora'); },
+        density() {
+            return store.get('cockpit.density') || (store.get('compactModeEnabled') === 'false' ? 'comfortable' : 'compact');
+        },
+        matrixRate() {
+            const v = parseInt(store.get('matrixAnimationRate'), 10);
+            return isFinite(v) && v >= 10 && v <= 1000 ? v : 80;
+        },
+    };
+
+    function applyAccent(hex) {
+        const rgb = hexToRgb(hex);
+        if (!rgb) return;
+        const lum = (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) / 255;
+        root.style.setProperty('--accent', hex);
+        root.style.setProperty('--accent-rgb', `${rgb.r}, ${rgb.g}, ${rgb.b}`);
+        root.style.setProperty('--accent-contrast', lum > 0.55 ? '#06110b' : '#ffffff');
+    }
+
+    function applyTheme() {
+        const theme = prefs.resolvedTheme();
+        root.setAttribute('data-theme', theme);
+        root.setAttribute('data-bg', prefs.bg());
+        root.setAttribute('data-density', prefs.density());
+        applyAccent(prefs.accent());
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', getComputedStyle(root).getPropertyValue('--bg').trim() || '#090b10');
+        matrix.sync();
+        document.dispatchEvent(new CustomEvent('cockpit:theme'));
+    }
+
+    if (lightQuery && lightQuery.addEventListener) {
+        lightQuery.addEventListener('change', () => { if (prefs.theme() === 'auto') applyTheme(); });
+    }
+
+    /** Read a resolved CSS token, e.g. cssVar('--text-2') -> '#a4adbc' */
+    function cssVar(name) {
+        return getComputedStyle(root).getPropertyValue(name).trim();
+    }
+
+    /** The validated categorical palette for the current theme (fixed order). */
+    function seriesColors() {
+        const out = [];
+        for (let i = 1; i <= 8; i++) out.push(cssVar(`--series-${i}`) || '#338ced');
+        return out;
+    }
+
+    /**
+     * Plotly layout fragment matching the current theme: transparent paper,
+     * recessive grid/axes in text tokens, the app font, a themed hover label.
+     */
+    function plotlyTheme() {
+        const text = cssVar('--chart-text') || '#8f99aa';
+        const grid = cssVar('--chart-grid') || 'rgba(255,255,255,0.06)';
+        const font = getComputedStyle(document.body).fontFamily;
+        const axis = {
+            color: text,
+            gridcolor: grid,
+            linecolor: grid,
+            zerolinecolor: cssVar('--border-strong') || grid,
+            tickfont: { size: 11, color: text },
+            title: { font: { size: 11, color: text } },
+            automargin: true,
+        };
+        return {
+            paper_bgcolor: 'rgba(0,0,0,0)',
+            plot_bgcolor: 'rgba(0,0,0,0)',
+            font: { family: font, color: text, size: 12 },
+            colorway: seriesColors(),
+            xaxis: Object.assign({}, axis),
+            yaxis: Object.assign({}, axis),
+            hoverlabel: {
+                bgcolor: cssVar('--surface-solid') || '#12161e',
+                bordercolor: cssVar('--border-strong') || '#333',
+                font: { family: font, color: cssVar('--text') || '#e9ecf2', size: 12 },
+            },
+            legend: { font: { color: cssVar('--text-2') || text, size: 11 }, bgcolor: 'rgba(0,0,0,0)' },
+        };
+    }
+
+    // --------------------------------------------------------- matrix rain
+    const matrix = (function () {
+        const GLYPHS = 'アァカサタナハマヤャラワガザダバパイィキシチニヒミリヰギジヂビピウゥクスツヌフムユュルグズブヅプエェケセテネヘメレヱゲゼデベペオォコソトノホモヨョロヲゴゾドボポヴッン' +
+            'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+        const FONT = 16;
+        let canvas = null;
+        let ctx = null;
+        let drops = [];
+        let timer = null;
+        let fade = 'rgba(0,0,0,0.06)';
+        let color = MATRIX_ACCENT;
+
+        function size() {
+            if (!canvas) return;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.floor(window.innerWidth * dpr);
+            canvas.height = Math.floor(window.innerHeight * dpr);
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            const cols = Math.ceil(window.innerWidth / FONT);
+            drops = Array.from({ length: cols }, () => Math.floor(Math.random() * window.innerHeight / FONT));
+        }
+
+        function frame() {
+            ctx.fillStyle = fade;
+            ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+            ctx.fillStyle = color;
+            ctx.font = `${FONT}px monospace`;
+            for (let i = 0; i < drops.length; i++) {
+                ctx.fillText(GLYPHS.charAt(Math.floor(Math.random() * GLYPHS.length)), i * FONT, drops[i] * FONT);
+                if (drops[i] * FONT > window.innerHeight && Math.random() > 0.975) drops[i] = 0;
+                drops[i]++;
+            }
+        }
+
+        function start() {
+            if (!canvas) {
+                canvas = document.getElementById('matrix-canvas');
+                if (!canvas) return;
+                ctx = canvas.getContext('2d');
+                size();
+                window.addEventListener('resize', size);
+            }
+            const bg = hexToRgb(cssVar('--bg')) || { r: 0, g: 0, b: 0 };
+            fade = `rgba(${bg.r},${bg.g},${bg.b},0.07)`;
+            color = prefs.accent();
+            stop();
+            if (!document.hidden) timer = setInterval(frame, prefs.matrixRate());
+        }
+
+        function stop() {
+            if (timer) clearInterval(timer);
+            timer = null;
+        }
+
+        function sync() {
+            if (prefs.bg() === 'matrix') start();
+            else {
+                stop();
+                if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (prefs.bg() !== 'matrix') return;
+            if (document.hidden) stop(); else start();
+        });
+
+        return { sync, start, stop };
+    })();
+
+    // ------------------------------------------------- customize (edit) mode
+    function pageKey() {
+        return document.body.dataset.page || 'page';
+    }
+
+    function setEditing(on) {
+        document.body.classList.toggle('is-editing', !!on);
+        const btn = document.getElementById('customize-btn');
+        if (btn) {
+            btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+            btn.classList.toggle('is-active', !!on);
+        }
+        document.dispatchEvent(new CustomEvent('cockpit:editing', { detail: { editing: !!on } }));
+    }
+
+    function isEditing() {
+        return document.body.classList.contains('is-editing');
+    }
+
+    async function resetLayout() {
+        const ok = await confirmDialog({
+            title: 'Reset this page’s layout?',
+            body: 'Card order, sizes and collapsed sections on this page go back to the defaults.',
+            confirmLabel: 'Reset layout',
+        });
+        if (!ok) return;
+        const prefix = `cockpit.layout.${pageKey()}.`;
+        store.keys().filter(k => k.startsWith(prefix)).forEach(k => store.remove(k));
+        document.dispatchEvent(new CustomEvent('cockpit:layout-reset'));
+        location.reload();
+    }
+
+    // ------------------------------------------------------- settings shell
+    function selectSettingsTab(name) {
+        const modal = document.getElementById('settingsModal');
+        if (!modal) return;
+        const tabs = modal.querySelectorAll('.settings-tabs [role="tab"]');
+        let found = false;
+        tabs.forEach(t => {
+            const on = t.dataset.tab === name;
+            if (on) found = true;
+            t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        if (!found && tabs.length) {
+            return selectSettingsTab(tabs[0].dataset.tab);
+        }
+        modal.querySelectorAll('.settings-panel').forEach(p => {
+            p.hidden = p.dataset.panel !== name;
+        });
+        const hint = document.getElementById('settings-footer-hint');
+        if (hint) hint.hidden = name !== 'appearance';
+        modal.querySelectorAll('[data-page-settings-only]').forEach(el => { el.hidden = name === 'appearance'; });
+    }
+
+    function openSettings(tab) {
+        syncAppearancePanel();
+        const modal = document.getElementById('settingsModal');
+        if (!modal) return;
+        const first = modal.querySelector('.settings-tabs [role="tab"]');
+        selectSettingsTab(tab || (first && first.dataset.tab));
+        openModal(modal);
+    }
+
+    function syncAppearancePanel() {
+        const theme = prefs.theme();
+        document.querySelectorAll('#theme-options [data-theme-value]').forEach(b =>
+            b.setAttribute('aria-pressed', b.dataset.themeValue === theme ? 'true' : 'false'));
+        const accent = prefs.accent().toLowerCase();
+        document.querySelectorAll('#accent-options .accent-swatch').forEach(b =>
+            b.setAttribute('aria-pressed', b.dataset.accent === accent ? 'true' : 'false'));
+        const custom = document.getElementById('accent-custom');
+        if (custom) custom.value = accent;
+        const bg = prefs.bg();
+        document.querySelectorAll('#bg-options [data-bg-value]').forEach(b =>
+            b.setAttribute('aria-pressed', b.dataset.bgValue === bg ? 'true' : 'false'));
+        const density = prefs.density();
+        document.querySelectorAll('#density-options [data-density-value]').forEach(b =>
+            b.setAttribute('aria-pressed', b.dataset.densityValue === density ? 'true' : 'false'));
+        const rate = document.getElementById('matrix-animation-rate');
+        if (rate) {
+            // the slider reads "faster to the right": invert the interval
+            rate.value = String(330 - Math.min(300, Math.max(30, prefs.matrixRate())));
+            rate.style.setProperty('--fill', `${((rate.value - rate.min) / (rate.max - rate.min)) * 100}%`);
+        }
+        const speedField = document.getElementById('matrix-speed-field');
+        if (speedField) speedField.hidden = bg !== 'matrix';
+    }
+
+    function wireAppearancePanel() {
+        const accentBox = document.getElementById('accent-options');
+        if (accentBox) {
+            const custom = document.getElementById('accent-custom');
+            ACCENTS.forEach(a => {
+                const b = h('button.accent-swatch', {
+                    type: 'button', title: a.name, 'aria-label': `${a.name} accent`,
+                    dataset: { accent: a.value }, style: { background: a.value },
+                });
+                accentBox.insertBefore(b, custom);
+            });
+            accentBox.addEventListener('click', (e) => {
+                const b = e.target.closest('.accent-swatch');
+                if (!b) return;
+                store.set('cockpit.accent', b.dataset.accent);
+                applyTheme();
+                syncAppearancePanel();
+            });
+            if (custom) {
+                custom.addEventListener('input', () => {
+                    store.set('cockpit.accent', custom.value);
+                    applyTheme();
+                    syncAppearancePanel();
+                });
+            }
+        }
+        const themeBox = document.getElementById('theme-options');
+        if (themeBox) {
+            themeBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-theme-value]');
+                if (!b) return;
+                const prev = prefs.theme();
+                const next = b.dataset.themeValue;
+                store.set('cockpit.theme', next);
+                // Matrix theme implies the rain + green, unless the user picks otherwise later
+                if (next === 'matrix' && prev !== 'matrix') {
+                    store.set('cockpit.bg', 'matrix');
+                    store.set('cockpit.accent', MATRIX_ACCENT);
+                } else if (prev === 'matrix' && next !== 'matrix') {
+                    if (store.get('cockpit.bg') === 'matrix') store.set('cockpit.bg', 'aurora');
+                    if ((store.get('cockpit.accent') || '').toLowerCase() === MATRIX_ACCENT) store.set('cockpit.accent', DEFAULT_ACCENT);
+                }
+                applyTheme();
+                syncAppearancePanel();
+            });
+        }
+        const bgBox = document.getElementById('bg-options');
+        if (bgBox) {
+            bgBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-bg-value]');
+                if (!b) return;
+                store.set('cockpit.bg', b.dataset.bgValue);
+                store.set('matrixEffectEnabled', b.dataset.bgValue === 'matrix');
+                applyTheme();
+                syncAppearancePanel();
+            });
+        }
+        const densityBox = document.getElementById('density-options');
+        if (densityBox) {
+            densityBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-density-value]');
+                if (!b) return;
+                store.set('cockpit.density', b.dataset.densityValue);
+                store.set('compactModeEnabled', b.dataset.densityValue === 'compact');
+                applyTheme();
+                syncAppearancePanel();
+                document.dispatchEvent(new CustomEvent('cockpit:density'));
+            });
+        }
+        const rate = document.getElementById('matrix-animation-rate');
+        if (rate) {
+            rate.addEventListener('input', () => {
+                store.set('matrixAnimationRate', 330 - parseInt(rate.value, 10));
+                rate.style.setProperty('--fill', `${((rate.value - rate.min) / (rate.max - rate.min)) * 100}%`);
+                matrix.sync();
+            });
+        }
+        const tabs = document.querySelector('#settingsModal .settings-tabs');
+        if (tabs) {
+            tabs.addEventListener('click', (e) => {
+                const t = e.target.closest('[role="tab"]');
+                if (t) selectSettingsTab(t.dataset.tab);
+            });
+        }
+        const custBtn = document.getElementById('settings-customize-btn');
+        if (custBtn) custBtn.addEventListener('click', () => { window.closeSettingsModal(); setEditing(true); });
+        const resetBtn = document.getElementById('settings-reset-layout-btn');
+        if (resetBtn) resetBtn.addEventListener('click', resetLayout);
+    }
+
+    function wireShell() {
+        const custBtn = document.getElementById('customize-btn');
+        if (custBtn) custBtn.addEventListener('click', () => setEditing(!isEditing()));
+        const done = document.getElementById('edit-done-btn');
+        if (done) done.addEventListener('click', () => setEditing(false));
+        const reset = document.getElementById('edit-reset-btn');
+        if (reset) reset.addEventListener('click', resetLayout);
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isEditing() && !openStack.length) setEditing(false);
+        });
+        wireAppearancePanel();
+    }
+
+    // ------------------------------------------------------ legacy globals
+    window.showToast = toast;
+    // Pages override this (function declaration in the page script) to fill in
+    // their own fields first, then call Cockpit.openSettings().
+    window.openSettingsModal = function () { openSettings(); };
+    window.closeSettingsModal = function () { closeModal('settingsModal'); };
+    window.closeModal = function (id) { closeModal(id || document.querySelector('.modal.open')); };
+
+    window.Cockpit = {
+        store, h, icon, clear,
+        formatBytes, formatDuration, formatAgo, formatClock, humanizeName, severity,
+        toast, openModal, closeModal, isModalOpen, confirm: confirmDialog,
+        setConnection, fetchJSON, postJSON,
+        sparkline, Series,
+        prefs, applyTheme, cssVar, hexToRgb, seriesColors, plotlyTheme,
+        openSettings, selectSettingsTab,
+        setEditing, isEditing, pageKey,
+        matrix,
+    };
+
+    function boot() {
+        applyTheme();
+        wireShell();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+    } else {
+        boot();
+    }
+})();
