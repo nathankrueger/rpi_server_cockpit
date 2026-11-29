@@ -498,7 +498,6 @@ function createChartElement(config) {
     // The handle sits in the wrapper's corner, not on the title row
     wrapper.append(handle, header, plotDiv);
     setCollapsedClass(wrapper, config.collapsed);
-    addFullscreenToggle(wrapper, plotDiv);
     return wrapper;
 }
 
@@ -904,23 +903,8 @@ function syncSliderAndInput(sliderId, inputId) {
 }
 
 // ------------------------------------------------------------ fullscreen
-// Double-tap / double-click on the plot area toggles fullscreen. Listeners go
-// on the plot only, so tapping the header (collapse, handle) never counts.
-function addFullscreenToggle(chartDiv, plotDiv) {
-    let lastTap = 0;
-    plotDiv.addEventListener('dblclick', () => toggleFullscreen(chartDiv));
-    plotDiv.addEventListener('touchend', (event) => {
-        const now = Date.now();
-        if (now - lastTap < 300 && now - lastTap > 0) {
-            event.preventDefault();
-            toggleFullscreen(chartDiv);
-            lastTap = 0;
-        } else {
-            lastTap = now;
-        }
-    });
-}
-
+// Fullscreen is the header button (double-click stays Plotly's "reset zoom";
+// it used to do both at once).
 // Toggle fullscreen mode for a chart (chartDiv is the .chart-wrapper)
 function toggleFullscreen(chartDiv) {
     const plotDiv = chartDiv.querySelector('.chart-plot');
