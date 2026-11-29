@@ -79,6 +79,11 @@ STUB = """
         steps: [{key: 'backup', label: 'Backing up the database', state: done || jobPolls > 1 ? 'done' : 'running', progress: jobPolls > 1 ? 1 : 0.5},
                 {key: 'work', label: 'Merging ab01-4 → Shop', state: done ? 'done' : jobPolls > 1 ? 'running' : 'pending', progress: done ? 1 : 0.4}]}});
     }
+    if (path === '/api/data/delete_node/plan') return ok({success: true, plan: {name: body.name, series_ids: OLD, samples: 1400000,
+      first: OV.nodes[0].first, last: OV.nodes[0].last,
+      series: OLD.map(id => ({id, name: OV.external[id].name, units: OV.external[id].units, samples: 700000, first: OV.nodes[0].first, last: OV.nodes[0].last}))}});
+    if (path === '/api/data/delete_node') return ok({success: true, job: {id: 'J3', status: 'running'}});
+    if (path === '/api/data/job/J3') return ok({success: true, job: {id: 'J3', kind: 'delete_node', title: 'Deleting node ab01-4', status: 'done', result: {deleted: 1400000}, steps: []}});
     if (path === '/api/data/clear/plan') return ok({success: true, samples: 4321});
     if (path === '/api/data/clear') return ok({success: true, job: {id: 'J2', status: 'running'}});
     if (path === '/api/data/job/J2') return ok({success: true, job: {id: 'J2', kind: 'clear', title: 'Clearing', status: 'done', result: {deleted: 4321}, steps: []}});
@@ -176,6 +181,42 @@ Array.from(document.querySelectorAll('.rename-actions .btn')).find(b => /Save po
 await until(() => req('/api/data/retention', 'PUT').length);
 check('save sends the policy', JSON.stringify(req('/api/data/retention', 'PUT')[0].body.policies) === '{"*":365}',
   req('/api/data/retention', 'PUT')[0].body);
+
+// --- delete a node: summary confirm, backup choice, then the job
+await wait(300);
+document.querySelector('#data-tabs [data-tab="nodes"]').click();
+await until(() => document.querySelector('.node-card .node-delete'));
+document.querySelector('.node-card[data-node="ab01-4"] .node-delete').click();
+await until(() => Cockpit.isModalOpen('confirmModal'));
+const cm = document.getElementById('confirmModal'), cbody = document.getElementById('confirm-body');
+check('delete asks first, with the server-resolved plan', req('/api/data/delete_node/plan').length === 1
+  && req('/api/data/delete_node/plan')[0].body.name === 'ab01-4' && req('/api/data/delete_node').length === 0);
+check('the confirm summarises what goes', /Delete ab01-4\?/.test(document.getElementById('confirm-title').textContent)
+  && /1\.4M/.test(cbody.querySelector('.delete-stats').textContent) && cbody.querySelectorAll('.delete-series').length === 2
+  && document.getElementById('confirm-ok').textContent === 'Delete 1.4M samples'
+  && document.querySelector('#confirm-icon use').getAttribute('href') === '#i-trash' && cm.classList.contains('confirm-wide'),
+  cbody.textContent);
+check('a node that stopped reporting gets no live warning', !cbody.querySelector('.callout.warn'));
+await wait(60);
+check('focus starts on Cancel, so Enter cannot delete', document.activeElement === document.getElementById('confirm-cancel'), document.activeElement && document.activeElement.id);
+const bcb = cbody.querySelector('.backup-check input');
+check('backup defaults on in the delete confirm', bcb.checked);
+bcb.click();
+check('turning the backup off says it cannot be undone', cbody.querySelector('.delete-note').classList.contains('is-bad')
+  && /can’t be undone/.test(cbody.querySelector('.delete-note').textContent));
+document.getElementById('confirm-ok').click();
+await until(() => req('/api/data/delete_node').length);
+check('delete sends the node and the backup choice', JSON.stringify(req('/api/data/delete_node')[0].body) === '{"name":"ab01-4","backup":false}',
+  req('/api/data/delete_node')[0].body);
+await until(() => /Finished/.test(document.getElementById('data-job').textContent));
+check('delete job reports completion', /Deleting node ab01-4/.test(document.getElementById('data-job').textContent));
+// the shared dialog goes back to plain text for the next caller
+const p2 = Cockpit.confirm({title: 'Plain', body: 'Just words'});
+await wait(50);
+check('the confirm dialog resets after rich content', cbody.textContent === 'Just words' && !cbody.querySelector('.delete-node')
+  && !cm.classList.contains('confirm-wide') && document.querySelector('#confirm-icon use').getAttribute('href') === '#i-alert-triangle');
+document.getElementById('confirm-cancel').click();
+check('cancel resolves false', (await p2) === false);
 """
 
 

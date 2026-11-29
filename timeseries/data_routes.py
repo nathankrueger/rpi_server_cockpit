@@ -110,7 +110,29 @@ def data_rename_plan():
 def data_rename():
     try:
         data = _body()
-        job = get_runner().rename(data.get('from'), data.get('to'), backup=data.get('backup', True) is not False)
+        # Planning reads the whole node (seconds on a big one): off the event loop.
+        # The job itself is started here, on the loop, where spawning is safe.
+        plan = call_blocking(get_maintenance().plan_rename, data.get('from'), data.get('to'))
+        job = get_runner().rename(plan['from'], plan['to'], backup=data.get('backup', True) is not False, plan=plan)
+        return jsonify({'success': True, 'job': job})
+    except DataError as e:
+        return _err(e, 409 if 'running' in str(e) else 400)
+
+
+@timeseries_bp.route('/api/data/delete_node/plan', methods=['POST'])
+def data_delete_node_plan():
+    try:
+        return jsonify({'success': True, 'plan': call_blocking(get_maintenance().plan_delete_node, _body().get('name'))})
+    except DataError as e:
+        return _err(e)
+
+
+@timeseries_bp.route('/api/data/delete_node', methods=['POST'])
+def data_delete_node():
+    try:
+        data = _body()
+        plan = call_blocking(get_maintenance().plan_delete_node, data.get('name'))
+        job = get_runner().delete_node(plan['name'], backup=data.get('backup', True) is not False, plan=plan)
         return jsonify({'success': True, 'job': job})
     except DataError as e:
         return _err(e, 409 if 'running' in str(e) else 400)

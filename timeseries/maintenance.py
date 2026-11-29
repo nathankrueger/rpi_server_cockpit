@@ -483,19 +483,60 @@ class Maintenance:
         finally:
             conn.close()
 
-    def delete_series(self, series_ids: List[str], progress=None) -> dict:
-        """Remove all samples and the metadata of external series."""
+    def delete_series(self, series_ids: List[str], progress=None, extra_scopes=()) -> dict:
+        """Remove all samples and the metadata of external series (and the given policy scopes)."""
         r = self.clear_range(series_ids, None, None, progress=progress)
         conn = self.connect()
         try:
             conn.execute('BEGIN IMMEDIATE')
             for sid in series_ids:
+                # Samples a live sensor pushed after the chunked clear: few, and
+                # without this they'd outlive their metadata as an orphan series.
+                late = conn.execute('DELETE FROM timeseries_data WHERE timeseries_id = ?', (sid,)).rowcount
+                r['deleted'] += late
+                r['series'][sid] = r['series'].get(sid, 0) + late
                 conn.execute('DELETE FROM external_timeseries WHERE id = ?', (sid,))
                 conn.execute('DELETE FROM retention_policies WHERE scope = ?', (f'series:{sid}',))
+            for scope in extra_scopes:
+                conn.execute('DELETE FROM retention_policies WHERE scope = ?', (scope,))
             conn.execute('COMMIT')
+        except Exception:
+            if conn.in_transaction:
+                conn.execute('ROLLBACK')
+            raise
         finally:
             conn.close()
         return r
+
+    # ------------------------------------------------------------ delete node
+    def plan_delete_node(self, name) -> dict:
+        """Everything deleting node `name` would remove (no changes made)."""
+        if not isinstance(name, str) or not name:
+            raise DataError('Name a node to delete')
+        conn = self.connect()
+        try:
+            metas = self.external_series(conn)
+            ids = sorted(sid for sid, m in metas.items() if self.node_of(m) == name)
+            if not ids:
+                raise DataError(f'No node named “{name}”')
+            series = []
+            for sid in ids:
+                n, first, last = conn.execute('SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM timeseries_data WHERE timeseries_id = ?',
+                                              (sid,)).fetchone()
+                series.append({'id': sid, 'name': metas[sid]['name'], 'units': metas[sid]['units'],
+                               'samples': n, 'first': first, 'last': last})
+        finally:
+            conn.close()
+        firsts = [s['first'] for s in series if s['first'] is not None]
+        lasts = [s['last'] for s in series if s['last'] is not None]
+        return {'name': name, 'series_ids': ids, 'series': series, 'samples': sum(s['samples'] for s in series),
+                'first': min(firsts) if firsts else None, 'last': max(lasts) if lasts else None}
+
+    def delete_node(self, name: str, series_ids: List[str], progress=None) -> dict:
+        """Delete a node's series (samples + metadata) and its retention override.
+        Idempotent: series already gone are simply no-ops on a re-run."""
+        r = self.delete_series(series_ids, progress=progress, extra_scopes=(f'node:{name}',))
+        return dict(r, node=name)
 
     # ------------------------------------------------------------ retention
     def get_policies(self) -> Dict[str, Optional[float]]:

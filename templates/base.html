@@ -251,12 +251,12 @@
 
     <!-- Confirm dialog (Cockpit.confirm) -->
     <div id="confirmModal" class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div class="modal-content" style="max-width: 420px">
+        <div class="modal-content confirm-panel">
             <div class="modal-header">
                 <span class="icon-chip warn" id="confirm-icon"><svg class="icon"><use href="#i-alert-triangle"/></svg></span>
                 <span class="modal-title" id="confirm-title">Are you sure?</span>
             </div>
-            <div class="modal-body"><p class="muted" id="confirm-body"></p></div>
+            <div class="modal-body"><div class="muted confirm-body" id="confirm-body"></div></div>
             <div class="modal-footer">
                 <button type="button" class="btn" id="confirm-cancel">Cancel</button>
                 <button type="button" class="btn btn-danger-solid" id="confirm-ok">Confirm</button>

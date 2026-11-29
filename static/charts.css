@@ -653,6 +653,28 @@ button.error-message {
     gap: 10px;
 }
 
+.node-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+}
+
+.node-delete {
+    color: var(--text-3);
+}
+
+.node-delete:hover,
+.node-delete:focus-visible {
+    color: var(--bad);
+    background: rgba(var(--bad-rgb), 0.1);
+}
+
+.node-delete:hover .icon,
+.node-delete:focus-visible .icon {
+    color: var(--bad);
+}
+
 .node-name {
     flex: 1;
     min-width: 0;
@@ -1336,4 +1358,106 @@ button.error-message {
 
 .job-step-pct {
     text-align: right;
+}
+
+/* --- delete node confirm (rendered inside the shared confirm dialog) */
+.delete-node {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.delete-stats {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    border: 1px solid rgba(var(--bad-rgb), 0.28);
+    background: rgba(var(--bad-rgb), 0.06);
+    border-radius: var(--radius);
+}
+
+.delete-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 14px;
+    min-width: 0;
+}
+
+.delete-stat + .delete-stat {
+    border-left: 1px solid rgba(var(--bad-rgb), 0.18);
+}
+
+.delete-stat b {
+    font-size: 17px;
+    font-weight: 680;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.delete-stat span {
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+}
+
+.delete-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 196px;
+    overflow-y: auto;
+    border: 1px solid var(--divider);
+    border-radius: var(--radius-sm);
+}
+
+.delete-series {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 12px;
+    font-size: 13px;
+}
+
+.delete-series + .delete-series {
+    border-top: 1px solid var(--divider);
+}
+
+.delete-series-name {
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.delete-series-meta {
+    flex: 0 0 auto;
+    color: var(--text-3);
+    font-size: 12.5px;
+}
+
+.delete-note {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.delete-note.is-bad {
+    color: var(--bad);
+}
+
+@media (max-width: 480px) {
+    .delete-stats {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .delete-stat:nth-child(3) {
+        grid-column: 1 / -1;
+        border-left: 0;
+        border-top: 1px solid rgba(var(--bad-rgb), 0.18);
+    }
 }

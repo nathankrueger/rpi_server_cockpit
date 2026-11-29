@@ -309,6 +309,94 @@ def test_delete_series_removes_samples_metadata_and_policy(env):
     assert len(samples(db.db_path, b)) == 10
 
 
+# --------------------------------------------------------------------- delete node
+
+def test_delete_node_spares_nodes_sharing_its_id_prefix(env):
+    """`ab01` and `ab01-5` coexist on the live DB, and ab01-5's ids also start with
+    `ab01_`: a node is resolved by its tag, never by an id prefix."""
+    db, m = env
+    gone = add_node(db, 'ab01', 12)
+    keep = {sid: None for sid in add_node(db, 'ab01-5', 9) + add_node(db, 'Shop', 4)}
+    for sid in keep:
+        keep[sid] = samples(db.db_path, sid)
+    plan = m.plan_delete_node('ab01')
+    assert plan['series_ids'] == sorted(gone) and plan['samples'] == 36
+    assert plan['first'] == NOW - 12 * 60 and plan['last'] == NOW - 60
+    assert all(len(samples(db.db_path, sid)) == 12 for sid in gone), 'planning changes nothing'
+    m.set_policies({'node:ab01': 30, f'series:{gone[0]}': 9, 'node:ab01-5': 7, '*': 365})
+    r = m.delete_node('ab01', plan['series_ids'])
+    assert r['deleted'] == 36 and r['node'] == 'ab01'
+    for sid in gone:
+        assert samples(db.db_path, sid) == {} and meta(m, sid) is None
+    for sid, before in keep.items():
+        assert samples(db.db_path, sid) == before and meta(m, sid) is not None
+    assert m.get_policies() == {'node:ab01-5': 7, '*': 365}, "only the node's own policies go"
+    assert {n['name'] for n in m.nodes()} == {'ab01-5', 'Shop'}
+
+
+@pytest.mark.parametrize('bad', ['nope', '', None, 7])
+def test_delete_node_rejects_unknown(env, bad):
+    db, m = env
+    add_node(db, 'a', 3)
+    with pytest.raises(DataError):
+        m.plan_delete_node(bad)
+
+
+def test_delete_node_takes_samples_pushed_mid_delete(env, monkeypatch):
+    """A live node keeps reporting: samples landing after the chunked clear must not
+    outlive the metadata as an invisible orphan series."""
+    db, m = env
+    ids = add_node(db, 'live', 20)
+    real_clear = Maintenance.clear_range
+
+    def clear_then_push(self, *a, **k):
+        r = real_clear(self, *a, **k)
+        conn = sqlite3.connect(db.db_path)
+        conn.executemany('INSERT INTO timeseries_data (timeseries_id, timestamp, value) VALUES (?, ?, ?)',
+                         [(sid, NOW + 1, 1.0) for sid in ids])
+        conn.commit()
+        conn.close()
+        return r
+    monkeypatch.setattr(Maintenance, 'clear_range', clear_then_push)
+    r = m.delete_node('live', m.plan_delete_node('live')['series_ids'])
+    assert r['deleted'] == 63
+    assert m.series_ids() == []
+
+
+@pytest.mark.parametrize('crash_at', [0, 2, 5])
+def test_delete_node_interrupted_then_recovered(env, monkeypatch, crash_at):
+    db, m = env
+    add_node(db, 'old', 15)
+    keep = add_node(db, 'other', 5)
+    before = {sid: samples(db.db_path, sid) for sid in keep}
+    plan = m.plan_delete_node('old')
+    m.journal('op1', 'start', kind='delete_node', title='Deleting node old', plan=plan)
+    restore = crash_after(m, crash_at, monkeypatch)
+    with pytest.raises(Crash):
+        m.delete_node('old', plan['series_ids'])
+    restore()
+    # --- server restarts ---
+    r = JobRunner(Maintenance(db.db_path, journal_path=m.journal_path))
+    assert r.recover(sync=True) == ['op1']
+    assert [n['name'] for n in m.nodes()] == ['other']
+    assert all(samples(db.db_path, sid) == {} for sid in plan['series_ids'])
+    assert {sid: samples(db.db_path, sid) for sid in keep} == before
+    assert m.operations()[0]['status'] == 'done' and m.operations()[0]['resumed']
+
+
+def test_delete_node_job_backs_up_first_and_journals_the_plan(env):
+    db, m = env
+    ids = add_node(db, 'n', 8)
+    job = JobRunner(m).delete_node('n', backup=True, sync=True)
+    assert job['status'] == 'done' and job['result']['deleted'] == 24, job
+    bak = sqlite3.connect(m.backup_path)
+    assert bak.execute('SELECT COUNT(*) FROM timeseries_data WHERE timeseries_id = ?', (ids[0],)).fetchone()[0] == 8, \
+        'the backup holds the node as it was'
+    bak.close()
+    start = next(e for e in m.read_journal() if e['event'] == 'start')
+    assert start['kind'] == 'delete_node' and start['plan']['series_ids'] == sorted(ids)
+
+
 # --------------------------------------------------------------------- retention
 
 def test_policy_validation(env):

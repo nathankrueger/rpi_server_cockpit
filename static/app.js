@@ -619,19 +619,33 @@
      * Promise-based confirm dialog (replaces window.confirm, which iOS PWAs
      * suppress). Resolves true only on the confirm button.
      */
-    function confirmDialog({ title = 'Are you sure?', body = '', confirmLabel = 'Confirm', danger = true } = {}) {
+    /**
+     * Promise<boolean> confirm dialog. `body` is plain text; `content` (a DOM
+     * node) replaces it for a richer summary. `icon` names a sprite symbol,
+     * `tone` the icon chip (default warn/accent by `danger`), `wide` gives
+     * rich content room.
+     */
+    function confirmDialog({ title = 'Are you sure?', body = '', content = null, confirmLabel = 'Confirm', danger = true,
+        icon: iconName = 'alert-triangle', tone = null, wide = false } = {}) {
         const modal = document.getElementById('confirmModal');
-        if (!modal) return Promise.resolve(window.confirm(`${title}\n\n${body}`));
+        if (!modal) return Promise.resolve(window.confirm(body ? `${title}\n\n${body}` : title));
         document.getElementById('confirm-title').textContent = title;
-        document.getElementById('confirm-body').textContent = body;
+        const bodyEl = document.getElementById('confirm-body');
+        if (content) clear(bodyEl).append(content);
+        else bodyEl.textContent = body;
+        bodyEl.classList.toggle('is-rich', !!content);
+        modal.classList.toggle('confirm-wide', !!wide);
         const ok = document.getElementById('confirm-ok');
         const cancel = document.getElementById('confirm-cancel');
         const chip = document.getElementById('confirm-icon');
         ok.textContent = confirmLabel;
         ok.className = danger ? 'btn btn-danger-solid' : 'btn btn-primary';
-        chip.className = 'icon-chip ' + (danger ? 'warn' : 'accent');
+        chip.className = 'icon-chip ' + (tone || (danger ? 'warn' : 'accent'));
+        const use = chip.querySelector('use');
+        if (use) use.setAttribute('href', `#i-${iconName}`);
         openModal(modal);
-        setTimeout(() => ok.focus(), 30);
+        // Irreversible ('bad') confirms start on Cancel, so a stray Enter can't delete
+        setTimeout(() => (tone === 'bad' ? cancel : ok).focus(), 30);
         return new Promise(resolve => {
             const done = (answer) => {
                 ok.removeEventListener('click', onOk);
@@ -1171,7 +1185,7 @@
     const SCROLL_FADE_SELECTOR = [
         '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
         '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
-        '.search-results', '.charts-list', '.rename-suggest', '.series-rows',
+        '.search-results', '.charts-list', '.rename-suggest', '.series-rows', '.delete-list',
     ].join(',');
     const scrollFades = (function () {
         const attached = new WeakSet();

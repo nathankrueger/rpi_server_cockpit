@@ -134,13 +134,20 @@ class JobRunner:
                     pass
 
     # ---------------------------------------------------- job definitions
-    def rename(self, from_name: str, to_name: str, backup: bool = True, sync: bool = False) -> dict:
-        plan = self.m.plan_rename(from_name, to_name)  # always re-planned server-side
+    def rename(self, from_name: str, to_name: str, backup: bool = True, sync: bool = False, plan: Optional[dict] = None) -> dict:
+        # Always planned server-side; routes pass a plan they computed off the event loop.
+        plan = plan or self.m.plan_rename(from_name, to_name)
         if plan['problems']:
             raise DataError('; '.join(plan['problems']))
         verb = 'Merging' if plan['merge_into_existing'] else 'Renaming'
         return self.start('rename', f'{verb} {plan["from"]} → {plan["to"]}',
                           lambda op_id, progress: self.m.execute_rename(plan, op_id, progress),
+                          plan=plan, backup=backup, sync=sync)
+
+    def delete_node(self, name: str, backup: bool = True, sync: bool = False, plan: Optional[dict] = None) -> dict:
+        plan = plan or self.m.plan_delete_node(name)
+        return self.start('delete_node', f'Deleting node {plan["name"]}',
+                          lambda op_id, progress: self.m.delete_node(plan['name'], plan['series_ids'], progress),
                           plan=plan, backup=backup, sync=sync)
 
     def clear(self, series_ids, start, end, backup: bool = True, sync: bool = False) -> dict:
@@ -186,6 +193,10 @@ class JobRunner:
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 elif kind == 'delete' and plan.get('series_ids'):
                     self.start('delete', f'{op.get("title")} (resumed)', lambda op_id, progress, p=plan: self.m.delete_series(p['series_ids'], progress),
+                               plan=plan, op_id=op['op_id'], resumed=True, sync=True)
+                elif kind == 'delete_node' and plan.get('series_ids') and plan.get('name'):
+                    self.start('delete_node', f'{op.get("title")} (resumed)',
+                               lambda op_id, progress, p=plan: self.m.delete_node(p['name'], p['series_ids'], progress),
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 else:
                     # prune / backup: nothing to finish; the next run starts over

@@ -1609,6 +1609,19 @@ input[type="range"] {
     min-height: 0;
 }
 
+/* Confirm dialog: compact for a sentence, wider for a rich summary */
+#confirmModal .confirm-panel {
+    max-width: 420px;
+}
+
+#confirmModal.confirm-wide .confirm-panel {
+    max-width: 520px;
+}
+
+.confirm-body.is-rich {
+    color: var(--text);
+}
+
 .modal-footer {
     display: flex;
     align-items: center;

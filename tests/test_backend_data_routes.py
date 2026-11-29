@@ -130,3 +130,31 @@ def test_writes_are_cross_site_guarded(api):
     assert client.put('/api/data/retention', json={'policies': {'*': 5}}, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
     conn = sqlite3.connect(db.db_path)
     assert conn.execute("SELECT COUNT(*) FROM timeseries_data WHERE timeseries_id LIKE 'ab01_4_%'").fetchone()[0] == 6
+
+
+def test_delete_node_plan_then_run(api):
+    client, db = api
+    gone = add_node(db, 'ab01', 6)
+    add_node(db, 'ab01-5', 4)
+    plan = client.post('/api/data/delete_node/plan', json={'name': 'ab01'}).get_json()['plan']
+    assert plan['samples'] == 18 and plan['series_ids'] == sorted(gone)
+    assert client.post('/api/data/delete_node/plan', json={'name': 'nope'}).status_code == 400
+    assert client.post('/api/data/delete_node', json={'name': 'nope'}).status_code == 400
+    assert client.post('/api/data/delete_node', json={'name': 'ab01'}, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    r = client.post('/api/data/delete_node', json={'name': 'ab01', 'backup': False})
+    job = wait_job(client, r.get_json()['job']['id'])
+    assert job['status'] == 'done' and job['result']['deleted'] == 18
+    assert [n['name'] for n in client.get('/api/data/overview').get_json()['nodes']] == ['ab01-5']
+
+
+def test_delete_node_conflicts_with_a_running_job(api):
+    client, db = api
+    import threading
+    from timeseries import data_routes
+    add_node(db, 'n', 3)
+    gate = threading.Event()
+    data_routes.get_runner().start('slow', 'Slow thing', lambda op_id, p: gate.wait(5))
+    r = client.post('/api/data/delete_node', json={'name': 'n'})
+    assert r.status_code == 409
+    gate.set()
+    assert len(samples(db.db_path, f'n_{SENSOR}_temperature')) == 3

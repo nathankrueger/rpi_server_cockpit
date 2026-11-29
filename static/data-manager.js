@@ -154,7 +154,12 @@
         const card = h('div.node-card', { dataset: { node: node.name } },
             h('div.node-head',
                 h('span.node-name', { text: node.name, title: node.name }),
-                h('button.btn.btn-sm.rename-btn', { type: 'button', onclick: () => openRename(card, node) }, icon('pencil'), 'Rename / merge')),
+                h('div.node-actions',
+                    h('button.btn.btn-sm.rename-btn', { type: 'button', onclick: () => openRename(card, node) }, icon('pencil'), 'Rename / merge'),
+                    h('button.btn.btn-sm.btn-ghost.btn-icon.node-delete', {
+                        type: 'button', 'aria-label': `Delete ${node.name}`, title: 'Delete this node and all its data',
+                        onclick: (e) => confirmDeleteNode(node, e.currentTarget),
+                    }, icon('trash')))),
             // Own row, full card width: beside the button the chip got clipped
             h('div.node-aliases',
                 h('span', { class: `chip node-seen ${live ? 'ok' : ''}` }, h('span', { class: `dot ${live ? 'ok live' : ''}` }), live ? 'Live' : `Last seen ${ago(node.last)}`),
@@ -299,6 +304,59 @@
         const el = h('label.backup-check', cb,
             h('span.backup-text', h('span', 'Back up the database first'), h('span.subtle', { text: note })));
         return { el, checked: () => cb.checked };
+    }
+
+    // ------------------------------------------------------------ delete node
+    async function confirmDeleteNode(node, btn) {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        C.clear(btn).append(icon('refresh', 'spin'));
+        let plan;
+        try {
+            // The server resolves the node's series itself, now, not from this (maybe stale) page
+            plan = (await C.postJSON('/api/data/delete_node/plan', { name: node.name }, 60000)).plan;
+        } catch (e) {
+            C.toast(e.message, 'error', 8000);
+            return;
+        } finally {
+            btn.disabled = false;
+            C.clear(btn).append(icon('trash'));
+        }
+        const live = isLive(plan.last);
+        const backupBox = backupCheckbox();
+        const stat = (value, label) => h('div.delete-stat', h('b.tnum', { text: value }), h('span', { text: label }));
+        const note = h('p.delete-note');
+        const updateNote = () => {
+            note.textContent = backupBox.checked()
+                ? 'Charts using these series will show nothing for them. Restoring the backup is the only way back.'
+                : 'Charts using these series will show nothing for them. Without a backup this can’t be undone.';
+            note.classList.toggle('is-bad', !backupBox.checked());
+        };
+        backupBox.el.addEventListener('change', updateNote);
+        updateNote();
+        const content = h('div.delete-node',
+            h('div.delete-stats',
+                stat(fmtCount(plan.samples), plan.samples === 1 ? 'sample' : 'samples'),
+                stat(String(plan.series.length), 'series'),
+                stat(plan.first ? `${fmtShortDate(plan.first)} → ${live ? 'now' : fmtShortDate(plan.last)}` : '—', 'history')),
+            h('div.delete-list', { role: 'list' }, plan.series.map(s => h('div.delete-series', { role: 'listitem', title: s.id },
+                h('span.delete-series-name', { text: measureOf(s.id, node) }),
+                h('span.delete-series-meta.tnum', { text: s.samples ? `${fmtCount(s.samples)} · ${s.units || '—'}` : 'no data' })))),
+            live ? h('div.callout.warn', icon('alert-triangle'),
+                h('span', { text: `${node.name} is still reporting, so it will reappear with new readings. Stop or rename it on the gateway first to keep it gone.` })) : null,
+            note,
+            backupBox.el);
+        const ok = await C.confirm({
+            title: `Delete ${node.name}?`, content, icon: 'trash', tone: 'bad', wide: true,
+            confirmLabel: plan.samples ? `Delete ${fmtCount(plan.samples)} samples` : 'Delete node',
+        });
+        if (!ok) return;
+        try {
+            const res = await C.postJSON('/api/data/delete_node', { name: node.name, backup: backupBox.checked() }, 60000);
+            watchJob(res.job.id);
+        } catch (e) {
+            C.toast(e.message, 'error', 8000);
+        }
     }
 
     // ------------------------------------------------------------ series
@@ -587,7 +645,7 @@
     }
 
     // ------------------------------------------------------------ activity
-    const OP_ICONS = { rename: 'merge', clear: 'scissors', delete: 'trash', prune: 'clock', backup: 'archive' };
+    const OP_ICONS = { rename: 'merge', clear: 'scissors', delete: 'trash', delete_node: 'trash', prune: 'clock', backup: 'archive' };
 
     function renderActivity(body) {
         const b = overview.backup;
@@ -677,7 +735,7 @@
             }
             if (job.status === 'done') {
                 C.toast(`${job.title}: done`, 'success', 4000);
-                if (job.kind === 'rename' || job.kind === 'delete') {
+                if (job.kind === 'rename' || job.kind === 'delete' || job.kind === 'delete_node') {
                     await C.applySeriesRenames();
                     if (typeof window.onSeriesRenamed === 'function') window.onSeriesRenamed();
                 }
