@@ -115,7 +115,7 @@ class FakeWebKit {
         this.fire(this.listeners, 'scroll');
     }
 
-    fire(map, type) { (map[type] || []).forEach((fn) => fn({ type })); }
+    fire(map, type, extra) { (map[type] || []).forEach((fn) => fn({ type, ...extra })); }
 
     isStuck() { return this.fixedHeight !== this.visualViewport.height || this.fixedTop !== 0; }
     unstick() { this.fixedHeight = this.visualViewport.height; this.fixedTop = 0; }
@@ -129,12 +129,13 @@ class FakeWebKit {
         this.fire(this.vvListeners, 'resize');
     }
     dismissKeyboard() {
+        const field = this.document.activeElement || { tagName: 'INPUT', type: 'text' };
         this.document.activeElement = null;
         this.visualViewport.height = SCREEN_H;
         this.innerHeight = SCREEN_H;
         // THE BUG: the fixed layer is left at the keyboard-up height.
         if (!this.bug) this.fixedHeight = SCREEN_H;
-        this.fire(this.listeners, 'focusout');
+        this.fire(this.listeners, 'focusout', { target: field });
         this.fire(this.vvListeners, 'resize');
     }
     // iOS rubber band: pulling past the bottom. scrollY goes beyond the max
@@ -151,6 +152,17 @@ class FakeWebKit {
         this.fixedTop = 0;
         this.fire(this.listeners, 'scroll');
     }
+    // A finger drag: the page follows the finger, firing scroll events, while
+    // async scrolling leaves the probe's rect lagging the visual viewport (the
+    // kind of disagreement the healer used to act on).
+    touchStart() { this.fire(this.listeners, 'touchstart', { touches: [{}] }); }
+    drag(dy) {
+        this.scrollY = Math.max(0, Math.min(this.scrollMax, this.scrollY + dy));
+        this.fixedTop = -dy;
+        this.fire(this.listeners, 'scroll');
+        this.fire(this.vvListeners, 'scroll');
+    }
+    touchEnd() { this.fixedTop = 0; this.fire(this.listeners, 'touchend', { touches: [] }); }
     pinchZoom(scale) {
         this.visualViewport.scale = scale;
         this.visualViewport.height = SCREEN_H / scale;
@@ -321,13 +333,35 @@ test('a fresh trigger after giving up starts a new episode', () => {
     assert.equal(healer.stats.recoveries, 1);
 });
 
-test('the safety-net poll heals a stuck state no event announced', () => {
+test('unarmed, it never scrolls: no poll, and a scroll or resize never starts an episode', () => {
     const { wk, healer } = setup({ scrollY: 400 });
-    // Stuck with no focusout/resize event at all (e.g. arose while backgrounded)
+    // Metrics that read as stuck, with no keyboard/rotation/pageshow trigger.
     wk.fixedHeight = SCREEN_H - KEYBOARD_H;
-    wk.clock.advance(C.POLL_MS * 3);
-    assert.equal(wk.fixedHeight, SCREEN_H);
-    assert.equal(healer.stats.recoveries, 1);
+    wk.clock.advance(60_000);
+    wk.fire(wk.listeners, 'scroll');
+    wk.fire(wk.vvListeners, 'resize');
+    wk.clock.advance(10_000);
+    assert.equal(healer.stats.heals, 0);
+    assert.deepEqual(wk.scrollCalls, []);
+});
+
+test('focus leaving a button does not arm it', () => {
+    const { wk, healer } = setup({ scrollY: 400 });
+    wk.fixedHeight = SCREEN_H - KEYBOARD_H;
+    wk.fire(wk.listeners, 'focusout', { target: { tagName: 'BUTTON' } });
+    wk.clock.advance(10_000);
+    assert.equal(healer.stats.heals, 0);
+});
+
+test('the arm expires: a mismatch that appears later is left alone', () => {
+    const { wk, healer } = setup({ scrollY: 400, bug: false });
+    wk.focusInput();
+    wk.dismissKeyboard();
+    wk.clock.advance(C.FOCUSOUT_SETTLE_MS + C.ARM_MS + 100);
+    wk.fixedHeight = SCREEN_H - KEYBOARD_H;
+    wk.fire(wk.vvListeners, 'resize');
+    wk.clock.advance(10_000);
+    assert.equal(healer.stats.heals, 0);
 });
 
 test('returning to the tab heals immediately', () => {
@@ -366,10 +400,10 @@ test('never acts while a field keeps focus with the keyboard up', () => {
     assert.deepEqual(wk.scrollCalls, []);
 });
 
-test('pauses polling while the tab is hidden', () => {
+test('does no work while the tab is hidden (there is no poll)', () => {
     const { wk, healer } = setup();
     wk.document.visibilityState = 'hidden';
-    wk.clock.advance(C.POLL_MS * 5);
+    wk.clock.advance(15_000);
     assert.equal(healer.stats.checks, 0);
 });
 
@@ -392,6 +426,7 @@ test('assess: overscroll (rubber-band bounce) is never judged', () => {
 
 test('never scrolls the page while it bounces past the bottom', () => {
     const { wk, healer } = setup({ scrollY: 3000, scrollMax: 3000, bug: false });
+    wk.fire(wk.listeners, 'pageshow');      // armed, the worst case
     for (let i = 0; i < 20; i++) {          // pull past the bottom...
         wk.pullPastBottom(60 + i * 4);
         wk.clock.advance(100);
@@ -405,4 +440,55 @@ test('never scrolls the page while it bounces past the bottom', () => {
     wk.clock.advance(5000);
     assert.equal(healer.stats.heals, 0);
     assert.equal(wk.scrollY, 3000, 'page stays at the bottom');
+});
+
+// ----------------------------- user gestures (the 2026-11-29 snap-back bug)
+
+test('scrolling up from the bottom is never undone, even right after a trigger', () => {
+    // The recording: at the bottom of Monitor, the user drags the page up and
+    // holds; ~1.5s later it slid back to the bottom on its own.
+    const { wk, healer } = setup({ scrollY: 3000, scrollMax: 3000, bug: false });
+    wk.fire(wk.listeners, 'pageshow');          // arms (as returning to the app does)
+    wk.touchStart();
+    for (let i = 0; i < 10; i++) { wk.drag(-14); wk.clock.advance(16); }
+    wk.clock.advance(1500);                     // finger held still, metrics disagree
+    assert.equal(healer.stats.heals, 0, 'no heal while the finger is down');
+    assert.deepEqual(wk.scrollCalls, []);
+    wk.touchEnd();
+    wk.clock.advance(10_000);
+    assert.equal(healer.stats.heals, 0);
+    assert.deepEqual(wk.scrollCalls, [], 'no programmatic scroll at all');
+    assert.equal(wk.scrollY, 2860, 'page stays where the user put it');
+});
+
+test('a momentum scroll defers healing until the page is at rest', () => {
+    const { wk, healer } = setup({ scrollY: 1200 });
+    wk.focusInput();
+    wk.dismissKeyboard();                        // stuck for real, and armed
+    // momentum: scroll events every frame after the finger lifted (the bug
+    // persists through them in this model)
+    for (let i = 0; i < 30; i++) {
+        wk.scrollY -= 5;
+        wk.fire(wk.listeners, 'scroll');
+        wk.clock.advance(16);
+    }
+    wk.clock.advance(C.CONFIRM_MS + 20);       // the check comes due while momentum just ended
+    assert.equal(healer.stats.heals, 0, 'never within SCROLL_IDLE_MS of a user scroll');
+    assert.ok(healer.stats.deferred > 0);
+    wk.clock.advance(2000);
+    assert.equal(wk.fixedHeight, SCREEN_H, 'healed once the page came to rest');
+    assert.equal(wk.scrollY, 1050, 'at the position the user scrolled to, not before it');
+});
+
+test('a touch held down defers healing; it heals after the finger lifts', () => {
+    const { wk, healer } = setup({ scrollY: 900 });
+    wk.focusInput();
+    wk.dismissKeyboard();
+    wk.touchStart();
+    wk.clock.advance(3000);
+    assert.equal(healer.stats.heals, 0);
+    wk.fire(wk.listeners, 'touchend', { touches: [] });
+    wk.clock.advance(2000);
+    assert.equal(wk.fixedHeight, SCREEN_H);
+    assert.equal(wk.scrollY, 900);
 });

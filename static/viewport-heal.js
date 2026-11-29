@@ -36,6 +36,22 @@
  * A mismatch must also persist across two checks CONFIRM_MS apart, so the
  * toolbar-collapse / keyboard-close animations never trigger a nudge.
  *
+ * Two rules keep the healer from ever fighting the user. Both were added after
+ * it kept yanking the page back down while people scrolled up from the bottom
+ * of the Monitor page (2026-11-29). A per-symptom guard (overscroll) wasn't
+ * enough, because during a touch or a momentum scroll iOS's metrics disagree
+ * in more ways than one:
+ *   - ARMED ONLY AFTER A TRIGGER. The bug follows a keyboard dismissal, so the
+ *     healer only acts for ARM_MS after a text field loses focus, a rotation, a
+ *     pageshow or a return to the tab. It no longer polls on its own, and a
+ *     scroll never arms it. Before this it judged the page every 3s and on every
+ *     scroll, forever, so any false positive turned into a scroll.
+ *   - NEVER DURING A GESTURE. No heal while a finger is down, or within
+ *     SCROLL_IDLE_MS of a scroll it didn't cause (iOS momentum). With async
+ *     scrolling, scrollY can still read the gesture's start position, so a
+ *     "restore" mid-gesture put the page back where the user had scrolled from.
+ *     A user scroll also recomputes the viewport by itself, so nothing is lost.
+ *
  * The decision logic (`assessViewport`) and the driver (`createViewportHealer`)
  * take all their inputs by injection so they're unit-tested under Node
  * (tests/js/viewport_heal.test.js) against a simulated buggy WebKit.
@@ -65,10 +81,14 @@
     // healing attempts per episode before giving up (episode resets on a
     // healthy reading or a fresh trigger such as focusout / pageshow)
     const MAX_ATTEMPTS = 4;
-    // low-rate safety net: catches the stuck state however it arose
-    const POLL_MS = 3000;
     // keyboard-close animation length on iOS; check after it settles
     const FOCUSOUT_SETTLE_MS = 400;
+    // how long a trigger (focusout, pageshow, ...) keeps the healer armed
+    const ARM_MS = 5000;
+    // a scroll the healer didn't cause defers healing this long (momentum)
+    const SCROLL_IDLE_MS = 500;
+    // our own scrollTo()s fire scroll events up to a frame or two later
+    const SELF_SCROLL_MS = 100;
 
     const EDITABLE_TAGS = { INPUT: true, TEXTAREA: true, SELECT: true };
     const NON_TEXT_INPUTS = {
@@ -187,6 +207,7 @@
             heals: 0,          // healing strategies executed
             recoveries: 0,     // stuck episodes that ended healthy after healing
             giveUps: 0,        // episodes abandoned after MAX_ATTEMPTS
+            deferred: 0,       // checks put off because the user was touching/scrolling
             lastAssessment: null,
             lastMetrics: null,
         };
@@ -195,6 +216,16 @@
         let healing = false;     // a strategy is mid-flight
         let gaveUp = false;
         let timer = null;
+        let armedUntil = -Infinity;      // the healer only acts before this time
+        let touching = false;            // a finger is on the screen
+        let lastUserScrollAt = -Infinity;
+        let selfScrollUntil = -Infinity; // scroll events before this are our own
+
+        function armed() { return now(win) < armedUntil; }
+        function arm(ms) { armedUntil = Math.max(armedUntil, now(win) + ms); }
+        function gestureActive() {
+            return touching || now(win) - lastUserScrollAt < SCROLL_IDLE_MS;
+        }
 
         function measure() {
             const vv = win.visualViewport;
@@ -241,6 +272,19 @@
 
         function check() {
             if (healing) return;
+            if (!armed()) {
+                // Unarmed: nothing is acted on and no episode state is kept.
+                stuckSince = null;
+                return { state: 'skip', reason: 'unarmed' };
+            }
+            if (gestureActive()) {
+                // The user's finger or momentum owns the scroll position. Look
+                // again once it is idle; keep the arm alive meanwhile.
+                stats.deferred++;
+                arm(SCROLL_IDLE_MS + CONFIRM_MS);
+                schedule(SCROLL_IDLE_MS);
+                return { state: 'skip', reason: 'gesture' };
+            }
             const metrics = measure();
             const result = assessViewport(metrics);
             stats.checks++;
@@ -281,8 +325,10 @@
             attempts++;
             stats.heals++;
             healing = true;
+            arm(VERIFY_MS + CONFIRM_MS);   // long enough to verify the heal took
             strategy(win, function () {
                 healing = false;
+                selfScrollUntil = now(win) + SELF_SCROLL_MS;
                 // Keep stuckSince: if still stuck, the next check heals again
                 // without re-waiting CONFIRM_MS.
                 schedule(VERIFY_MS, true);
@@ -290,42 +336,60 @@
             return result;
         }
 
-        function onTrigger(ms) {
-            // Ignore the scroll/resize events our own healing scrolls cause.
-            return function () { if (!healing) schedule(ms); };
+        // A viewport change re-checks, but only inside an armed window: it can
+        // extend an episode, never start one.
+        function onViewportChange() {
+            if (!healing && armed()) schedule(CONFIRM_MS);
+        }
+
+        function onUserScroll() {
+            if (healing || now(win) < selfScrollUntil) return;   // our own nudge
+            lastUserScrollAt = now(win);
+            onViewportChange();
         }
 
         function onFreshTrigger(ms) {
             return function () {
                 resetEpisode();
+                arm(ms + ARM_MS);
                 schedule(ms);
             };
         }
 
         const vv = win.visualViewport;
         if (vv && typeof vv.addEventListener === 'function') {
-            vv.addEventListener('resize', onTrigger(CONFIRM_MS));
-            vv.addEventListener('scroll', onTrigger(CONFIRM_MS));
+            vv.addEventListener('resize', onViewportChange);
+            vv.addEventListener('scroll', onViewportChange);
         }
-        win.addEventListener('focusout', onFreshTrigger(FOCUSOUT_SETTLE_MS));
+        const armOnBlur = onFreshTrigger(FOCUSOUT_SETTLE_MS);
+        win.addEventListener('focusout', function (e) {
+            // Only a field that raised the keyboard can leave it stuck.
+            if (e && e.target && isEditable(e.target)) armOnBlur();
+        });
         win.addEventListener('pageshow', onFreshTrigger(0));
         win.addEventListener('orientationchange', onFreshTrigger(FOCUSOUT_SETTLE_MS));
-        win.addEventListener('scroll', onTrigger(CONFIRM_MS), { passive: true });
+        win.addEventListener('scroll', onUserScroll, { passive: true });
+        win.addEventListener('touchstart', function () { touching = true; }, { passive: true, capture: true });
+        const touchEnd = function (e) {
+            // Still touching while any finger remains on the screen.
+            touching = !!(e && e.touches && e.touches.length);
+            lastUserScrollAt = Math.max(lastUserScrollAt, now(win));   // momentum may follow
+        };
+        win.addEventListener('touchend', touchEnd, { passive: true, capture: true });
+        win.addEventListener('touchcancel', touchEnd, { passive: true, capture: true });
         if (win.document && typeof win.document.addEventListener === 'function') {
             win.document.addEventListener('visibilitychange', function () {
                 if (win.document.visibilityState === 'visible') onFreshTrigger(0)();
             });
         }
-        const poll = win.setInterval(function () {
-            if (!win.document || win.document.visibilityState !== 'hidden') check();
-        }, POLL_MS);
 
         return {
             check: check,
             measure: measure,
             stats: stats,
+            isArmed: armed,
             stop: function () {
-                win.clearInterval(poll);
+                armedUntil = -Infinity;
                 if (timer != null) win.clearTimeout(timer);
             },
         };
@@ -367,6 +431,7 @@
                 'fixed.h   ' + fmt(m.fixedHeight) + '\n' +
                 'editing   ' + m.editing + '\n' +
                 'state     ' + a.state + ' (' + a.reason + ')\n' +
+                'armed     ' + healer.isArmed() + '  deferred ' + s.deferred + '\n' +
                 'heals ' + s.heals + '  rec ' + s.recoveries + '  giveup ' + s.giveUps;
         }
         function fmt(v) { return v == null ? '-' : Math.round(v * 10) / 10; }
@@ -400,8 +465,9 @@
             CONFIRM_MS: CONFIRM_MS,
             VERIFY_MS: VERIFY_MS,
             MAX_ATTEMPTS: MAX_ATTEMPTS,
-            POLL_MS: POLL_MS,
             FOCUSOUT_SETTLE_MS: FOCUSOUT_SETTLE_MS,
+            ARM_MS: ARM_MS,
+            SCROLL_IDLE_MS: SCROLL_IDLE_MS,
         },
     };
 });
