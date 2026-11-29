@@ -7,10 +7,11 @@
  *   - REORDER: drag an item's `.drag-handle` (the shared Sortable driver in
  *     static/sortable.js: lift / slide / snap, touch-safe, keyboard arrows).
  *   - RESIZE:  drag the `.resize-grip` in an item's bottom-right corner. The
- *     width snaps to grid columns (span 2..12 of 12) and the height to 4px;
- *     a purely horizontal drag keeps the height automatic. Double-click the
- *     grip (or press Backspace on it) to go back to the default size; arrow
- *     keys on the focused grip resize by one column / 20px.
+ *     width snaps to grid columns (span 2..12 of 12) and the height to whole
+ *     rows of ROW_H px, so cards set to the same number of rows always line up
+ *     exactly; a purely horizontal drag keeps the height automatic.
+ *     Double-click the grip (or press Backspace on it) to go back to the
+ *     default size; arrow keys on the focused grip resize by one column / row.
  *
  * Order and sizes persist in localStorage under
  *   cockpit.layout.<class>.<page>.<key>  =  {order: [ids], sizes: {id: {w, h}}}
@@ -53,8 +54,8 @@
     'use strict';
 
     const COLS = 12;
-    const H_SNAP = 4;
-    const KEY_H_STEP = 20;
+    // Heights are whole rows of this many px (saved heights are snapped on load)
+    const ROW_H = 40;
 
     // ------------------------------------------------------------ pure utils
 
@@ -80,6 +81,12 @@
 
     function snap(v, step) {
         return Math.round(v / step) * step;
+    }
+
+    /** A height in px snapped to whole rows, never below `minH` (rounded up to a row). */
+    function snapHeight(px, minH) {
+        const floor = Math.ceil((minH || ROW_H) / ROW_H) * ROW_H;
+        return Math.max(floor, snap(px, ROW_H));
     }
 
     function currentClass() {
@@ -164,8 +171,9 @@
             el.style.setProperty('--w', String(w));
             el.style.setProperty('--w-md', String(mediumSpan(w)));
             if (size.h) {
-                el.style.height = size.h + 'px';
-                el.dataset.h = String(size.h);
+                const hh = snapHeight(size.h, minH);
+                el.style.height = hh + 'px';
+                el.dataset.h = String(hh);
             } else {
                 el.style.height = '';
                 delete el.dataset.h;
@@ -249,7 +257,9 @@
 
         function describe(size, metrics) {
             const cols = metrics && metrics.narrow ? 'full' : (size.w + '/' + COLS);
-            return cols + ' · ' + (size.h ? Math.round(size.h) + 'px' : 'auto');
+            if (!size.h) return cols + ' · auto height';
+            const rows = snapHeight(size.h, minH) / ROW_H;
+            return cols + ' · ' + rows + (rows === 1 ? ' row' : ' rows');
         }
 
         let rafPending = false;
@@ -309,7 +319,7 @@
             }
             if (Math.abs(dy) > 6) rs.movedY = true;
             let hh = rs.startH;
-            if (rs.movedY) hh = clamp(snap(rs.rect.height + dy, H_SNAP), minH, 4000);
+            if (rs.movedY) hh = Math.min(4000, snapHeight(rs.rect.height + dy, minH));
             rs.size = { w: w, h: hh };
             applySize(rs.el, rs.size);
             badge(rs.el, describe(rs.size, m));
@@ -345,6 +355,7 @@
 
         function setSize(el, size) {
             const id = getId(el);
+            if (size.h) size = { w: size.w, h: snapHeight(size.h, minH) };
             const def = defaultSize(el);
             if (size.w === def.w && (size.h || null) === (def.h || null)) {
                 delete state.sizes[id];
@@ -378,8 +389,8 @@
             let next = null;
             if (e.key === 'ArrowLeft') next = { w: clamp(cur.w - 1, minW, COLS), h: cur.h };
             else if (e.key === 'ArrowRight') next = { w: clamp(cur.w + 1, minW, COLS), h: cur.h };
-            else if (e.key === 'ArrowUp') next = { w: cur.w, h: clamp((cur.h || el.getBoundingClientRect().height) - KEY_H_STEP, minH, 4000) };
-            else if (e.key === 'ArrowDown') next = { w: cur.w, h: clamp((cur.h || el.getBoundingClientRect().height) + KEY_H_STEP, minH, 4000) };
+            else if (e.key === 'ArrowUp') next = { w: cur.w, h: snapHeight(snapHeight(cur.h || el.getBoundingClientRect().height, minH) - ROW_H, minH) };
+            else if (e.key === 'ArrowDown') next = { w: cur.w, h: Math.min(4000, snapHeight(cur.h || el.getBoundingClientRect().height, minH) + ROW_H) };
             else if (e.key === 'Backspace' || e.key === 'Delete') {
                 e.preventDefault();
                 resetSize(el);
@@ -449,10 +460,12 @@
             mediumSpan: mediumSpan,
             spanForWidth: spanForWidth,
             snap: snap,
+            snapHeight: snapHeight,
             clamp: clamp,
             storageKey: storageKey,
             fallbackKey: fallbackKey,
         },
         COLS: COLS,
+        ROW_H: ROW_H,
     };
 });

@@ -59,3 +59,15 @@ test('a compact device falls back to the full layout; full has no fallback', () 
     assert.equal(fallbackKey('charts', 'charts', 'compact'), 'cockpit.layout.full.charts.charts');
     assert.equal(fallbackKey('charts', 'charts', 'full'), null);
 });
+
+test('heights snap to whole rows, never below the minimum', () => {
+    const { snapHeight } = L.utils;
+    assert.equal(L.ROW_H, 40);
+    assert.equal(snapHeight(299), 280);
+    assert.equal(snapHeight(301), 320);
+    assert.equal(snapHeight(10), 40);
+    assert.equal(snapHeight(10, 72), 80, 'minimum rounds up to a whole row');
+    assert.equal(snapHeight(118, 72), 120);
+    // a legacy 4px-snapped saved height lands on the row grid
+    assert.equal(snapHeight(364, 72) % 40, 0);
+});

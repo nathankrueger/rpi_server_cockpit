@@ -160,7 +160,18 @@ for (let i = 1; i <= 5; i++) { ptr('pointermove', g, s.x, s.y + 100 * i / 5); aw
 ptr('pointerup', g, s.x, s.y + 100);
 await frame();
 const h1 = widget('svc:beta').getBoundingClientRect().height;
-check('vertical resize sets a fixed height', !!widget('svc:beta').dataset.h && Math.abs(h1 - (h0 + 100)) <= 6, {h0, h1});
+check('vertical resize sets a fixed height on the 40px row grid', !!widget('svc:beta').dataset.h
+  && h1 % 40 === 0 && Math.abs(h1 - (h0 + 100)) <= 20, {h0, h1});
+{
+  // keyboard: one row per press, and two cards with the same rows match exactly
+  const kb = widget('svc:beta').querySelector('.resize-grip');
+  kb.focus();
+  const hb = widget('svc:beta').getBoundingClientRect().height;
+  kb.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+  check('ArrowDown on a grip adds one row', widget('svc:beta').getBoundingClientRect().height === hb + 40,
+    {before: hb, after: widget('svc:beta').getBoundingClientRect().height});
+  kb.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+}
 
 // --- sizes survive a re-render (what a reload does)
 renderServices();
