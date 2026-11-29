@@ -343,6 +343,40 @@ check('expand draws the plot', !!plotB.querySelector('.main-svg') && plotB.getBo
   plotB.getBoundingClientRect().height);
 check('expand persisted', saved('B').collapsed === false);
 
+// --- per-series color from the chart's Edit button
+{
+  wrap('A').querySelector('.edit-chart-btn').click();
+  await frame();
+  const cards = document.querySelectorAll('#charts-list .chart-config-card');
+  check('Edit opens the dialog for just that chart', Cockpit.isModalOpen('manage-charts-modal') && cards.length === 1
+    && cards[0].dataset.chartId === 'A' && document.getElementById('manage-charts-title').textContent === 'Edit chart',
+    {n: cards.length, title: document.getElementById('manage-charts-title').textContent});
+  const swatch = cards[0].querySelector('.series-swatch');
+  swatch.click();
+  await frame();
+  const options = document.querySelectorAll('.color-picker .color-option');
+  check('swatch opens a color picker with the chart palette', options.length === 8);
+  const pick = options[4].dataset.color;
+  options[4].click();
+  await frame();
+  const plot = wrap('A').querySelector('.chart-plot');
+  check('picked color is saved on the chart config', saved('A').colors && saved('A').colors.s1 === pick, saved('A'));
+  check('the live plot repaints in the new color', plot.data[0].line.color === pick, plot.data[0].line.color);
+  check('picker closes after a pick', !document.querySelector('.color-picker'));
+  check('swatch shows the new color', getComputedStyle(swatch).backgroundColor !== '' && swatch.style.background.length > 0);
+  // back to default
+  swatch.click();
+  await frame();
+  Array.from(document.querySelectorAll('.color-picker button')).find(b => /Default/.test(b.textContent)).click();
+  await frame();
+  check('Default clears the override', !saved('A').colors, saved('A'));
+  check('...and repaints in the palette color', plot.data[0].line.color.toLowerCase() === Cockpit.seriesColors()[0].toLowerCase(),
+    plot.data[0].line.color);
+  closeManageChartsModal();
+  await updateCharts(true);
+  await frame();
+}
+
 // --- keyboard reorder from the handle
 const order0 = domIds();
 const h = wrap(order0[1]).querySelector('.drag-handle');

@@ -345,9 +345,33 @@ function showChartError(lastError) {
 }
 
 // ------------------------------------------------------------ rendering
+/**
+ * A series' color in a chart: the user's pick (config.colors[seriesId]) or the
+ * palette slot of its position in the chart, so it follows the series, not
+ * its rank in a response.
+ */
+function seriesColor(config, seriesId) {
+    const picked = config.colors && config.colors[seriesId];
+    if (picked && /^#[0-9a-f]{6}$/i.test(picked)) return picked;
+    const colors = C.seriesColors();
+    return colors[Math.max(0, config.seriesIds.indexOf(seriesId)) % colors.length];
+}
+
+function setSeriesColor(chartId, seriesId, color) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    if (!config) return;
+    config.colors = Object.assign({}, config.colors);
+    if (color) config.colors[seriesId] = color.toLowerCase();
+    else delete config.colors[seriesId];
+    if (!Object.keys(config.colors).length) delete config.colors;
+    saveChartConfigs();
+    // repaint live behind the dialog
+    const plotDiv = chartPlotFor(chartId);
+    if (plotDiv && plotDiv.dataset.plotted === '1') plotChart(config, lastDataBySeriesId);
+}
+
 // Build traces and layout for a chart
 function buildChartConfig(chartConfig, seriesDataList) {
-    const colors = C.seriesColors();
     const traces = seriesDataList.map((ts, traceIndex) => ({
         x: ts.data.map(point => new Date(point.timestamp * 1000)),
         y: ts.data.map(point => point.value),
@@ -357,7 +381,7 @@ function buildChartConfig(chartConfig, seriesDataList) {
         line: {
             width: 2,
             // Color follows the series' slot in this chart's config, not its rank in the response
-            color: colors[Math.max(0, chartConfig.seriesIds.indexOf(ts.id)) % colors.length],
+            color: seriesColor(chartConfig, ts.id),
             shape: smoothingEnabled ? 'spline' : 'linear'
         }
     }));
@@ -489,6 +513,7 @@ function createChartElement(config) {
 
     const actions = h('div.chart-actions',
         h('span.chart-meta.tnum'),
+        h('button.btn.btn-ghost.btn-icon.btn-sm.edit-chart-btn', { type: 'button', title: 'Edit chart: name, series, colors', 'aria-label': 'Edit chart', onclick: () => openManageChartsModal(false, config.id) }, icon('pencil')),
         h('button.btn.btn-ghost.btn-icon.btn-sm', { type: 'button', title: 'Download CSV', 'aria-label': 'Download CSV', onclick: () => downloadChartCsv(config.id) }, icon('download')),
         h('button.btn.btn-ghost.btn-icon.btn-sm.fullscreen-btn', { type: 'button', title: 'Fullscreen', 'aria-label': 'Fullscreen', onclick: () => toggleFullscreen(wrapper) }, icon('maximize')));
 
@@ -695,8 +720,12 @@ function loadChartSettings() {
 
 // ------------------------------------------------------------ manage charts modal
 let manageModalWired = false;
+let manageFocusId = null; // set: the dialog edits just this chart ("Edit chart")
 
-function openManageChartsModal(createNew) {
+function openManageChartsModal(createNew, chartId) {
+    manageFocusId = chartId || null;
+    document.getElementById('manage-charts-title').textContent = manageFocusId ? 'Edit chart' : 'Manage charts';
+    document.querySelector('#manage-charts-modal .add-chart-btn').hidden = !!manageFocusId;
     const modal = document.getElementById('manage-charts-modal');
     if (!manageModalWired) {
         // Close inline search results when clicking outside them (wired once)
@@ -706,6 +735,7 @@ function openManageChartsModal(createNew) {
             }
         });
         modal.addEventListener('modal:close', () => {
+            closeColorPicker();
             modal.querySelectorAll('.chart-search-results').forEach(el => { el.hidden = true; });
             updateCharts();
         });
@@ -737,7 +767,9 @@ function renderManageChartsModal() {
         return;
     }
 
-    chartConfigs.forEach((config, index) => {
+    const shown = manageFocusId ? chartConfigs.filter(c => c.id === manageFocusId) : chartConfigs;
+    shown.forEach((config) => {
+        const index = chartConfigs.indexOf(config);
         const nameInput = h('input.input.chart-name-input', { type: 'text', placeholder: 'Chart name…', 'aria-label': 'Chart name' });
         nameInput.value = config.name;
         nameInput.addEventListener('input', () => renameChart(config.id, nameInput.value));
@@ -749,11 +781,14 @@ function renderManageChartsModal() {
         });
 
         const pills = h('div.chart-series-pills');
-        const colors = C.seriesColors();
-        config.seriesIds.forEach((seriesId, i) => {
+        config.seriesIds.forEach((seriesId) => {
             const ts = availableTimeseriesMap[seriesId];
             const pill = h('span.series-pill', { title: ts ? (ts.description || ts.name) : seriesId },
-                h('span.series-swatch', { style: { background: colors[i % colors.length] } }),
+                h('button.series-swatch', {
+                    type: 'button', title: 'Change color', 'aria-label': `Change color of ${ts ? ts.name : seriesId}`,
+                    style: { background: seriesColor(config, seriesId) },
+                    onclick: (e) => { e.stopPropagation(); openColorPicker(e.currentTarget, config.id, seriesId); },
+                }),
                 h('span.series-pill-name', { text: ts ? ts.name : `${seriesId} (missing)` }),
                 ts && ts.units ? h('span.series-pill-unit', { text: ts.units }) : null,
                 h('button.series-pill-remove', { type: 'button', 'aria-label': 'Remove series', title: 'Remove' }, icon('x')));
@@ -859,8 +894,73 @@ function addNewChart(rerender = true) {
 function deleteChart(chartId) {
     chartConfigs = chartConfigs.filter(c => c.id !== chartId);
     saveChartConfigs();
+    if (manageFocusId === chartId) {
+        closeManageChartsModal();
+        return;
+    }
     renderManageChartsModal();
 }
+
+// ------------------------------------------------------------ series color picker
+let colorPicker = null; // {el, chartId, seriesId, anchor}
+
+function closeColorPicker() {
+    if (colorPicker) {
+        colorPicker.el.remove();
+        colorPicker = null;
+    }
+}
+
+/** Popover by a series swatch: the chart palette, a custom color, or back to the default. */
+function openColorPicker(anchor, chartId, seriesId) {
+    const reopen = colorPicker && colorPicker.anchor === anchor;
+    closeColorPicker();
+    if (reopen) return; // a second click on the same swatch closes it
+    const config = chartConfigs.find(c => c.id === chartId);
+    if (!config) return;
+    const current = seriesColor(config, seriesId).toLowerCase();
+    const apply = (color) => {
+        setSeriesColor(chartId, seriesId, color);
+        anchor.style.background = seriesColor(chartConfigs.find(c => c.id === chartId) || config, seriesId);
+        el.querySelectorAll('.color-option').forEach(b => b.setAttribute('aria-pressed', b.dataset.color === (color || '').toLowerCase() ? 'true' : 'false'));
+    };
+    const custom = h('input.color-custom', { type: 'color', title: 'Custom color', 'aria-label': 'Custom color' });
+    custom.value = current;
+    custom.addEventListener('input', () => apply(custom.value));
+    const el = h('div.color-picker', { role: 'dialog', 'aria-label': 'Series color' },
+        h('div.color-options',
+            C.seriesColors().map((c, i) => h('button.color-option', {
+                type: 'button', title: `Palette color ${i + 1}`, 'aria-label': `Palette color ${i + 1}`,
+                dataset: { color: c.toLowerCase() }, style: { background: c },
+                'aria-pressed': c.toLowerCase() === current ? 'true' : 'false',
+                onclick: () => { apply(c); closeColorPicker(); },
+            }))),
+        h('div.color-picker-foot',
+            h('label.color-custom-label', custom, h('span', { text: 'Custom' })),
+            h('button.btn.btn-ghost.btn-xs', { type: 'button', onclick: () => { apply(null); closeColorPicker(); } }, icon('rotate-ccw'), 'Default')));
+    el.addEventListener('click', e => e.stopPropagation());
+    el.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { e.stopPropagation(); closeColorPicker(); anchor.focus(); }
+    });
+    // On the overlay itself (not inside the scrolling, edge-faded dialog body),
+    // positioned under the swatch and kept on screen.
+    const overlay = document.getElementById('manage-charts-modal');
+    overlay.appendChild(el);
+    const r = anchor.getBoundingClientRect();
+    const w = el.offsetWidth;
+    const hgt = el.offsetHeight;
+    const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
+    const below = r.bottom + 8;
+    el.style.left = `${left}px`;
+    el.style.top = `${below + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 8) : below}px`;
+    colorPicker = { el, chartId, seriesId, anchor };
+    const first = el.querySelector('.color-option[aria-pressed="true"]') || el.querySelector('.color-option');
+    if (first) first.focus();
+}
+
+document.addEventListener('click', (e) => {
+    if (colorPicker && !colorPicker.el.contains(e.target)) closeColorPicker();
+});
 
 function renameChart(chartId, newName) {
     const config = chartConfigs.find(c => c.id === chartId);
@@ -984,6 +1084,7 @@ C.registerCommands(() => {
     chartConfigs.forEach(cfg => {
         const wrapper = chartWrapperFor(cfg.id);
         if (!wrapper) return;
+        cmds.push({ group: 'Charts', icon: 'pencil', title: `Edit chart: ${cfg.name}`, keywords: 'color series rename', run: () => openManageChartsModal(false, cfg.id) });
         cmds.push({ group: 'Charts', icon: 'maximize', title: `Fullscreen: ${cfg.name}`, run: () => toggleFullscreen(wrapper) });
         cmds.push({ group: 'Charts', icon: 'download', title: `Download CSV: ${cfg.name}`, run: () => downloadChartCsv(cfg.id) });
     });

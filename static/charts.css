@@ -340,10 +340,96 @@ button.error-message {
 }
 
 .series-swatch {
-    width: 8px;
-    height: 8px;
+    width: 14px;
+    height: 14px;
+    padding: 0;
     border-radius: 50%;
     flex: 0 0 auto;
+    border: 2px solid var(--surface-solid);
+    box-shadow: 0 0 0 1px var(--border-strong);
+    cursor: pointer;
+    transition: transform var(--dur-fast), box-shadow var(--dur-fast);
+}
+
+.series-swatch:hover,
+.series-swatch:focus-visible {
+    transform: scale(1.2);
+    box-shadow: 0 0 0 1px var(--text-2);
+}
+
+/* Series color picker (popover on the dialog overlay) */
+.color-picker {
+    position: fixed;
+    z-index: 5;
+    width: 212px;
+    padding: 10px;
+    border-radius: var(--radius);
+    background: var(--surface-solid);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+    animation: modal-pop 160ms var(--ease-out);
+}
+
+.color-options {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+}
+
+.color-option {
+    aspect-ratio: 1;
+    padding: 0;
+    border-radius: 10px;
+    border: 2px solid transparent;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+    cursor: pointer;
+    transition: transform var(--dur-fast);
+}
+
+.color-option:hover {
+    transform: scale(1.08);
+}
+
+.color-option[aria-pressed="true"] {
+    border-color: var(--surface-solid);
+    box-shadow: 0 0 0 2px var(--text);
+}
+
+.color-picker-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+}
+
+.color-custom-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-2);
+    cursor: pointer;
+}
+
+.color-custom {
+    width: 26px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+}
+
+.color-custom::-webkit-color-swatch-wrapper {
+    padding: 2px;
+}
+
+.color-custom::-webkit-color-swatch {
+    border: 0;
+    border-radius: 4px;
 }
 
 .series-pill-name {
