@@ -200,8 +200,8 @@
       <path class="d-db" d="M329,169 v18 a14,4 0 0 0 28,0 v-18"/>
       <ellipse class="d-db" cx="343" cy="169" rx="14" ry="4"/>
 
-      <text class="d-sub" x="190" y="252" text-anchor="middle">Open in any browser at home:</text>
-      <text class="d-text" x="190" y="272" text-anchor="middle">manserv.local:5000 · manserv.local:5001</text>
+      <text class="d-sub" x="190" y="252" text-anchor="middle">Open in any browser, anywhere:</text>
+      <text class="d-text" x="190" y="272" text-anchor="middle">manserv.tailc9bbb3.ts.net :5000 · :5001</text>
     </svg>
   </section>
 
@@ -273,11 +273,12 @@
 <section>
   <h2>Addresses</h2>
   <table>
-    <tr><td>Server cockpit (main page)</td><td><a href="http://manserv.local:5000">http://manserv.local:5000</a></td></tr>
-    <tr><td>Charts</td><td><a href="http://manserv.local:5000/charts">http://manserv.local:5000/charts</a></td></tr>
-    <tr><td>Gateway, at home</td><td><a href="http://manserv.local:5001">http://manserv.local:5001</a></td></tr>
+    <tr><td>Server cockpit (main page)</td><td><a href="http://manserv.tailc9bbb3.ts.net:5000">http://manserv.tailc9bbb3.ts.net:5000</a></td></tr>
+    <tr><td>Charts</td><td><a href="http://manserv.tailc9bbb3.ts.net:5000/charts">http://manserv.tailc9bbb3.ts.net:5000/charts</a></td></tr>
+    <tr><td>Gateway, on manserv</td><td><a href="http://manserv.tailc9bbb3.ts.net:5001">http://manserv.tailc9bbb3.ts.net:5001</a></td></tr>
     <tr><td>Gateway, on the road (on the MacBook)</td><td><a href="http://localhost:5001">http://localhost:5001</a></td></tr>
   </table>
+  <p class="cap">The manserv links work from anywhere, as long as <b>Tailscale</b> is on.</p>
 </section>
 
 <div class="grid2 spaced">
@@ -285,7 +286,7 @@
     <h2>Gateway at home</h2>
     <ol>
       <li>Make sure the LoRa radio (on its FTDI board) is plugged into a USB-A port on <b>manserv</b> (the Pi 5).</li>
-      <li>On the cockpit main page, find the <span class="btn">GATEWAY</span> card and click <span class="btn">LINK</span>.<br>Or go straight to <a href="http://manserv.local:5001">manserv.local:5001</a>.</li>
+      <li>On the cockpit main page, find the <span class="btn">GATEWAY</span> card and click <span class="btn">LINK</span>.<br>Or go straight to <a href="http://manserv.tailc9bbb3.ts.net:5001">manserv.tailc9bbb3.ts.net:5001</a>.</li>
     </ol>
   </section>
   <section>
@@ -302,7 +303,7 @@
 <section>
   <h2>Make a chart</h2>
   <ol>
-    <li>Open <a href="http://manserv.local:5000/charts">manserv.local:5000/charts</a>, or choose <b>Charts</b> in the bar at the top of any page (at the bottom on a phone).</li>
+    <li>Open <a href="http://manserv.tailc9bbb3.ts.net:5000/charts">manserv.tailc9bbb3.ts.net:5000/charts</a>, or choose <b>Charts</b> in the bar at the top of any page (at the bottom on a phone).</li>
     <li>Click <span class="btn">+ New chart</span> (top right). <span class="btn">Manage charts</span> edits or deletes existing ones.</li>
     <li>In <i>Search to add series…</i>, type a word such as <i>garage</i> or <i>temp</i>, then click each reading you want. One chart can show several readings.</li>
     <li>Give the chart a name if you like, then click <span class="btn">Done</span>.</li>
@@ -318,7 +319,7 @@
   <h2>Charts on the gateway (optional)</h2>
   <p class="cap" style="margin:0 0 10px">The gateway has its own charts on its <b>Logger</b> page. They're handy on the road, when the server isn't connected. Logging is <b>off by default</b>.</p>
   <ol>
-    <li>Open the gateway (<a href="http://manserv.local:5001">manserv.local:5001</a> at home, <a href="http://localhost:5001">localhost:5001</a> on the MacBook) and click <b>Logger</b> at the top.</li>
+    <li>Open the gateway (<a href="http://manserv.tailc9bbb3.ts.net:5001">manserv.tailc9bbb3.ts.net:5001</a> for manserv, <a href="http://localhost:5001">localhost:5001</a> on the MacBook) and click <b>Logger</b> at the top.</li>
     <li>Click <span class="btn">+ Add chart</span>, pick the readings (ones with the same units), then <span class="btn">Create chart</span>.</li>
     <li>Flip the <b>Recording</b> switch on. The gateway keeps recording even after you close the page.</li>
   </ol>
