@@ -238,6 +238,34 @@ check('confirm sends the stop', window.__posts.some(p => p.path === '/api/contro
   window.__posts);
 check('switch shows pending until the server confirms', sw.classList.contains('pending'));
 
+// --- restart button next to the switch
+const rb = id => document.getElementById(id + '-restart');
+check('running services get an enabled restart button', !!rb('beta') && !rb('beta').disabled);
+check('stopped services have it disabled', !!rb('m2') && rb('m2').disabled);
+window.__posts.length = 0;
+rb('beta').click();
+await wait(50);
+check('restart sends immediately, no confirmation', !Cockpit.isModalOpen('confirmModal')
+  && controlPosts().some(p => p.path === '/api/control/beta' && p.body.action === 'restart'), window.__posts);
+await wait(100);
+check('restart button settles after success', !rb('beta').classList.contains('spinning')
+  && !document.getElementById('beta-toggle').classList.contains('pending'));
+// Restarting the service the page is reached through drops the response:
+// treated as "reconnecting", then confirmed from /api/status, not an error.
+{
+  const realFetch = window.fetch;
+  window.fetch = (url, opts) => String(url).includes('/api/control/tailscaled')
+    ? Promise.reject(new TypeError('Load failed')) : realFetch(url, opts);
+  rb('tailscaled').click();
+  await wait(50);
+  check('dropped connection shows reconnecting, not an error', /reconnecting/i.test(document.getElementById('tailscaled-status').textContent)
+    && !document.querySelector('.toast-error'), document.getElementById('tailscaled-status').textContent);
+  for (let i = 0; i < 60 && rb('tailscaled').classList.contains('spinning'); i++) await wait(100);
+  window.fetch = realFetch;
+  const toasts = Array.from(document.querySelectorAll('.toast')).map(t => t.textContent);
+  check('confirmed from status once reachable again', toasts.some(t => /Tailscale restarted/.test(t)) && !document.querySelector('.toast-error'), toasts);
+}
+
 // --- starting needs no confirmation
 const m2 = document.getElementById('m2-toggle');
 check('stopped service shows an "off" switch', m2.getAttribute('aria-checked') === 'false');

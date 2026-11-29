@@ -113,6 +113,19 @@
     opacity: 0.35;
 }
 
+/* status + memory + uptime wraps instead of truncating (tiles have the height) */
+.entity-tile .entity-status {
+    align-items: flex-start;
+}
+
+.entity-tile .entity-status .dot {
+    margin-top: 5px;
+}
+
+.entity-tile .row-sub {
+    white-space: normal;
+}
+
 .entity-actions {
     display: flex;
     align-items: center;
@@ -150,8 +163,70 @@
     height: 15px;
 }
 
-.entity-row .row-actions .switch {
+.entity-row .row-actions .svc-controls {
     margin-left: 6px;
+}
+
+/* Restart button paired with the on/off switch */
+.svc-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+
+.restart-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    color: var(--text-2);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: color var(--dur-fast), background var(--dur-fast), border-color var(--dur-fast), opacity var(--dur-fast), transform var(--dur-fast);
+}
+
+.restart-btn .icon {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2;
+    transition: transform 320ms var(--ease);
+}
+
+.restart-btn:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: rgba(var(--accent-rgb), 0.5);
+    background: rgba(var(--accent-rgb), 0.1);
+}
+
+.restart-btn:hover:not(:disabled) .icon {
+    transform: rotate(-120deg);
+}
+
+.restart-btn:active:not(:disabled) {
+    transform: scale(0.92);
+}
+
+.restart-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.restart-btn.spinning,
+.restart-btn.spinning:disabled {
+    opacity: 1;
+    color: var(--warn);
+    border-color: rgba(var(--warn-rgb), 0.5);
+    background: rgba(var(--warn-rgb), 0.1);
+}
+
+.restart-btn.spinning .icon {
+    animation: spin 0.9s linear infinite reverse;
 }
 
 [data-density="compact"] .entity-tile .card-body {
@@ -737,22 +812,12 @@
         flex: 1 0 100%;
     }
 
-    .entity-tile .entity-top .switch {
+    .entity-tile .entity-top .svc-controls,
+    .entity-tile .entity-top > .switch {
         margin-left: auto;
     }
 
-    /* status + memory + uptime wraps instead of truncating in a half-width tile */
-    .entity-tile .entity-status {
-        align-items: flex-start;
-    }
 
-    .entity-tile .entity-status .dot {
-        margin-top: 5px;
-    }
-
-    .entity-tile .row-sub {
-        white-space: normal;
-    }
 
     .entity-spark,
     .entity-spark .sparkline {

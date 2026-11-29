@@ -244,7 +244,14 @@ function entityControls(kind, item) {
             href: ServiceLinks.resolve(item.link_url, null, window.location.hostname) || '#',
         }, icon('external'));
     }
-    return { domId, dot, title, sub, sw, details, link };
+    // Services get a restart button paired with the switch: the way to bounce a
+    // service you can't switch off (e.g. Tailscale while connected over it).
+    const restart = kind === 'svc' ? h('button.restart-btn', {
+        type: 'button', id: `${domId}-restart`, title: 'Restart', 'aria-label': `Restart ${displayName(item)}`,
+        disabled: true, onclick: () => restartService(item.id),
+    }, icon('rotate-ccw')) : null;
+    const controls = h('div.svc-controls', restart, sw);
+    return { domId, dot, title, sub, sw, details, link, restart, controls };
 }
 
 function buildServiceTile(svc, groupName) {
@@ -268,7 +275,7 @@ function buildEntityTile(kind, item, iconName, groupName) {
                 groupName ? h('span.eyebrow', { text: groupName }) : null,
                 c.title,
                 h('span.entity-status', c.dot, c.sub)),
-            c.sw),
+            c.controls),
         spark,
         actions));
     return card;
@@ -283,7 +290,7 @@ function buildEntityRow(kind, item, iconName) {
     const row = h('div.row.entity-row', { dataset: { rowId: `${kind}:${item.id}` } },
         h('span.row-icon', { id: `${c.domId}-chip` }, icon(iconName)),
         h('div.row-main', c.title, h('span.entity-status', c.dot, c.sub)),
-        h('div.row-actions', c.link, c.details, c.sw));
+        h('div.row-actions', c.link, c.details, c.controls));
     return row;
 }
 
@@ -322,6 +329,11 @@ function updateServiceUI(service, statusData) {
     const isRunning = typeof statusData === 'boolean' ? statusData : !!statusData.running;
     const memoryBytes = typeof statusData === 'object' ? statusData.memory_bytes : null;
     serviceStatus[service] = isRunning;
+
+    const restartBtn = document.getElementById(`${service}-restart`);
+    if (restartBtn && pendingServiceOps[service] !== 'restart') restartBtn.disabled = !isRunning || !!pendingServiceOps[service];
+    // A restart in flight owns the tile until its request settles
+    if (pendingServiceOps[service] === 'restart') return;
 
     // Clear pending only when the state matches what was requested
     if (pendingServiceOps[service]) {
@@ -383,7 +395,7 @@ async function toggleService(service) {
         const ok = await C.confirm({
             title: `Stop ${displayName(svc)}?`,
             body: isTailscale && viaTailscale
-                ? 'You are viewing this dashboard over Tailscale. Stopping it will cut off your own connection, and you will need local access to start it again.'
+                ? 'You are viewing this dashboard over Tailscale. Stopping it cuts off your own connection, and you will need local access to start it again. To bounce it, use the restart button next to the switch instead.'
                 : `The ${svc.service_name || svc.id} service will be stopped until you start it again.`,
             confirmLabel: 'Stop service',
         });
@@ -541,34 +553,87 @@ function openDetails(kind, id, view) {
 function showServiceDetails(service, view) { openDetails('svc', service, view); }
 function showRemoteMachineDetails(machineId) { openDetails('rm', machineId); }
 
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Restart a service. `systemctl restart` blocks until the unit is back, so a
+ * successful response means it's done. Restarting the service the page is
+ * being reached through (Tailscale, viewed over Tailscale) usually drops the
+ * response itself: a lost connection is therefore not an error — we wait for
+ * the tunnel to come back and confirm from the status instead.
+ */
+async function restartService(service) {
+    const toggle = document.getElementById(`${service}-toggle`);
+    const btn = document.getElementById(`${service}-restart`);
+    if (!toggle || pendingServiceOps[service]) return;
+    const svc = servicesConfig.find(s => s.id === service) || { id: service };
+    const name = displayName(svc);
+    const before = serviceInfo[service] || {};
+
+    pendingServiceOps[service] = 'restart';
+    toggle.classList.add('pending', 'disabled');
+    if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
+    const modalBtn = detailsContext && detailsContext.id === service ? document.getElementById('modal-restart') : null;
+    if (modalBtn) { modalBtn.disabled = true; modalBtn.classList.add('spinning'); }
+    setText(`${service}-status`, 'Restarting…');
+
+    let outcome = 'ok';
+    let message = '';
+    try {
+        const result = await C.postJSON(`/api/control/${service}`, { action: 'restart' }, 60000);
+        if (!result || !result.success) throw Object.assign(new Error((result && result.error) || 'request failed'), { refused: true });
+    } catch (error) {
+        if (error.refused || error.status) {
+            outcome = 'failed';
+            message = error.message;
+        } else {
+            // network error / timeout: the restart probably cut our own connection
+            outcome = 'unknown';
+            setText(`${service}-status`, 'Restarting… reconnecting');
+        }
+    }
+
+    if (outcome === 'unknown') {
+        // Poll until the server answers again, then judge from the unit's state
+        for (let i = 0; i < 30; i++) {
+            await sleep(2000);
+            try {
+                const status = await C.fetchJSON('/api/status', {}, 4000);
+                const st = status[service];
+                if (st && st.running && (!before.since || !st.since || st.since > before.since)) {
+                    outcome = 'ok';
+                } else if (st && !st.running) {
+                    outcome = 'failed';
+                    message = 'it is not running after the restart';
+                } else {
+                    outcome = 'ok'; // running; uptime unknown
+                }
+                break;
+            } catch (e) { /* still unreachable */ }
+        }
+        if (outcome === 'unknown') {
+            outcome = 'failed';
+            message = 'the server has not come back yet';
+        }
+    }
+
+    delete pendingServiceOps[service];
+    toggle.classList.remove('pending');
+    setTimeout(() => toggle.classList.remove('disabled'), 800);
+    if (btn) btn.classList.remove('spinning');
+    if (modalBtn) { modalBtn.disabled = false; modalBtn.classList.remove('spinning'); }
+    if (outcome === 'ok') {
+        C.toast(`${name} restarted`, 'success', 2500);
+        if (detailsContext && detailsContext.id === service) setTimeout(loadDetails, 600);
+    } else {
+        C.toast(`Couldn't restart ${name}: ${message}`, 'error', 7000);
+    }
+    fetchInitialStatus();
+}
+
 async function restartFromDetails() {
     if (!detailsContext || detailsContext.kind !== 'svc') return;
-    const id = detailsContext.id;
-    const svc = servicesConfig.find(s => s.id === id) || { id };
-    if (confirmStopsEnabled()) {
-        const ok = await C.confirm({
-            title: `Restart ${displayName(svc)}?`,
-            body: 'The service will be stopped and started again.',
-            confirmLabel: 'Restart',
-            danger: false,
-        });
-        if (!ok) return;
-    }
-    const btn = document.getElementById('modal-restart');
-    btn.classList.add('spinning');
-    btn.disabled = true;
-    try {
-        const result = await C.postJSON(`/api/control/${id}`, { action: 'restart' }, 60000);
-        if (!result || !result.success) throw new Error((result && result.error) || 'request failed');
-        C.toast(`${displayName(svc)} restarted`, 'success');
-        fetchInitialStatus();
-        setTimeout(loadDetails, 800);
-    } catch (error) {
-        C.toast(`Couldn't restart ${displayName(svc)}: ${error.message}`, 'error');
-    } finally {
-        btn.classList.remove('spinning');
-        btn.disabled = false;
-    }
+    restartService(detailsContext.id);
 }
 
 // ============================================================ remote machines
@@ -2024,6 +2089,9 @@ C.registerCommands(() => {
             subtitle: running ? 'Running' : 'Stopped', keywords: svc.service_name,
             run: () => toggleService(svc.id),
         });
+        if (running) {
+            cmds.push({ group: 'Services', icon: 'rotate-ccw', title: `Restart ${displayName(svc)}`, keywords: svc.service_name, run: () => restartService(svc.id) });
+        }
         if (running && svc.link_url) {
             const link = document.getElementById(`${svc.id}-link`);
             if (link && link.href && !link.href.endsWith('#')) {
