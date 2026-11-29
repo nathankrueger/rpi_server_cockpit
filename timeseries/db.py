@@ -13,6 +13,52 @@ import json
 
 from utils.subprocess_helper import call_blocking
 
+# Tag layout of a sensor-gateway series (data_log SensorDataCollector): the
+# third tag is the transport, and an aliased node adds its radio id as a 4th.
+_GATEWAY_TRANSPORTS = ('lora', 'local')
+
+
+def _id_part(name: str) -> str:
+    """A node name's series-id form (gateway sensor_id_part; == maintenance.slug)."""
+    return name.lower().replace(' ', '_').replace('-', '_')
+
+
+def identity_from_tags(sid: str, tags) -> Optional[tuple]:
+    """(node, radio_id) from a gateway series' tag layout, or None if it isn't one.
+    An unaliased node publishes under its radio id; an aliased one carries it as tag 4."""
+    if (not isinstance(tags, list) or len(tags) < 3 or not all(isinstance(t, str) and t for t in tags[:4])
+            or tags[2] not in _GATEWAY_TRANSPORTS or not sid.startswith(_id_part(tags[0]) + '_')):
+        return None
+    return tags[0], (tags[3] if len(tags) >= 4 else tags[0])
+
+
+def migrate_node_identity(conn) -> int:
+    """
+    Give external_timeseries explicit `node` (published name) and `node_id`
+    (radio id) columns. Gateways now send both on every datapoint; series
+    that stopped reporting before that are backfilled from the gateway's
+    fixed tag layout `[name, class, lora|local(, radio_id)]`: an unaliased
+    node publishes under its radio id, so it's the name; an aliased one
+    carries it as the 4th tag. Rows that don't match the layout (other
+    ingest clients) stay NULL. Idempotent; returns rows filled.
+    """
+    cols = {r[1] for r in conn.execute('PRAGMA table_info(external_timeseries)')}
+    for col in ('node', 'node_id'):
+        if col not in cols:
+            conn.execute(f'ALTER TABLE external_timeseries ADD COLUMN {col} TEXT DEFAULT NULL')
+    filled = 0
+    for sid, tags_json in conn.execute('SELECT id, tags FROM external_timeseries WHERE node IS NULL OR node_id IS NULL').fetchall():
+        try:
+            ident = identity_from_tags(sid, json.loads(tags_json or '[]'))
+        except ValueError:
+            continue
+        if not ident:
+            continue
+        conn.execute('UPDATE external_timeseries SET node = COALESCE(node, ?), node_id = COALESCE(node_id, ?) WHERE id = ?',
+                     (*ident, sid))
+        filled += 1
+    return filled
+
 
 class TimeseriesDB:
     """Thread-safe SQLite database manager for timeseries data."""
@@ -100,6 +146,7 @@ class TimeseriesDB:
                         gateway TEXT DEFAULT NULL
                     )
                 ''')
+                migrate_node_identity(conn)
 
                 conn.commit()
             finally:
@@ -658,7 +705,8 @@ class TimeseriesDB:
 
     def register_external_timeseries(self, timeseries_id: str, name: str, units: str = '',
                                       category: str = 'External', tags: List[str] = None,
-                                      description: str = '', gateway: str = None) -> bool:
+                                      description: str = '', gateway: str = None,
+                                      node: Optional[str] = None, node_id: Optional[str] = None) -> bool:
         """
         Register an external timeseries (e.g., from a remote sensor).
 
@@ -688,10 +736,17 @@ class TimeseriesDB:
                 cursor.execute('SELECT id FROM external_timeseries WHERE id = ?', (timeseries_id,))
                 existed = cursor.fetchone() is not None
 
+                # Upsert, not INSERT OR REPLACE: a replace rewrites the whole row,
+                # so a client that doesn't send node/node_id (an older gateway)
+                # would wipe the identity a newer one stored.
                 cursor.execute('''
-                    INSERT OR REPLACE INTO external_timeseries (id, name, units, category, tags, description, gateway)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (timeseries_id, name, units, category, json.dumps(tags), description, gateway))
+                    INSERT INTO external_timeseries (id, name, units, category, tags, description, gateway, node, node_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name, units = excluded.units, category = excluded.category,
+                        tags = excluded.tags, description = excluded.description, gateway = excluded.gateway,
+                        node = COALESCE(excluded.node, node), node_id = COALESCE(excluded.node_id, node_id)
+                ''', (timeseries_id, name, units, category, json.dumps(tags), description, gateway, node, node_id))
                 conn.commit()
                 return not existed
             finally:
@@ -715,7 +770,7 @@ class TimeseriesDB:
         try:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT id, name, units, category, tags, description, gateway
+                SELECT id, name, units, category, tags, description, gateway, node, node_id
                 FROM external_timeseries WHERE id = ?
             ''', (timeseries_id,))
             row = cursor.fetchone()
@@ -727,7 +782,9 @@ class TimeseriesDB:
                     'category': row['category'],
                     'tags': json.loads(row['tags']),
                     'description': row['description'],
-                    'gateway': row['gateway']
+                    'gateway': row['gateway'],
+                    'node': row['node'],
+                    'node_id': row['node_id'],
                 }
             return None
         finally:
@@ -745,7 +802,7 @@ class TimeseriesDB:
         try:
             cursor = conn.cursor()
             cursor.execute('''
-                SELECT id, name, units, category, tags, description, gateway
+                SELECT id, name, units, category, tags, description, gateway, node, node_id
                 FROM external_timeseries ORDER BY name
             ''')
             return [
@@ -756,7 +813,9 @@ class TimeseriesDB:
                     'category': row['category'],
                     'tags': json.loads(row['tags']),
                     'description': row['description'],
-                    'gateway': row['gateway']
+                    'gateway': row['gateway'],
+                    'node': row['node'],
+                    'node_id': row['node_id'],
                 }
                 for row in cursor.fetchall()
             ]

@@ -28,6 +28,16 @@ timeseries_db = TimeseriesDB('timeseries.db')
 # Writes stay inline: they are quick and serialize on a (green) lock.
 
 
+def _bad_identity(dp):
+    """Optional explicit node identity a gateway sends: `node` (published name)
+    and `node_id` (radio id). Returns an error string, or None if fine/absent."""
+    for key in ('node', 'node_id'):
+        v = dp.get(key)
+        if v is not None and not (isinstance(v, str) and 0 < len(v) <= 128):
+            return f'{key} must be a non-empty string of at most 128 characters'
+    return None
+
+
 def _parse_timestamp(value):
     """Return value as a finite float timestamp, None if absent, or raise ValueError."""
     if value is None:
@@ -268,6 +278,9 @@ def ingest_timeseries_data():
                 return jsonify({'success': False, 'error': f'Missing name in datapoint {i}'}), 400
             if 'units' not in dp:
                 return jsonify({'success': False, 'error': f'Missing units in datapoint {i}'}), 400
+            bad = _bad_identity(dp)
+            if bad:
+                return jsonify({'success': False, 'error': f'Datapoint {i}: {bad}'}), 400
 
             # Check for conflict with built-in timeseries
             if get_timeseries(dp['id']):
@@ -289,7 +302,9 @@ def ingest_timeseries_data():
                 category=dp.get('category', 'External'),
                 tags=dp.get('tags', []),
                 description=dp.get('description', ''),
-                gateway=gateway
+                gateway=gateway,
+                node=dp.get('node'),
+                node_id=dp.get('node_id'),
             )
 
         # Insert batch (remap 'id' to 'timeseries_id' for the DB method)
@@ -316,6 +331,9 @@ def ingest_timeseries_data():
         return jsonify({'success': False, 'error': 'Missing units'}), 400
     if value is None:
         return jsonify({'success': False, 'error': 'Missing value'}), 400
+    bad = _bad_identity(data)
+    if bad:
+        return jsonify({'success': False, 'error': bad}), 400
 
     # Check for conflict with built-in timeseries
     if get_timeseries(timeseries_id):
@@ -333,7 +351,9 @@ def ingest_timeseries_data():
         category=data.get('category', 'External'),
         tags=data.get('tags', []),
         description=data.get('description', ''),
-        gateway=gateway
+        gateway=gateway,
+        node=data.get('node'),
+        node_id=data.get('node_id'),
     )
 
     timeseries_db.insert_datapoint(timeseries_id, value, timestamp)

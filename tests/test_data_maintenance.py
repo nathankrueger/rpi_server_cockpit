@@ -88,7 +88,8 @@ def test_nodes_group_series_by_first_tag(env):
     nodes = {n['name']: n for n in m.nodes()}
     assert set(nodes) == {'ab01-4', 'Shop'}
     assert nodes['ab01-4']['count'] == 30 and len(nodes['ab01-4']['series']) == 3
-    assert nodes['Shop']['aliases'] == ['ab01-4']
+    assert nodes['Shop']['radio_ids'] == ['ab01-4'], 'from the gateway tag layout (4th tag = radio id)'
+    assert nodes['ab01-4']['radio_ids'] == [] and nodes['ab01-4']['radios'] == ['ab01-4']
 
 
 def test_series_ids_skip_scan_matches_distinct(env):

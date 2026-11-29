@@ -29,8 +29,12 @@ OVERVIEW = {
               NEW[1]: {'count': 5000, 'first': NOW - 86400, 'last': NOW},
               'pi_cpu': {'count': 9000, 'first': NOW - 10 * 86400, 'last': NOW}},
     'nodes': [
-        {'name': 'ab01-4', 'slug': 'ab01_4', 'series': OLD, 'count': 1400000, 'first': NOW - 200 * 86400, 'last': NOW - 86400, 'aliases': [], 'gateway': 'gw'},
-        {'name': 'Shop', 'slug': 'shop', 'series': NEW, 'count': 10000, 'first': NOW - 86400, 'last': NOW, 'aliases': ['ab01-4'], 'gateway': 'gw'},
+        {'name': 'ab01-4', 'slug': 'ab01_4', 'series': OLD, 'count': 1400000, 'first': NOW - 200 * 86400, 'last': NOW - 86400,
+         'radios': ['ab01-4'], 'radio_ids': [], 'gateway': 'gw'},
+        {'name': 'Shop', 'slug': 'shop', 'series': NEW, 'count': 10000, 'first': NOW - 86400, 'last': NOW,
+         'radios': ['ab01-4'], 'radio_ids': ['ab01-4'], 'gateway': 'gw'},
+        {'name': 'Garage', 'slug': 'garage', 'series': [], 'count': 0, 'first': None, 'last': None,
+         'radios': ['ab01-9'], 'radio_ids': ['ab01-9'], 'gateway': 'gw'},
     ],
     'external': {
         OLD[0]: {'id': OLD[0], 'name': 'ab01-4 Temperature', 'units': '°F', 'tags': ['ab01-4']},
@@ -68,7 +72,8 @@ STUB = """
     if (path === '/api/timeseries/list') return ok(Object.values(OV.external).concat([{id: 'pi_cpu', name: 'CPU', units: '%'}]));
     if (path === '/api/timeseries/renames') return ok({renames: renamed ? [{seq: 1, old_id: OLD[0], new_id: NEW[0]}, {seq: 2, old_id: OLD[1], new_id: NEW[1]}] : []});
     if (path === '/api/data/overview') return ok(OV);
-    if (path === '/api/data/rename/plan') return ok({success: true, plan: Object.assign({}, PLAN, {to: body.to})});
+    if (path === '/api/data/rename/plan') return ok({success: true, plan: Object.assign({}, PLAN, {to: body.to},
+      body.to === 'Garage' ? {warnings: ['Different radios: ab01-4 is radio ab01-4, Garage is radio ab01-9']} : {warnings: []})});
     if (path === '/api/data/rename') return ok({success: true, job: {id: 'J1', status: 'running'}});
     if (path === '/api/data/job/J1') {
       jobPolls++;
@@ -105,7 +110,9 @@ const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now()
 DataManager.open('nodes');
 await until(() => document.querySelector('.node-card'));
 const cards = Array.from(document.querySelectorAll('.node-card'));
-check('one card per node', cards.length === 2 && cards[0].dataset.node === 'ab01-4');
+check('one card per node', cards.length === 3 && cards[0].dataset.node === 'ab01-4');
+check('radio id chip comes from the gateway identity', !cards[0].querySelector('.node-radio')
+  && document.querySelector('.node-card[data-node="Shop"] .node-radio').textContent === 'ab01-4');
 check('summary shows totals', /1\.4M/.test(document.getElementById('data-summary').textContent), document.getElementById('data-summary').textContent);
 
 // --- rename ab01-4: autocomplete, preview, confirm, job, remap
@@ -117,6 +124,13 @@ input.value = 'sh';
 input.dispatchEvent(new Event('input'));
 const sugg = Array.from(card.querySelectorAll('.suggest-item')).map(e => e.textContent);
 check('autocomplete offers existing nodes as merge targets', sugg.length === 1 && /Shop/.test(sugg[0]) && /merge/.test(sugg[0]), sugg);
+check('a node on the same radio is marked', /same radio/.test(sugg[0]), sugg);
+input.value = '';
+input.dispatchEvent(new Event('input'));
+const all = Array.from(card.querySelectorAll('.suggest-item')).map(e => e.textContent);
+check('same-radio node is suggested first; another radio is named', all.length === 2 && /^Shop/.test(all[0]) && /ab01-9/.test(all[1]) && !/same radio/.test(all[1]), all);
+input.value = 'sh';
+input.dispatchEvent(new Event('input'));
 card.querySelector('.suggest-item').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
 await until(() => card.querySelector('.plan-row'));
 check('picking fills the name and asks the server for a plan', input.value === 'Shop' && req('/api/data/rename/plan').some(r => r.body.from === 'ab01-4' && r.body.to === 'Shop'));
@@ -217,6 +231,27 @@ check('the confirm dialog resets after rich content', cbody.textContent === 'Jus
   && !cm.classList.contains('confirm-wide') && document.querySelector('#confirm-icon use').getAttribute('href') === '#i-alert-triangle');
 document.getElementById('confirm-cancel').click();
 check('cancel resolves false', (await p2) === false);
+
+// --- merging into a different radio: loud warning, "Merge anyway", Cancel focused
+await wait(200);
+const c4 = document.querySelector('.node-card[data-node="ab01-4"]');
+if (!c4.classList.contains('is-renaming')) c4.querySelector('.rename-btn').click();
+const in4 = c4.querySelector('.rename-input');
+in4.value = 'Garage';
+in4.dispatchEvent(new Event('input'));
+await until(() => c4.querySelector('.radio-warning'));
+check('different radios: red warning in the preview', /Different radios: ab01-4 is radio ab01-4, Garage is radio ab01-9/.test(c4.querySelector('.radio-warning').textContent));
+const anyway = Array.from(c4.querySelectorAll('.rename-actions .btn')).find(b => /Merge anyway/.test(b.textContent));
+check('the button says Merge anyway, danger-styled', anyway && anyway.classList.contains('btn-danger-solid'));
+const renamesBefore = req('/api/data/rename').length;
+anyway.click();
+await until(() => Cockpit.isModalOpen('confirmModal'));
+await wait(60);
+check('the confirm repeats the warning, starting on Cancel', /Different radios/.test(document.getElementById('confirm-body').textContent)
+  && document.getElementById('confirm-ok').textContent === 'Merge anyway' && document.activeElement === document.getElementById('confirm-cancel'));
+document.getElementById('confirm-cancel').click();
+await wait(100);
+check('cancelling sends nothing', req('/api/data/rename').length === renamesBefore);
 """
 
 

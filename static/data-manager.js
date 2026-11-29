@@ -163,7 +163,7 @@
             // Own row, full card width: beside the button the chip got clipped
             h('div.node-aliases',
                 h('span', { class: `chip node-seen ${live ? 'ok' : ''}` }, h('span', { class: `dot ${live ? 'ok live' : ''}` }), live ? 'Live' : `Last seen ${ago(node.last)}`),
-                node.aliases.map(a => h('span.chip', { title: 'Also tagged as' }, icon('radio'), a))),
+                (node.radio_ids || []).map(r => h('span.chip.node-radio', { title: 'Radio id, as reported by the gateway' }, icon('radio'), r))),
             h('div.node-measures', node.series.map(id => h('span.measure-pill', { title: id }, measureOf(id, node)))),
             h('div.node-stats.tnum',
                 h('span', h('b', { text: fmtCount(node.count) }), ' samples'),
@@ -182,7 +182,11 @@
         card.classList.add('is-renaming');
         panel.hidden = false;
         C.clear(panel);
-        const others = (overview.nodes || []).filter(n => n.name !== node.name);
+        // Same radio first: renaming an old radio-id node into its alias is the common merge
+        const myRadios = new Set(node.radios || []);
+        const sameRadio = (n) => (n.radios || []).some(r => myRadios.has(r));
+        const others = (overview.nodes || []).filter(n => n.name !== node.name)
+            .sort((a, b) => (sameRadio(b) - sameRadio(a)) || a.name.localeCompare(b.name));
         const input = h('input.input.rename-input', {
             type: 'text', placeholder: 'New name, or an existing node to merge into', autocomplete: 'off', spellcheck: 'false',
             'aria-label': `New name for ${node.name}`, role: 'combobox', 'aria-autocomplete': 'list',
@@ -202,9 +206,13 @@
                 : others.filter(n => !q || n.name.toLowerCase().includes(q)).slice(0, 8);
             C.clear(suggestions);
             matches.forEach(n => {
+                const same = sameRadio(n);
+                const other = !same && myRadios.size && (n.radios || []).length;
                 const item = h('button.suggest-item', { type: 'button', role: 'option' },
                     h('span.suggest-name', { text: n.name }),
                     h('span.chip.accent', icon('merge'), 'merge'),
+                    same ? h('span.chip.ok.suggest-radio', { title: `Also radio ${[...myRadios].join(', ')}` }, icon('radio'), 'same radio') : null,
+                    other ? h('span.suggest-radio-other', { title: 'A different radio' }, icon('radio'), n.radios.join(', ')) : null,
                     h('span.suggest-meta.tnum', { text: `${n.series.length} series · ${fmtCount(n.count)}` }));
                 item.addEventListener('mousedown', (e) => { e.preventDefault(); input.value = n.name; suggestions.hidden = true; plan(); });
                 suggestions.appendChild(item);
@@ -263,20 +271,25 @@
             preview.appendChild(h('div.callout.warn', icon('alert-triangle'),
                 h('span', { text: `${node.name} received data ${ago(plan.last_sample)}. If the gateway still publishes under this name, new readings will recreate it; set the alias on the gateway first.` })));
         }
+        const warnings = plan.warnings || [];
+        warnings.forEach(w => preview.appendChild(h('div.callout.bad.radio-warning', icon('radio'),
+            h('span', h('b', { text: `${w}. ` }), 'These look like two different sensors. Merge only if one replaced the other.'))));
         (plan.problems || []).forEach(p => preview.appendChild(h('div.callout.bad', icon('alert-circle'), h('span', { text: p }))));
         if (plan.problems && plan.problems.length) return;
 
         const backupBox = backupCheckbox();
-        const go = h('button.btn.btn-primary', { type: 'button' }, icon(verb === 'merge' ? 'merge' : 'check'),
-            verb === 'merge' ? `Merge into ${plan.to}` : verb === 'relabel' ? 'Update label' : `Rename to ${plan.to}`);
+        const risky = warnings.length > 0;
+        const go = h(`button.btn.${risky ? 'btn-danger-solid' : 'btn-primary'}`, { type: 'button' }, icon(verb === 'merge' ? 'merge' : 'check'),
+            verb === 'merge' ? (risky ? 'Merge anyway' : `Merge into ${plan.to}`) : verb === 'relabel' ? 'Update label' : `Rename to ${plan.to}`);
         go.addEventListener('click', async () => {
+            const what = `${plan.samples.toLocaleString()} samples move to ${plan.to}. Charts and sensor tiles that use ${node.name} switch over automatically.${backupBox.checked() ? ' A backup is taken first.' : ' No backup will be taken.'}`;
             const ok = await C.confirm({
                 title: verb === 'merge' ? `Merge ${node.name} into ${plan.to}?` : `Rename ${node.name} to ${plan.to}?`,
-                body: verb === 'relabel'
-                    ? 'Only the display name and tags change.'
-                    : `${plan.samples.toLocaleString()} samples move to ${plan.to}. Charts and sensor tiles that use ${node.name} switch over automatically.${backupBox.checked() ? ' A backup is taken first.' : ' No backup will be taken.'}`,
-                confirmLabel: verb === 'merge' ? 'Merge' : 'Rename',
-                danger: !backupBox.checked(),
+                body: verb === 'relabel' ? 'Only the display name and tags change.' : (risky ? `${warnings.join('. ')}. ${what}` : what),
+                confirmLabel: verb === 'merge' ? (risky ? 'Merge anyway' : 'Merge') : 'Rename',
+                danger: risky || !backupBox.checked(),
+                tone: risky ? 'bad' : null,
+                icon: risky ? 'radio' : 'alert-triangle',
             });
             if (!ok) return;
             go.disabled = true;

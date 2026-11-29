@@ -776,8 +776,7 @@ button.error-message {
 }
 
 .suggest-item {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    display: flex;
     align-items: center;
     gap: 10px;
     width: 100%;
@@ -1460,4 +1459,37 @@ button.error-message {
         border-left: 0;
         border-top: 1px solid rgba(var(--bad-rgb), 0.18);
     }
+}
+
+/* Rename autocomplete: radio identity of each candidate */
+.suggest-item > .suggest-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.suggest-item > :not(.suggest-name) {
+    flex: 0 0 auto;
+}
+
+.suggest-radio {
+    height: 20px;
+    font-size: 11px;
+}
+
+.suggest-radio-other {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+}
+
+.suggest-radio-other .icon {
+    width: 12px;
+    height: 12px;
 }

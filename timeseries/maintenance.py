@@ -37,6 +37,8 @@ import time
 import uuid
 from typing import Callable, Dict, List, Optional
 
+from timeseries.db import identity_from_tags
+
 CHUNK_ROWS = 2000
 NODE_NAME_RE = re.compile(r'^[A-Za-z0-9 _-]{1,32}$')
 JOURNAL_KEEP = 500          # journal lines kept when the file is compacted
@@ -190,7 +192,7 @@ class Maintenance:
         own = conn is None
         conn = conn or self.connect()
         try:
-            rows = conn.execute('SELECT id, name, units, category, tags, description, gateway FROM external_timeseries').fetchall()
+            rows = conn.execute('SELECT id, name, units, category, tags, description, gateway, node, node_id FROM external_timeseries').fetchall()
         finally:
             if own:
                 conn.close()
@@ -200,14 +202,26 @@ class Maintenance:
                 tags = json.loads(r['tags'] or '[]')
             except ValueError:
                 tags = []
+            tags = tags if isinstance(tags, list) else []
+            node, node_id = r['node'], r['node_id']
+            if node is None or node_id is None:
+                # Registered since startup by a client that sends no identity (an
+                # older gateway): the same tag-layout rule the startup backfill uses.
+                ident = identity_from_tags(r['id'], tags)
+                if ident:
+                    node, node_id = node or ident[0], node_id or ident[1]
             out[r['id']] = {'id': r['id'], 'name': r['name'], 'units': r['units'], 'category': r['category'],
-                            'tags': tags if isinstance(tags, list) else [], 'description': r['description'],
-                            'gateway': r['gateway']}
+                            'tags': tags, 'description': r['description'],
+                            'gateway': r['gateway'], 'node': node, 'node_id': node_id}
         return out
 
     @staticmethod
     def node_of(meta: dict) -> Optional[str]:
-        """The node a gateway series belongs to: its first tag, when its id is built from it."""
+        """The node a gateway series belongs to: the `node` the gateway sent (else, for
+        clients that don't send it, its first tag), when its id is built from it."""
+        node = meta.get('node')
+        if isinstance(node, str) and node and meta['id'].startswith(slug(node) + '_'):
+            return node
         tags = meta.get('tags') or []
         if not tags or not isinstance(tags[0], str):
             return None
@@ -249,19 +263,21 @@ class Maintenance:
             if not node:
                 continue
             g = groups.setdefault(node, {'name': node, 'slug': slug(node), 'series': [], 'count': 0,
-                                         'first': None, 'last': None, 'aliases': set(), 'gateway': meta.get('gateway')})
+                                         'first': None, 'last': None, 'radios': set(), 'gateway': meta.get('gateway')})
             st = stats.get(sid, {})
             g['series'].append(sid)
             g['count'] += st.get('count', 0)
             if st.get('first') is not None:
                 g['first'] = st['first'] if g['first'] is None else min(g['first'], st['first'])
                 g['last'] = st['last'] if g['last'] is None else max(g['last'], st['last'])
-            for t in (meta.get('tags') or [])[1:]:
-                if isinstance(t, str) and t != node and re.search(r'\d', t) and '-' in t:
-                    g['aliases'].add(t)  # e.g. the radio id the gateway keeps as a tag
+            if meta.get('node_id'):
+                g['radios'].add(meta['node_id'])  # sent by the gateway (or backfilled from its tag layout)
         out = []
         for g in groups.values():
-            g['aliases'] = sorted(g['aliases'])
+            # radios: every radio id behind the node (normally one); radio_ids: the ones
+            # worth showing, i.e. differing from the name (an unaliased node IS its radio id)
+            g['radios'] = sorted(g['radios'])
+            g['radio_ids'] = [r for r in g['radios'] if r != g['name']]
             g['series'].sort()
             out.append(g)
         return sorted(out, key=lambda g: g['name'].lower())
@@ -301,8 +317,17 @@ class Maintenance:
                 moves.append({'from_id': sid, 'to_id': to_id, 'from_name': meta['name'], 'to_name': new_name,
                               'units': meta['units'], 'samples': n, 'overlap': overlap, 'last': last,
                               'kind': 'relabel' if to_id == sid else ('merge' if target else 'rename')})
+            # Merging two different radios is allowed (a replaced sensor), but it's
+            # also exactly how a mix-up happens, so say so loudly.
+            from_radios = sorted({m['node_id'] for m in src.values() if m.get('node_id')})
+            to_radios = sorted({m['node_id'] for m in metas.values() if self.node_of(m) == to_name and m.get('node_id')})
+            warnings = []
+            if from_radios and to_radios and not set(from_radios) & set(to_radios):
+                warnings.append(f'Different radios: {from_name} is radio {", ".join(from_radios)}, '
+                                f'{to_name} is radio {", ".join(to_radios)}')
             return {
                 'from': from_name, 'to': to_name, 'merge_into_existing': to_name in target_nodes,
+                'from_radios': from_radios, 'to_radios': to_radios, 'warnings': warnings,
                 'moves': moves, 'problems': problems,
                 'samples': sum(m['samples'] for m in moves),
                 'overlap': sum(m['overlap'] for m in moves),
@@ -452,8 +477,8 @@ class Maintenance:
                     tags = [plan['to']] + [t for t in src['tags'][1:] if t != plan['to']]
                     if plan['from'] not in tags:
                         tags.append(plan['from'])
-                    conn.execute('UPDATE external_timeseries SET name = ?, tags = ? WHERE id = ?',
-                                 (mv['to_name'], json.dumps(tags), mv['from_id']))
+                    conn.execute('UPDATE external_timeseries SET name = ?, tags = ?, node = ? WHERE id = ?',
+                                 (mv['to_name'], json.dumps(tags), plan['to'], mv['from_id']))
             elif dst:
                 # merge: the live target keeps its metadata; remember the old name as a tag
                 if plan['from'] not in dst['tags']:
@@ -464,10 +489,11 @@ class Maintenance:
                 tags = [plan['to']] + [t for t in src['tags'][1:] if t != plan['to']]
                 if plan['from'] not in tags:
                     tags.append(plan['from'])
-                conn.execute('''INSERT OR REPLACE INTO external_timeseries (id, name, units, category, tags, description, gateway)
-                                VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                # the series keeps its radio id under its new name
+                conn.execute('''INSERT OR REPLACE INTO external_timeseries (id, name, units, category, tags, description, gateway, node, node_id)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                              (mv['to_id'], mv['to_name'], src['units'], src['category'], json.dumps(tags),
-                              src['description'], src['gateway']))
+                              src['description'], src['gateway'], plan['to'], src.get('node_id')))
                 conn.execute('DELETE FROM external_timeseries WHERE id = ?', (mv['from_id'],))
             if mv['to_id'] != mv['from_id']:
                 self._rename_policy(conn, f'series:{mv["from_id"]}', f'series:{mv["to_id"]}', in_txn=True)
