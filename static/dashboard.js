@@ -246,10 +246,10 @@ function entityControls(kind, item) {
     }
     // Services get a restart button paired with the switch: the way to bounce a
     // service you can't switch off (e.g. Tailscale while connected over it).
-    const restart = kind === 'svc' ? h('button.restart-btn', {
+    const restart = h('button.restart-btn', {
         type: 'button', id: `${domId}-restart`, title: 'Restart', 'aria-label': `Restart ${displayName(item)}`,
-        disabled: true, onclick: () => restartService(item.id),
-    }, icon('rotate-ccw')) : null;
+        disabled: true, onclick: () => (kind === 'rm' ? restartRemoteMachine(item.id) : restartService(item.id)),
+    }, icon('rotate-ccw'));
     const controls = h('div.svc-controls', restart, sw);
     return { domId, dot, title, sub, sw, details, link, restart, controls };
 }
@@ -665,6 +665,68 @@ function renderRemoteMachines(grid) {
     });
 }
 
+const restartSawOffline = {};   // machineId -> saw it offline during a restart
+const remoteOpTimers = {};      // machineId -> timeout for "never came back"
+
+/** Clear a remote-machine operation's pending UI (success, failure or timeout). */
+function finishRemoteMachineOp(machineId) {
+    delete pendingRemoteMachineOps[machineId];
+    delete restartSawOffline[machineId];
+    clearTimeout(remoteOpTimers[machineId]);
+    delete remoteOpTimers[machineId];
+    const toggle = document.getElementById(`rm-${machineId}-toggle`);
+    if (toggle) {
+        toggle.classList.remove('pending');
+        setTimeout(() => toggle.classList.remove('disabled'), 1500);
+    }
+    const btn = document.getElementById(`rm-${machineId}-restart`);
+    if (btn) {
+        btn.classList.remove('spinning');
+        btn.disabled = !machineStatus[machineId];
+    }
+}
+
+/** Machine progress messages arrive in caps ("PLUG ON — BOOTING..."): show them in sentence case. */
+function sentenceCase(message) {
+    const words = String(message || '').replace(/\.\.\.$/, '…').split(/(\s+)/);
+    const out = words.map(w => (/\d/.test(w) || /^(SSH|PC|OK)$/.test(w) ? w : w.toLowerCase())).join('');
+    return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+/**
+ * Restart a remote machine: the full graceful-off sequence (SSH shutdown,
+ * wait for power to go idle, plug off), 5s, then power on. The server refuses
+ * to power back on if the shutdown didn't complete (e.g. an update was still
+ * running), and reports that as a 'failed' progress event.
+ */
+async function restartRemoteMachine(machineId) {
+    const toggle = document.getElementById(`rm-${machineId}-toggle`);
+    const btn = document.getElementById(`rm-${machineId}-restart`);
+    if (!toggle || pendingRemoteMachineOps[machineId]) return;
+    const machine = remoteMachinesConfig.find(m => m.id === machineId) || { id: machineId };
+    if (confirmStopsEnabled()) {
+        const ok = await C.confirm({
+            title: `Restart ${displayName(machine)}?`,
+            body: 'It will shut down over SSH and be powered off at its smart plug once idle, then powered back on after 5 seconds. Unsaved work on it will be lost.',
+            confirmLabel: 'Restart',
+        });
+        if (!ok) return;
+    }
+    pendingRemoteMachineOps[machineId] = 'restart';
+    restartSawOffline[machineId] = false;
+    toggle.classList.add('disabled', 'pending');
+    if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
+    setText(`rm-${machineId}-status`, 'Restarting…');
+    try {
+        const result = await C.postJSON(`/api/remote_machine/control/${machineId}`, { action: 'restart' }, 30000);
+        if (!result || !result.success) throw new Error((result && result.error) || 'request failed');
+    } catch (error) {
+        finishRemoteMachineOp(machineId);
+        C.toast(`Couldn't restart ${displayName(machine)}: ${error.message}`, 'error');
+        fetchInitialStatus();
+    }
+}
+
 async function toggleRemoteMachine(machineId) {
     const toggle = document.getElementById(`rm-${machineId}-toggle`);
     if (!toggle || toggle.classList.contains('disabled') || toggle.classList.contains('pending')) return;
@@ -702,8 +764,17 @@ function updateRemoteMachineUI(machineId, statusData) {
     const isRunning = typeof statusData === 'boolean' ? statusData : !!statusData.running;
     machineStatus[machineId] = isRunning;
 
-    if (pendingRemoteMachineOps[machineId]) {
-        const expectedRunning = pendingRemoteMachineOps[machineId] === 'start';
+    const restartBtn = document.getElementById(`rm-${machineId}-restart`);
+    const op = pendingRemoteMachineOps[machineId];
+    if (restartBtn && !op) restartBtn.disabled = !isRunning;
+
+    if (op === 'restart') {
+        // off first, then back on: done once it's online again after being seen offline
+        if (!isRunning) restartSawOffline[machineId] = true;
+        if (!(isRunning && restartSawOffline[machineId])) return; // progress messages own the status text
+        finishRemoteMachineOp(machineId);
+    } else if (op) {
+        const expectedRunning = op === 'start';
         if (isRunning === expectedRunning) {
             delete pendingRemoteMachineOps[machineId];
             toggle.classList.remove('pending');
@@ -2012,7 +2083,28 @@ socket.on('service_status', (status) => handleServiceStatusUpdate(status));
 socket.on('device_status', (status) => handleDeviceStatusUpdate(status));
 socket.on('ui_state_changed', (evt) => C.sync.onRemoteChange(evt));
 socket.on('remote_machine_progress', (data) => {
-    setText(`rm-${data.machine_id}-status`, data.message);
+    const id = data.machine_id;
+    setText(`rm-${id}-status`, sentenceCase(data.message));
+    const op = pendingRemoteMachineOps[id];
+    if (!op) return;
+    if (data.state === 'failed') {
+        // The server gave up (e.g. "still drawing power — plug left on"): stop
+        // waiting for a state change that will never come.
+        const machine = remoteMachinesConfig.find(m => m.id === id) || { id };
+        finishRemoteMachineOp(id);
+        C.toast(`${displayName(machine)}: ${sentenceCase(data.message)}`, 'error', 9000);
+        fetchInitialStatus();
+    } else if (data.state === 'done' && op !== 'stop') {
+        // Powered on; give it a few minutes to boot before giving up waiting
+        clearTimeout(remoteOpTimers[id]);
+        remoteOpTimers[id] = setTimeout(() => {
+            if (!pendingRemoteMachineOps[id]) return;
+            const machine = remoteMachinesConfig.find(m => m.id === id) || { id };
+            finishRemoteMachineOp(id);
+            C.toast(`${displayName(machine)} was powered on but hasn't come online yet`, 'warning', 9000);
+            fetchInitialStatus();
+        }, 5 * 60 * 1000);
+    }
 });
 
 // ============================================================ settings
@@ -2109,6 +2201,7 @@ C.registerCommands(() => {
             subtitle: on ? 'Online' : 'Offline', keywords: 'wake boot pc',
             run: () => toggleRemoteMachine(m.id),
         });
+        if (on) cmds.push({ group: 'Machines', icon: 'rotate-ccw', title: `Restart ${displayName(m)}`, keywords: 'reboot power cycle', run: () => restartRemoteMachine(m.id) });
     });
     Object.values(automationConfigs).forEach(auto => {
         const running = automationStates[auto.name] && automationStates[auto.name].running;
