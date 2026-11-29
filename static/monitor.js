@@ -208,10 +208,12 @@ function updateClock() {
     const hh = h24 ? String(hours).padStart(2, '0') : String(hours);
     const mm = String(now.getMinutes()).padStart(2, '0');
     const ss = String(now.getSeconds()).padStart(2, '0');
-    C.clear(el).append(
+    // filter: native append() would print a null child as the text "null"
+    C.clear(el).append(...[
         `${hh}:${mm}`,
         seconds ? h('span.clock-seconds', { text: `:${ss}` }) : null,
-        suffix ? h('span.clock-suffix', { text: suffix }) : null);
+        suffix ? h('span.clock-suffix', { text: suffix }) : null,
+    ].filter(Boolean));
     document.getElementById('date-display').textContent =
         now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 

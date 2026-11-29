@@ -153,11 +153,12 @@
         const span = hi > lo && node.first ? { left: ((node.first - lo) / (hi - lo)) * 100, width: Math.max(1.5, ((node.last - node.first) / (hi - lo)) * 100) } : null;
         const card = h('div.node-card', { dataset: { node: node.name } },
             h('div.node-head',
-                h('div.node-title',
-                    h('span.node-name', { text: node.name }),
-                    h('span', { class: `chip ${live ? 'ok' : ''}` }, h('span', { class: `dot ${live ? 'ok live' : ''}` }), live ? 'Live' : `Last seen ${ago(node.last)}`)),
+                h('span.node-name', { text: node.name, title: node.name }),
                 h('button.btn.btn-sm.rename-btn', { type: 'button', onclick: () => openRename(card, node) }, icon('pencil'), 'Rename / merge')),
-            node.aliases.length ? h('div.node-aliases', node.aliases.map(a => h('span.chip', { title: 'Also tagged as' }, icon('radio'), a))) : null,
+            // Own row, full card width: beside the button the chip got clipped
+            h('div.node-aliases',
+                h('span', { class: `chip node-seen ${live ? 'ok' : ''}` }, h('span', { class: `dot ${live ? 'ok live' : ''}` }), live ? 'Live' : `Last seen ${ago(node.last)}`),
+                node.aliases.map(a => h('span.chip', { title: 'Also tagged as' }, icon('radio'), a))),
             h('div.node-measures', node.series.map(id => h('span.measure-pill', { title: id }, measureOf(id, node)))),
             h('div.node-stats.tnum',
                 h('span', h('b', { text: fmtCount(node.count) }), ' samples'),
@@ -640,7 +641,8 @@
         C.clear(el);
         const done = job.status !== 'running';
         el.className = `data-job ${job.status}`;
-        el.append(
+        // Native append() would print a null child as the text "null"; h() skips it.
+        el.append(...[
             h('div.job-head',
                 h('span', { class: `icon-chip ${job.status === 'failed' ? 'bad' : done ? 'ok' : 'accent'}` }, icon(job.status === 'failed' ? 'alert-circle' : done ? 'check' : 'refresh', done ? '' : 'spin')),
                 h('div.job-title', h('b', { text: job.title }), h('span.subtle', { text: done ? (job.status === 'done' ? 'Finished' : 'Failed') : 'Working… you can close this; it keeps going.' })),
@@ -649,7 +651,8 @@
                 h('span.job-step-label', { text: s.label }),
                 h('div.meter', h('div.meter-fill', { style: { width: `${Math.round((s.state === 'done' ? 1 : s.progress || 0) * 100)}%` } })),
                 h('span.job-step-pct.tnum', { text: s.state === 'done' ? 'done' : s.state === 'failed' ? 'failed' : s.state === 'pending' ? '' : `${Math.round((s.progress || 0) * 100)}%` })))),
-            job.error ? h('div.callout.bad', icon('alert-circle'), h('span', { text: job.error })) : null);
+            job.error ? h('div.callout.bad', icon('alert-circle'), h('span', { text: job.error })) : null,
+        ].filter(Boolean));
     }
 
     function watchJob(id) {

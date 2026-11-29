@@ -127,6 +127,7 @@ await until(() => req('/api/data/rename').length);
 check('merge request carries the backup choice', req('/api/data/rename')[0].body.backup === true && req('/api/data/rename')[0].body.to === 'Shop');
 await until(() => document.querySelector('#data-job .job-step'));
 check('job progress shows the backup and work steps', document.querySelectorAll('#data-job .job-step').length === 2);
+check('no stray "null" in the job panel', !/null|undefined/.test(document.getElementById('data-job').textContent), document.getElementById('data-job').textContent);
 await until(() => /Finished/.test(document.getElementById('data-job').textContent), 8000);
 await until(() => req('/api/timeseries/renames').length >= 2);
 await wait(150);

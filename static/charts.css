@@ -649,23 +649,24 @@ button.error-message {
 
 .node-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 10px;
 }
 
-.node-title {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+.node-name {
     flex: 1;
     min-width: 0;
-}
-
-.node-name {
     font-size: 17px;
     font-weight: 680;
     letter-spacing: -0.02em;
+    line-height: 1.25;
+    overflow-wrap: anywhere;  /* long names wrap; the name is the node's identity */
+}
+
+/* The last-seen chip sizes to its text; it never needs clipping */
+.node-seen {
+    max-width: none;
+    flex-shrink: 0;
 }
 
 .node-aliases,
