@@ -1658,7 +1658,9 @@ function updateInternetUI(isConnected) {
 /**
  * Health chips whose numbers change every couple of seconds (CPU, RAM, ...).
  * Each value sits in its own right-aligned, tabular-digit span whose
- * min-width is measured from the widest value it can show ("100%", "199°F")
+ * min-width is measured from its widest *usual* value ("88%", "188°F": two
+ * digits, so 0-99% never shifts; reserving for "100%" left a visible gap
+ * after the label at single digits)
  * in the chip's real font, so the chip — and every chip after it — stops
  * shifting as digits come and go. Re-measured when the theme (font) changes.
  */
@@ -1677,6 +1679,7 @@ function setHealthValues(id, label, values, sev) {
             text.append(h('span.hv', { dataset: { widest: p.widest } }));
         });
         reserveHealthWidths(text);
+        updateHealthFades();
     }
     text.querySelectorAll('.hv').forEach((el, i) => {
         if (el.textContent !== parts[i].text) el.textContent = parts[i].text;
@@ -1684,6 +1687,7 @@ function setHealthValues(id, label, values, sev) {
 }
 
 function reserveHealthWidths(root) {
+    requestAnimationFrame(updateHealthFades);
     (root || document).querySelectorAll('.health-strip .hv').forEach(el => {
         const probe = h('span.hv', { text: el.dataset.widest, style: { position: 'absolute', visibility: 'hidden', minWidth: '0' } });
         el.parentElement.appendChild(probe);
@@ -1691,6 +1695,24 @@ function reserveHealthWidths(root) {
         probe.remove();
     });
 }
+
+/** Fade whichever edge of the (phone) health strip has chips scrolled out of view. */
+function updateHealthFades() {
+    const strip = document.getElementById('health-strip');
+    if (!strip) return;
+    const FADE = '32px';
+    const more = strip.scrollWidth - strip.clientWidth;
+    strip.style.setProperty('--fade-l', more > 1 && strip.scrollLeft > 1 ? FADE : '0px');
+    strip.style.setProperty('--fade-r', more > 1 && strip.scrollLeft < more - 1 ? FADE : '0px');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const strip = document.getElementById('health-strip');
+    if (!strip) return;
+    strip.addEventListener('scroll', updateHealthFades, { passive: true });
+    window.addEventListener('resize', updateHealthFades);
+    updateHealthFades();
+});
 
 document.addEventListener('cockpit:theme', () => reserveHealthWidths());
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => reserveHealthWidths());
@@ -1842,15 +1864,15 @@ function handleSystemStatsUpdate(stats) {
         const tsev = tempColorClass(cpuTemp);
         const hasTemp = cpuTemp !== null && cpuTemp !== undefined;
         setHealthValues('health-cpu', 'CPU', [
-            { text: `${Math.round(stats.cpu_percent)}%`, widest: '100%' },
-            hasTemp ? { text: `${Math.round(cpuTemp)}°F`, widest: '199°F', sep: ' · ' } : null,
+            { text: `${Math.round(stats.cpu_percent)}%`, widest: '88%' },
+            hasTemp ? { text: `${Math.round(cpuTemp)}°F`, widest: '188°F', sep: ' · ' } : null,
         ], (sev === 'bad' || tsev === 'bad') ? 'bad' : (sev === 'warn' || tsev === 'warn') ? 'warn' : '');
     }
     if (stats.ram_percent !== undefined) {
-        setHealthValues('health-mem', 'RAM', [{ text: `${Math.round(stats.ram_percent)}%`, widest: '100%' }], ramSev === 'ok' ? '' : ramSev);
+        setHealthValues('health-mem', 'RAM', [{ text: `${Math.round(stats.ram_percent)}%`, widest: '88%' }], ramSev === 'ok' ? '' : ramSev);
     }
     if (stats.disk_percent !== undefined) {
-        setHealthValues('health-disk', 'Disk', [{ text: `${Math.round(stats.disk_percent)}%`, widest: '100%' }], diskSev === 'ok' ? '' : diskSev);
+        setHealthValues('health-disk', 'Disk', [{ text: `${Math.round(stats.disk_percent)}%`, widest: '88%' }], diskSev === 'ok' ? '' : diskSev);
     }
     if (stats.uptime) setText('system-summary', `Up ${stats.uptime}`);
 }

@@ -16,15 +16,21 @@
     transition: color var(--dur), background var(--dur), border-color var(--dur);
 }
 
+/* Phones: one horizontally scrolling row. The edges fade out (mask) wherever
+   more chips are hidden, so it reads as scrollable; dashboard.js toggles
+   --fade-l / --fade-r from the scroll position. */
 @media (max-width: 760px) {
     .health-strip {
-        width: 100%;
         flex-wrap: nowrap;
         overflow-x: auto;
+        overscroll-behavior-x: contain;
         scrollbar-width: none;
         margin: 0 -16px;
         padding: 0 16px 2px;
         width: calc(100% + 32px);
+        gap: 6px;
+        -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
+        mask-image: linear-gradient(to right, transparent 0, #000 var(--fade-l, 0px), #000 calc(100% - var(--fade-r, 0px)), transparent 100%);
     }
 
     .health-strip::-webkit-scrollbar {
@@ -733,6 +739,19 @@
 
     .entity-tile .entity-top .switch {
         margin-left: auto;
+    }
+
+    /* status + memory + uptime wraps instead of truncating in a half-width tile */
+    .entity-tile .entity-status {
+        align-items: flex-start;
+    }
+
+    .entity-tile .entity-status .dot {
+        margin-top: 5px;
+    }
+
+    .entity-tile .row-sub {
+        white-space: normal;
     }
 
     .entity-spark,
