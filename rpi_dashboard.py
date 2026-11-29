@@ -8,22 +8,29 @@ This is the top-level application file that:
 4. Provides the WSGI application entry point
 """
 import os
-from datetime import timedelta
 
-from flask import Flask, url_for
-from flask_socketio import SocketIO
-
-from app_state import DEBUG_MODE, set_socketio
-from utils import init_server_config
-from routes import register_blueprints
-from socketio_handlers import register_socketio_handlers
-from background import start_all_background_threads
-
-# Monkey patch for eventlet (only in production)
-# Must be done before importing anything that uses sockets
-if not DEBUG_MODE:
+# Monkey patch for eventlet (only in production). This must run before *any*
+# other import: modules below create threading.Lock()s at import time and
+# utils.subprocess_helper picks its tpool strategy from the patch state, so
+# patching after importing them (as this file used to) left real OS locks and
+# un-offloaded subprocess calls in place whenever the app was started with
+# `python rpi_dashboard.py` instead of gunicorn's eventlet worker (which
+# patches before loading this module). DEBUG_MODE is read straight from the
+# environment for the same reason - importing app_state first would defeat it.
+if os.environ.get('DEBUG_MODE') != '1':
     import eventlet
     eventlet.monkey_patch()
+
+from datetime import timedelta  # noqa: E402
+
+from flask import Flask, url_for  # noqa: E402
+from flask_socketio import SocketIO  # noqa: E402
+
+from app_state import DEBUG_MODE, set_socketio  # noqa: E402
+from utils import init_server_config  # noqa: E402
+from routes import register_blueprints  # noqa: E402
+from socketio_handlers import register_socketio_handlers  # noqa: E402
+from background import start_all_background_threads  # noqa: E402
 
 # Create Flask app
 app = Flask(__name__)

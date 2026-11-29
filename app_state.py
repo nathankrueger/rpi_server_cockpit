@@ -21,9 +21,12 @@ NETWORK_MONITOR_INTERVAL = 0.1  # Network speed monitoring interval in seconds (
 NETWORK_INTERFACE_RECHECK_INTERVAL = 5.0  # How often to re-detect the primary interface
 
 # Store automation state server-side - dynamically initialized from config
-# Structure: {automation_name: {'job_id': str, 'running': bool, 'output': str, 'return_code': int, 'process': subprocess.Popen}}
+# Structure: {automation_name: {'job_id': str, 'running': bool, 'output': str, 'return_code': int,
+#             'process': subprocess.Popen, 'started_at': float epoch seconds | None,
+#             'completed_at': 'HH:MM:SS mm/dd/yy' (set once a run ends)}}
 automation_state = {
-    auto['name']: {'job_id': None, 'running': False, 'output': '', 'return_code': None, 'process': None}
+    auto['name']: {'job_id': None, 'running': False, 'output': '', 'return_code': None, 'process': None,
+                   'started_at': None}
     for auto in get_all_automations()
 }
 automation_lock = threading.Lock()
@@ -51,8 +54,11 @@ service_status_lock = threading.Lock()
 internet_status_cache = {'connected': False}
 internet_status_lock = threading.Lock()
 
-# Cached device status (BluOS players, etc.; updated by background thread, pushed via WebSocket)
+# Cached device status (BluOS players, etc.; updated by background thread, pushed via WebSocket).
+# This is the client-facing copy: its `image` is the art-proxy path, never the device URL.
 device_status_cache = {}
+# Raw artwork URL per device (server-side only, read by the art proxy). Guarded by device_status_lock.
+device_art_urls = {}
 device_status_lock = threading.Lock()
 
 # Track in-progress remote machine power operations (prevents double-clicks)

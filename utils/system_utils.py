@@ -1,4 +1,5 @@
 """System statistics collection utilities."""
+import os
 import socket
 import time
 
@@ -25,35 +26,53 @@ def get_uname() -> str:
     return _uname_cache
 
 
+def _parse_top_processes(ps_output, n, sampler_parent_pid):
+    """Parse `ps -eo pid,ppid,pcpu,comm` output into the top-N list.
+
+    Drops the `ps` process that produced the output: it is our own child
+    (ppid == sampler_parent_pid) and, since ps's %CPU is lifetime CPU time over
+    lifetime wall time, a process that has done nothing but run for a few
+    milliseconds always reads ~100% - it used to top the list on every sample.
+    Any other `ps` (a user's, or one an automation runs) is kept.
+    """
+    processes = []
+    for line in ps_output.strip().split('\n'):
+        if len(processes) >= n:
+            break
+        parts = line.split(None, 3)  # pid, ppid, pcpu, comm (comm may contain spaces)
+        if len(parts) < 4:
+            continue
+        pid, ppid, cpu, name = parts
+        try:
+            pid, ppid, cpu = int(pid), int(ppid), float(cpu)
+        except ValueError:
+            continue
+        if name == 'ps' and ppid == sampler_parent_pid:
+            continue
+        processes.append({
+            'name': name,
+            'pid': pid,
+            'cpu_percent': round(cpu, 1),
+        })
+    return processes
+
+
 def get_top_cpu_processes(n=5):
     """Get top N processes by CPU usage using ps command (non-blocking).
 
     Uses ps which gives a coherent snapshot of CPU usage across all processes.
+    Note ps's %CPU is averaged over each process's lifetime, not instantaneous.
     """
     try:
-        # ps aux sorted by CPU, get top n+1 (skip header)
         result = subprocess_run(
-            ['ps', '-eo', 'pid,pcpu,comm', '--sort=-pcpu', '--no-headers'],
+            ['ps', '-eo', 'pid,ppid,pcpu,comm', '--sort=-pcpu', '--no-headers'],
             capture_output=True,
             text=True,
             timeout=5
         )
         if result.returncode != 0:
             return []
-
-        processes = []
-        for line in result.stdout.strip().split('\n')[:n]:
-            if not line.strip():
-                continue
-            parts = line.split(None, 2)  # Split into 3 parts max
-            if len(parts) >= 3:
-                pid, cpu, name = parts
-                processes.append({
-                    'name': name,
-                    'pid': int(pid),
-                    'cpu_percent': round(float(cpu), 1)
-                })
-        return processes
+        return _parse_top_processes(result.stdout, n, os.getpid())
     except Exception as e:
         print(f"Error getting top CPU processes: {e}")
         return []

@@ -47,8 +47,13 @@ def network_speed_monitor():
                 net_io_end = psutil.net_io_counters(pernic=True).get(interface)
 
                 # Calculate bytes per interval
-                upload_bytes = net_io_end.bytes_sent - net_io_start.bytes_sent
-                download_bytes = net_io_end.bytes_recv - net_io_start.bytes_recv
+                if net_io_end is None:  # interface vanished mid-sample
+                    continue
+                # Clamp: counters reset when an interface is re-created (USB
+                # dongle replug, driver reload), which would read as a negative
+                # speed for one sample.
+                upload_bytes = max(0, net_io_end.bytes_sent - net_io_start.bytes_sent)
+                download_bytes = max(0, net_io_end.bytes_recv - net_io_start.bytes_recv)
 
                 # Convert to Mbps (bytes per interval -> bytes per second -> Mbps)
                 upload_mbps = f'{(upload_bytes / NETWORK_MONITOR_INTERVAL) * 8 / (1024**2):0.2f}'

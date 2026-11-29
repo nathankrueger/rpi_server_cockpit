@@ -66,7 +66,13 @@ def get_service_memory_usage(service_name):
 
 
 def control_service(service_name, action, on_start_callback=None, on_stop_callback=None):
-    """Start or stop a systemd service."""
+    """Start, stop or restart a systemd service.
+
+    A successful restart leaves the service running, so it fires
+    on_start_callback just like a start.
+    """
+    if action not in ('start', 'stop', 'restart'):
+        return False, f'Invalid action: {action}'
     try:
         result = _run(
             ['sudo', 'systemctl', action, service_name],
@@ -77,7 +83,7 @@ def control_service(service_name, action, on_start_callback=None, on_stop_callba
         success = result.returncode == 0
 
         if success:
-            if action == 'start' and on_start_callback:
+            if action in ('start', 'restart') and on_start_callback:
                 on_start_callback(service_name)
             elif action == 'stop' and on_stop_callback:
                 on_stop_callback(service_name)

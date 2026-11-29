@@ -167,14 +167,21 @@ def _fetch(token, timeout):
         print(f"Claude usage: request failed: {e}")
         return {'available': False, 'error': 'unreachable'}
 
-    return {'available': True, 'limits': _normalize(payload)}
+    try:
+        limits = _normalize(payload)
+    except (AttributeError, TypeError, ValueError) as e:
+        # An unexpected payload shape must read as a failed lookup (and fall back
+        # to the last good reading), not escape as a 500.
+        print(f"Claude usage: unexpected response shape: {e}")
+        return {'available': False, 'error': 'unreachable'}
+    return {'available': True, 'limits': limits}
 
 
 def _parse_retry_after(header_value):
     """Seconds to wait per a Retry-After header, falling back to a fixed backoff."""
     try:
         seconds = int(float(header_value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: 'inf'
         return _DEFAULT_RATE_LIMIT_BACKOFF
     # Clamp: a missing/zero value must still back off, and an absurd one shouldn't
     # wedge the tile for hours.

@@ -23,14 +23,15 @@ KASA_PASS=""
 # Returns the IP address of the first device matching the name substring
 find_device_by_name() {
     local name_substr="$1"
-    local auth_flags=""
+    local auth_flags=()
 
     if [[ -n "$KASA_USER" ]] && [[ -n "$KASA_PASS" ]]; then
-        auth_flags="--username $KASA_USER --password $KASA_PASS"
+        auth_flags=(--username "$KASA_USER" --password "$KASA_PASS")
     fi
 
     # Run discovery and parse output
-    local discovery_output=$(kasa $auth_flags discover 2>&1)
+    local discovery_output
+    discovery_output=$(kasa "${auth_flags[@]}" discover 2>&1)
 
     # Look for device name containing the substring (case-insensitive)
     local device_ip=""
@@ -67,28 +68,24 @@ find_device_by_name() {
     return 1
 }
 
-# Function to get current plug state
+# Function to get current plug state (uses the KASA_CMD array)
 # Returns 0 if ON, 1 if OFF
 get_plug_state() {
-    local cmd="$1"
-    if $cmd state 2>/dev/null | grep "State (state):" | grep -q "True"; then
+    if "${KASA_CMD[@]}" state 2>/dev/null | grep "State (state):" | grep -q "True"; then
         return 0  # ON
     else
         return 1  # OFF
     fi
 }
 
-# Function to toggle the plug
+# Function to toggle the plug (uses the KASA_CMD array)
 toggle_plug() {
-    local cmd="$1"
-    if get_plug_state "$cmd"; then
+    if get_plug_state; then
         echo "Plug is ON, turning OFF..."
-        $cmd off
-        echo "Plug turned OFF"
+        "${KASA_CMD[@]}" off && echo "Plug turned OFF"
     else
         echo "Plug is OFF, turning ON..."
-        $cmd on
-        echo "Plug turned ON"
+        "${KASA_CMD[@]}" on && echo "Plug turned ON"
     fi
 }
 
@@ -231,32 +228,45 @@ if [[ -n "$PLUG_NAME" ]]; then
     echo "Found device at IP: $PLUG_IP"
 fi
 
-# Build command with IP (either provided or discovered)
-KASA_CMD="kasa --host $PLUG_IP"
+# Build command with IP (either provided or discovered). An array, not a
+# string, so an IP/username/password is always exactly one argument: no word
+# splitting (passwords with spaces work) and no smuggling extra kasa flags in
+# through -i/-u/-p.
+KASA_CMD=(kasa --host "$PLUG_IP")
 if [[ -n "$KASA_USER" ]] && [[ -n "$KASA_PASS" ]]; then
-    KASA_CMD="kasa --host $PLUG_IP --username $KASA_USER --password $KASA_PASS"
+    KASA_CMD+=(--username "$KASA_USER" --password "$KASA_PASS")
 fi
 
-# Execute the requested action
+# Execute the requested action. The script's exit status is kasa's, so callers
+# (the dashboard's remote-machine power control) can tell a failed switch from
+# a successful one - previously a trailing echo always made it exit 0.
 case $ACTION in
     read)
-        $KASA_CMD state
+        "${KASA_CMD[@]}" state
         ;;
     toggle)
-        toggle_plug "$KASA_CMD"
+        toggle_plug
         ;;
     on)
-        $KASA_CMD on
-        echo "Plug turned ON"
+        "${KASA_CMD[@]}" on && echo "Plug turned ON"
         ;;
     off)
-        $KASA_CMD off
-        echo "Plug turned OFF"
+        "${KASA_CMD[@]}" off && echo "Plug turned OFF"
         ;;
     wattage)
-        # Output just the numeric wattage value (e.g. "68.1")
-        $KASA_CMD feature current_consumption 2>/dev/null \
-            | grep -oP '[\d.]+(?=\s*W)' \
-            || echo "0"
+        # Output just the numeric wattage value (e.g. "68.1"). A failed read
+        # exits non-zero with no number: it used to print "0", and the
+        # dashboard's shutdown sequence takes < 5 W as "PC is off, safe to cut
+        # power" - so one flaky read during a Windows update cut its power.
+        if ! WATT_OUTPUT=$("${KASA_CMD[@]}" feature current_consumption 2>/dev/null); then
+            echo "Error: could not read wattage from $PLUG_IP" >&2
+            exit 1
+        fi
+        WATTS=$(grep -oP '[\d.]+(?=\s*W)' <<< "$WATT_OUTPUT" | head -n 1)
+        if [[ -z "$WATTS" ]]; then
+            echo "Error: no wattage in kasa output" >&2
+            exit 1
+        fi
+        echo "$WATTS"
         ;;
 esac

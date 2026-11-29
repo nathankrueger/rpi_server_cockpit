@@ -150,7 +150,12 @@ class TimeseriesDB:
                 for dp in datapoints:
                     timeseries_id = dp['timeseries_id']
                     value = dp['value']
-                    timestamp = dp.get('timestamp', datetime.now().timestamp())
+                    # `dp.get('timestamp', now)` is not enough: the ingest route
+                    # passes 'timestamp': None for points without one, and NULL
+                    # violates NOT NULL, failing the whole batch.
+                    timestamp = dp.get('timestamp')
+                    if timestamp is None:
+                        timestamp = datetime.now().timestamp()
 
                     # Convert value to float
                     if value is None:

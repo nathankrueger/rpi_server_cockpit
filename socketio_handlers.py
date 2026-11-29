@@ -29,9 +29,9 @@ def register_socketio_handlers(socketio):
         print('Client disconnected')
 
     @socketio.on('request_automation_state')
-    def handle_request_state(data):
+    def handle_request_state(data=None):
         """Handle explicit request for automation state."""
-        automation_name = data.get('automation')
+        automation_name = data.get('automation') if isinstance(data, dict) else None
         if automation_name and automation_name in automation_state:
             with automation_lock:
                 state = automation_state[automation_name].copy()

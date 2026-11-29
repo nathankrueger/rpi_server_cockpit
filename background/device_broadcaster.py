@@ -10,12 +10,13 @@ import time
 from config_loader import get_all_devices
 from app_state import (
     device_status_cache,
+    device_art_urls,
     device_status_lock,
     server_config_lock,
     get_socketio,
 )
 import app_state
-from utils.device_types import get_status_for
+from utils.device_types import get_status_for, split_client_status
 
 
 def device_status_broadcaster():
@@ -25,17 +26,21 @@ def device_status_broadcaster():
     while True:
         try:
             status = {}
+            art_urls = {}
             for device in get_all_devices():
                 device_id = device['id']
                 try:
                     info = get_status_for(device)
                     info['online'] = True
-                    status[device_id] = info
+                    # Clients get the art-proxy path, never the device's own URL.
+                    status[device_id], art_urls[device_id] = split_client_status(device_id, info)
                 except Exception as e:
                     status[device_id] = {'online': False, 'error': str(e)}
+                    art_urls[device_id] = None
 
             with device_status_lock:
                 device_status_cache.update(status)
+                device_art_urls.update(art_urls)
             socketio = get_socketio()
             if socketio:
                 socketio.emit('device_status', status, namespace='/')

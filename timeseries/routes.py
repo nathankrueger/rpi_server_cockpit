@@ -5,9 +5,12 @@ This module contains all REST API endpoints related to timeseries data
 and charting functionality.
 """
 
-from flask import Blueprint, jsonify, request, render_template
+import math
 from datetime import datetime
 
+from flask import Blueprint, jsonify, request, render_template
+
+from utils.subprocess_helper import call_blocking
 from .config import get_all_timeseries, get_timeseries, get_timeseries_info
 from .db import TimeseriesDB
 
@@ -17,6 +20,27 @@ timeseries_bp = Blueprint('timeseries', __name__)
 
 # Initialize database (will be shared across all requests)
 timeseries_db = TimeseriesDB('timeseries.db')
+
+# Chart reads are offloaded with call_blocking(): sqlite3 runs in C and can't
+# yield to eventlet, so a multi-second range query used to freeze every other
+# request and WebSocket broadcast for its duration. The read methods take no
+# lock and open their own connection, so they are safe in a tpool thread.
+# Writes stay inline: they are quick and serialize on a (green) lock.
+
+
+def _parse_timestamp(value):
+    """Return value as a finite float timestamp, None if absent, or raise ValueError."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError('timestamp must be a number')
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        raise ValueError('timestamp must be a number') from None
+    if not math.isfinite(ts):
+        raise ValueError('timestamp must be finite')
+    return ts
 
 
 @timeseries_bp.route('/charts')
@@ -82,9 +106,9 @@ def get_timeseries_data(timeseries_id):
 
     # Query data based on parameters
     if start_time is not None and end_time is not None:
-        data = timeseries_db.query_range(timeseries_id, start_time, end_time)
+        data = call_blocking(timeseries_db.query_range, timeseries_id, start_time, end_time)
     else:
-        data = timeseries_db.query_latest(timeseries_id, limit)
+        data = call_blocking(timeseries_db.query_latest, timeseries_id, limit)
 
     return jsonify({
         'id': timeseries_id,
@@ -113,8 +137,8 @@ def get_timeseries_data_batch():
     Returns:
         JSON array of timeseries data objects
     """
-    data = request.get_json()
-    if data is None:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
         return jsonify({'error': 'Invalid JSON body'}), 400
 
     timeseries_ids = data.get('timeseries_ids', [])
@@ -143,9 +167,10 @@ def get_timeseries_data_batch():
 
             # Query data
             if start_time is not None and end_time is not None:
-                ts_data = timeseries_db.query_range(ts_id, start_time, end_time, max_points=max_datapoints, algorithm=algorithm)
+                ts_data = call_blocking(timeseries_db.query_range, ts_id, start_time, end_time,
+                                        max_points=max_datapoints, algorithm=algorithm)
             else:
-                ts_data = timeseries_db.query_latest(ts_id, limit)
+                ts_data = call_blocking(timeseries_db.query_latest, ts_id, limit)
 
             results.append({
                 'id': ts_id,
@@ -215,6 +240,8 @@ def ingest_timeseries_data():
     data = request.get_json()
     if not data:
         return jsonify({'success': False, 'error': 'No JSON data provided'}), 400
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Body must be a JSON object'}), 400
 
     # Handle batch ingestion
     if 'datapoints' in data:
@@ -225,8 +252,14 @@ def ingest_timeseries_data():
         # Gateway can be specified at batch level or per-datapoint
         batch_gateway = data.get('gateway')
 
-        # Validate and process each datapoint
+        # Validate every datapoint before registering anything, so a bad point
+        # late in the batch can't leave earlier ones half-registered.
+        timestamps = []
         for i, dp in enumerate(datapoints):
+            # (A string datapoint used to slip through: `'id' in "...id..."` is a
+            # substring test, and the dp['id'] below then raised a 500.)
+            if not isinstance(dp, dict):
+                return jsonify({'success': False, 'error': f'Datapoint {i} must be an object'}), 400
             if 'id' not in dp:
                 return jsonify({'success': False, 'error': f'Missing id in datapoint {i}'}), 400
             if 'value' not in dp:
@@ -239,7 +272,12 @@ def ingest_timeseries_data():
             # Check for conflict with built-in timeseries
             if get_timeseries(dp['id']):
                 return jsonify({'success': False, 'error': f'ID "{dp["id"]}" in datapoint {i} conflicts with a built-in timeseries'}), 400
+            try:
+                timestamps.append(_parse_timestamp(dp.get('timestamp')))
+            except ValueError as e:
+                return jsonify({'success': False, 'error': f'Datapoint {i}: {e}'}), 400
 
+        for dp in datapoints:
             # Per-datapoint gateway overrides batch gateway
             gateway = dp.get('gateway', batch_gateway)
 
@@ -256,8 +294,8 @@ def ingest_timeseries_data():
 
         # Insert batch (remap 'id' to 'timeseries_id' for the DB method)
         db_datapoints = [
-            {'timeseries_id': dp['id'], 'value': dp['value'], 'timestamp': dp.get('timestamp')}
-            for dp in datapoints
+            {'timeseries_id': dp['id'], 'value': dp['value'], 'timestamp': ts}
+            for dp, ts in zip(datapoints, timestamps)
         ]
         timeseries_db.insert_datapoints_batch(db_datapoints)
         return jsonify({'success': True, 'count': len(datapoints)})
@@ -282,6 +320,10 @@ def ingest_timeseries_data():
     # Check for conflict with built-in timeseries
     if get_timeseries(timeseries_id):
         return jsonify({'success': False, 'error': f'ID "{timeseries_id}" conflicts with a built-in timeseries'}), 400
+    try:
+        timestamp = _parse_timestamp(timestamp)
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
 
     # Auto-register/update the external timeseries
     timeseries_db.register_external_timeseries(
@@ -314,7 +356,9 @@ def get_timeseries_minmax_batch():
     Returns:
         JSON object mapping timeseries_id to {min, max} values
     """
-    data = request.get_json()
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Invalid JSON body'}), 400
     timeseries_ids = data.get('timeseries_ids', [])
     start_time = data.get('start')
     end_time = data.get('end')
@@ -322,7 +366,7 @@ def get_timeseries_minmax_batch():
     if start_time is None or end_time is None:
         return jsonify({'error': 'start and end timestamps are required'}), 400
 
-    results = timeseries_db.query_minmax_batch(timeseries_ids, start_time, end_time)
+    results = call_blocking(timeseries_db.query_minmax_batch, timeseries_ids, start_time, end_time)
     return jsonify(results)
 
 

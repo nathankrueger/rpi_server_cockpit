@@ -60,6 +60,11 @@ def _normalize_image(image, host, port):
         return None
     if image.startswith('http://') or image.startswith('https://'):
         return image
+    # Relative values must stay paths on the player: without the leading '/', a
+    # value like "@other-host/x" would turn into http://player:11000@other-host/x
+    # (userinfo), i.e. a fetch from a different host.
+    if not image.startswith('/'):
+        image = '/' + image
     sep = '&' if '?' in image else '?'
     return f"{_base_url(host, port)}{image}{sep}followRedirects=1"
 
@@ -132,10 +137,22 @@ def seek(host, port, secs):
     _get(host, port, '/Play', {'seek': int(secs)})
 
 
-def fetch_artwork(image_url, timeout=DEFAULT_TIMEOUT):
-    """Fetch artwork bytes for the art proxy. Returns (data, content_type)."""
+# Album art is tens to hundreds of KB; anything far beyond this is not artwork
+# and would otherwise be buffered whole into memory.
+MAX_ARTWORK_BYTES = 10 * 1024 * 1024
+
+
+def fetch_artwork(image_url, timeout=DEFAULT_TIMEOUT, max_bytes=MAX_ARTWORK_BYTES):
+    """Fetch artwork bytes for the art proxy. Returns (data, content_type).
+
+    Raises ValueError for a non-http(s) URL or a response over max_bytes.
+    """
+    if urllib.parse.urlsplit(image_url).scheme not in ('http', 'https'):
+        raise ValueError('Unsupported artwork URL scheme')
     req = urllib.request.Request(image_url, headers={'User-Agent': 'rpi-dashboard'})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read()
+        data = resp.read(max_bytes + 1)
         content_type = resp.headers.get('Content-Type', 'image/jpeg')
+    if len(data) > max_bytes:
+        raise ValueError('Artwork too large')
     return data, content_type

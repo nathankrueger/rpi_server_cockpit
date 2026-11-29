@@ -19,8 +19,9 @@ set -e
 # Default media folder line to add/remove from minidlna.conf
 DEFAULT_MEDIA_FOLDER="media_dir=V,/media/nkrueger/Elements6TB/"
 
-# MiniDLNA configuration file
-MINIDLNA_CONF="/etc/minidlna.conf"
+# MiniDLNA configuration file (overridable for tests; the sudoers entry above
+# only covers /etc/minidlna.conf, so pointing it elsewhere gains no privilege)
+MINIDLNA_CONF="${MINIDLNA_CONF:-/etc/minidlna.conf}"
 
 # Function to display help message
 show_help() {
@@ -166,20 +167,33 @@ if [ "$ACTION" = "rescan" ]; then
     exit 0
 fi
 
-# Escape special characters for sed
-ESCAPED_LINE=$(echo "$MEDIA_LINE" | sed 's/[\/&]/\\&/g')
+# MEDIA_LINE arrives from the dashboard's free-form Arguments box and is
+# written into a root-owned config file, so only accept a single media_dir
+# line: anything else (another directive, or an embedded newline adding one)
+# is refused rather than appended to /etc/minidlna.conf.
+if [[ ! "$MEDIA_LINE" =~ ^media_dir=[^[:cntrl:]]+$ ]]; then
+    echo "Error: MEDIA_LINE must be a single 'media_dir=...' line (got: '$MEDIA_LINE')"
+    exit 1
+fi
+
+# Escape a literal string for use inside a sed /regex/ (BRE metacharacters and
+# the / delimiter), so a line is matched exactly rather than as a pattern - an
+# unescaped '.' or '*' used to let `-d` delete unrelated lines.
+sed_escape() {
+    printf '%s' "$1" | sed 's/[][\/.^$*]/\\&/g'
+}
 
 if [ "$ACTION" = "enable" ]; then
-    # Check if the line already exists
-    if sudo grep -qF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
+    # Check if the exact line already exists (-x: whole line, not a substring,
+    # so /media/a/ isn't "already present" just because /media/a/b/ is)
+    if sudo grep -qxF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
         echo "Media line already exists in $MINIDLNA_CONF"
         echo "Line: $MEDIA_LINE"
     else
         # Check if we need to remove the default line first (replace behavior)
         if [ "$MEDIA_LINE" != "$DEFAULT_MEDIA_FOLDER" ]; then
             # Remove default line if it exists
-            ESCAPED_DEFAULT=$(echo "$DEFAULT_MEDIA_FOLDER" | sed 's/[\/&]/\\&/g')
-            sudo sed -i "/^${ESCAPED_DEFAULT}/d" "$MINIDLNA_CONF"
+            sudo sed -i "/^$(sed_escape "$DEFAULT_MEDIA_FOLDER")\$/d" "$MINIDLNA_CONF"
         fi
 
         # Add the new line
@@ -195,9 +209,9 @@ if [ "$ACTION" = "enable" ]; then
     fi
 elif [ "$ACTION" = "disable" ]; then
     # Check if the line exists
-    if sudo grep -qF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
-        # Remove the line
-        sudo sed -i "/^$(echo "$MEDIA_LINE" | sed 's/[\/&]/\\&/g')/d" "$MINIDLNA_CONF"
+    if sudo grep -qxF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
+        # Remove exactly that line
+        sudo sed -i "/^$(sed_escape "$MEDIA_LINE")\$/d" "$MINIDLNA_CONF"
         echo "Removed media line from $MINIDLNA_CONF"
         echo "Line: $MEDIA_LINE"
 

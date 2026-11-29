@@ -47,6 +47,9 @@ class TimeseriesCollector:
 
     def _collection_loop(self):
         """Main collection loop."""
+        # Default up front: if reading the config ever raised, the sleep below
+        # would hit an unbound name and silently kill this daemon thread.
+        sampling_rate_seconds = app_state.SERVER_CONFIG_DEFAULTS['timeseries_sampling_interval']
         while self.running:
             try:
                 # Get sampling interval from server config

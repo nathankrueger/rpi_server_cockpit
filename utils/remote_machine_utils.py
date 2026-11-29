@@ -23,12 +23,13 @@ def check_machine_online(host, port=22, timeout=0.8, retries=2, retry_delay=0.2)
     """
     for attempt in range(1 + retries):
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            result = sock.connect_ex((host, port))
-            sock.close()
-            if result == 0:
-                return True
+            # Context manager so the socket is closed even when connect_ex()
+            # raises (e.g. an unresolvable hostname) - the old explicit close()
+            # was skipped then, leaking a socket per poll every 3s.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                if sock.connect_ex((host, port)) == 0:
+                    return True
         except Exception:
             pass
         if attempt < retries:
@@ -122,12 +123,18 @@ def read_plug_wattage(plug_name=None, plug_ip=None):
     Returns wattage as a float, or None on failure.
     """
     success, output = control_kasa_plug('wattage', plug_name=plug_name, plug_ip=plug_ip)
-    if success:
-        try:
-            return float(output.strip())
-        except (ValueError, TypeError):
-            return None
-    return None
+    if not success:
+        return None
+    # The reading is the last line: with plug_name, kasa.sh first prints its
+    # "Discovering device..." / "Found device at IP" progress lines, which made
+    # float() of the whole output fail, so name-configured plugs never reported.
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if not lines:
+        return None
+    try:
+        return float(lines[-1])
+    except (ValueError, TypeError):
+        return None
 
 
 def wait_for_offline(host, port=22, timeout=60, poll_interval=2):

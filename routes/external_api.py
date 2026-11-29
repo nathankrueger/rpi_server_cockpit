@@ -26,13 +26,28 @@ def get_stock_daily_change():
         max_points: maximum data points per symbol (uses LTTB downsampling, default 10000)
     """
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'success': False, 'error': 'Invalid JSON body'}), 400
         symbols = data.get('symbols', [])
-        requested_days = data.get('days', 30)
-        max_points = data.get('max_points', 10000)
+        # `or`-style defaults for null too: a NaN from parseInt() in the browser
+        # serializes as null.
+        requested_days = data.get('days')
+        if requested_days is None:
+            requested_days = 30
+        max_points = data.get('max_points')
+        if max_points is None:
+            max_points = 10000
 
         if not symbols:
             return jsonify({'success': False, 'error': 'No symbols provided'}), 400
+        if not isinstance(symbols, list):
+            return jsonify({'success': False, 'error': 'symbols must be a list'}), 400
+        if (isinstance(requested_days, bool) or not isinstance(requested_days, (int, float))
+                or requested_days < 0):
+            return jsonify({'success': False, 'error': 'days must be a non-negative number'}), 400
+        if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 1:
+            return jsonify({'success': False, 'error': 'max_points must be a positive integer'}), 400
 
         stock_data = {}
 
@@ -66,7 +81,10 @@ def get_stock_daily_change():
                 period1 = int(start_date.timestamp())
                 period2 = int(end_date.timestamp())
 
-                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?period1={period1}&period2={period2}&interval={interval}"
+                # Quote the symbol: it is client input spliced into the URL path,
+                # and unquoted '/', '?' or '#' could steer the request elsewhere.
+                quoted_symbol = urllib.parse.quote(str(symbol), safe='')
+                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quoted_symbol}?period1={period1}&period2={period2}&interval={interval}"
 
                 req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
                 with urllib.request.urlopen(req, timeout=15) as response:
@@ -168,11 +186,93 @@ def get_stock_daily_change():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+def _num(value, cast=float):
+    """Parse a wttr.in numeric string (they're all strings), None if absent/bad."""
+    if value is None or value == '':
+        return None
+    try:
+        return cast(float(value)) if cast is int else cast(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _desc(entry):
+    """First weatherDesc value of a current/hourly entry, or None."""
+    try:
+        return entry['weatherDesc'][0]['value']
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _clock(value):
+    """Parse a wttr.in '07:41 AM' clock string to a time, or None."""
+    try:
+        return datetime.strptime(value.strip(), '%I:%M %p').time()
+    except (AttributeError, ValueError):
+        return None
+
+
+def _is_day(current, today):
+    """True/False if local observation time is between sunrise and sunset, else None.
+
+    Only derivable when wttr.in includes `localObsDateTime`: `observation_time`
+    is UTC while sunrise/sunset are local, so comparing those would be wrong.
+    """
+    local_obs = current.get('localObsDateTime')
+    if not local_obs:
+        return None
+    try:
+        obs = datetime.strptime(local_obs.strip(), '%Y-%m-%d %I:%M %p').time()
+        astronomy = today['astronomy'][0]
+    except (AttributeError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    sunrise, sunset = _clock(astronomy.get('sunrise')), _clock(astronomy.get('sunset'))
+    if sunrise is None or sunset is None:
+        return None  # e.g. 'No sunrise' during polar night/day
+    return sunrise <= obs < sunset
+
+
+def _weather_details(weather_data):
+    """Extra fields for /api/weather from a wttr.in j1 payload. Every key is
+    always present; a value is None when upstream didn't supply it."""
+    current = (weather_data.get('current_condition') or [{}])[0]
+    days = weather_data.get('weather') or []
+    today = days[0] if days else {}
+
+    forecast = []
+    for day in days[:3]:
+        hourly = day.get('hourly') or []
+        # Index 4 is the 12:00 slot in wttr.in's 3-hourly list; it best
+        # represents the day. Fall back to the middle entry if the list is short.
+        midday = hourly[4] if len(hourly) > 4 else (hourly[len(hourly) // 2] if hourly else {})
+        forecast.append({
+            'date': day.get('date'),
+            'high': _num(day.get('maxtempF')),
+            'low': _num(day.get('mintempF')),
+            'condition': _desc(midday),
+            'weather_code': _num(midday.get('weatherCode'), int),
+        })
+
+    return {
+        'feels_like': _num(current.get('FeelsLikeF')),
+        'humidity': _num(current.get('humidity'), int),
+        'wind_mph': _num(current.get('windspeedMiles')),
+        'wind_dir': current.get('winddir16Point') or None,
+        'weather_code': _num(current.get('weatherCode'), int),
+        'is_day': _is_day(current, today),
+        'high': _num(today.get('maxtempF')),
+        'low': _num(today.get('mintempF')),
+        'forecast': forecast,
+    }
+
+
 @external_bp.route('/api/weather', methods=['POST'])
 def get_weather():
     """Get weather data for a given location using wttr.in service."""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'success': False, 'error': 'Invalid JSON body'}), 400
         location = data.get('location', '')
 
         if not location:
@@ -219,7 +319,8 @@ def get_weather():
             'success': True,
             'temperature': float(temp_f),
             'condition': condition,
-            'location': full_location
+            'location': full_location,
+            **_weather_details(weather_data),
         })
 
     except Exception as e:

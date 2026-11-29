@@ -8,8 +8,13 @@ a command endpoint, and an artwork proxy.
 from flask import Blueprint, jsonify, request, Response
 
 from config_loader import get_all_devices, get_device_config
-from app_state import device_status_cache, device_status_lock
-from utils.device_types import run_command, get_status_for
+from app_state import device_status_cache, device_art_urls, device_status_lock
+from utils.device_types import (
+    run_command,
+    get_status_for,
+    parse_command_value,
+    split_client_status,
+)
 from utils import bluos_utils
 
 devices_bp = Blueprint('devices', __name__)
@@ -58,12 +63,18 @@ def device_command(device_id):
     if not device:
         return jsonify({'success': False, 'error': 'Unknown device'}), 404
 
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
     action = data.get('action')
     value = data.get('value') if action in _VALUE_ACTIONS else None
 
-    if action in _VALUE_ACTIONS and value is None:
-        return jsonify({'success': False, 'error': f"'{action}' requires a value"}), 400
+    if action in _VALUE_ACTIONS:
+        if value is None:
+            return jsonify({'success': False, 'error': f"'{action}' requires a value"}), 400
+        value = parse_command_value(value)
+        if value is None:
+            return jsonify({'success': False, 'error': f"'{action}' value must be a finite number"}), 400
 
     try:
         ok = run_command(device, action, value)
@@ -75,10 +86,12 @@ def device_command(device_id):
     # Fetch fresh status for immediate feedback; tolerate a transient failure.
     status = None
     try:
-        status = get_status_for(device)
-        status['online'] = True
+        raw_status = get_status_for(device)
+        raw_status['online'] = True
+        status, art_url = split_client_status(device_id, raw_status)
         with device_status_lock:
             device_status_cache[device_id] = status
+            device_art_urls[device_id] = art_url
     except Exception:
         pass
 
@@ -89,16 +102,21 @@ def device_command(device_id):
 def device_art(device_id):
     """Proxy the current album artwork bytes for a device.
 
-    Reads the current image URL from the status cache and streams the bytes,
-    keeping the device address off the client and sidestepping relative-URL /
-    redirect / mixed-content issues.
+    Reads the current image URL from the server-side art-URL map (the client
+    only ever sees this route's path) and streams the bytes, keeping the device
+    address off the client and sidestepping relative-URL / redirect /
+    mixed-content issues. Any query string (the `k` cache key in the status
+    payload's `image`, or the frontend's own `ts`) is ignored.
+
+    Only image/* responses are passed through, with nosniff: the upstream URL
+    comes from the player (often a third-party artwork host), and relaying an
+    arbitrary Content-Type would let it serve HTML/JS from the dashboard origin.
     """
     if not get_device_config(device_id):
         return jsonify({'error': 'Unknown device'}), 404
 
     with device_status_lock:
-        cached = device_status_cache.get(device_id, {})
-    image_url = cached.get('image')
+        image_url = device_art_urls.get(device_id)
     if not image_url:
         return jsonify({'error': 'No artwork available'}), 404
 
@@ -107,4 +125,10 @@ def device_art(device_id):
     except Exception as e:
         return jsonify({'error': str(e)}), 502
 
-    return Response(data, content_type=content_type, headers={'Cache-Control': 'no-cache'})
+    if not content_type.split(';', 1)[0].strip().lower().startswith('image/'):
+        return jsonify({'error': 'Artwork is not an image'}), 502
+
+    return Response(data, content_type=content_type, headers={
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+    })

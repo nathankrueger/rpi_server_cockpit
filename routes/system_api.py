@@ -22,44 +22,40 @@ def get_server_config():
         return jsonify(app_state.server_config.copy())
 
 
+# Runtime-tunable intervals: key -> (min, max) seconds.
+_SERVER_CONFIG_RANGES = {
+    'system_stats_interval': (0.1, 60),
+    'service_status_interval': (1, 300),
+    'internet_check_interval': (1, 300),
+}
+
+
 @system_bp.route('/api/server_config', methods=['POST'])
 def set_server_config():
-    """Update server configuration."""
-    data = request.get_json()
-    if not data:
+    """Update server configuration.
+
+    All supplied keys are validated before any is applied, so a request with
+    one bad value changes nothing (it used to apply the keys checked before the
+    bad one in memory - without persisting them - and still return 400).
+    """
+    data = request.get_json(silent=True)
+    if not data or not isinstance(data, dict):
         return jsonify({'success': False, 'error': 'No data provided'}), 400
 
     updated = {}
-    with server_config_lock:
-        # Validate and update system_stats_interval
-        if 'system_stats_interval' in data:
-            val = data['system_stats_interval']
-            if isinstance(val, (int, float)) and 0.1 <= val <= 60:
-                app_state.server_config['system_stats_interval'] = float(val)
-                updated['system_stats_interval'] = float(val)
-            else:
-                return jsonify({'success': False, 'error': 'system_stats_interval must be between 0.1 and 60 seconds'}), 400
+    for key, (low, high) in _SERVER_CONFIG_RANGES.items():
+        if key not in data:
+            continue
+        val = data[key]
+        # bool is an int subclass; `true` is not an interval.
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not low <= val <= high:
+            return jsonify({'success': False, 'error': f'{key} must be between {low} and {high} seconds'}), 400
+        updated[key] = float(val)
 
-        # Validate and update service_status_interval
-        if 'service_status_interval' in data:
-            val = data['service_status_interval']
-            if isinstance(val, (int, float)) and 1 <= val <= 300:
-                app_state.server_config['service_status_interval'] = float(val)
-                updated['service_status_interval'] = float(val)
-            else:
-                return jsonify({'success': False, 'error': 'service_status_interval must be between 1 and 300 seconds'}), 400
-
-        # Validate and update internet_check_interval
-        if 'internet_check_interval' in data:
-            val = data['internet_check_interval']
-            if isinstance(val, (int, float)) and 1 <= val <= 300:
-                app_state.server_config['internet_check_interval'] = float(val)
-                updated['internet_check_interval'] = float(val)
-            else:
-                return jsonify({'success': False, 'error': 'internet_check_interval must be between 1 and 300 seconds'}), 400
-
-        # Persist to file if any changes were made
-        if updated:
+    if updated:
+        with server_config_lock:
+            app_state.server_config.update(updated)
+            # Persist to file
             save_server_config(app_state.server_config)
 
     return jsonify({'success': True, 'updated': updated})

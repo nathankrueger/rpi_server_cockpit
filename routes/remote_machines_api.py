@@ -58,8 +58,8 @@ def get_machines():
 @remote_machines_bp.route('/api/remote_machine/control/<machine_id>', methods=['POST'])
 def control_machine(machine_id):
     """Control a remote machine (start/stop)."""
-    data = request.get_json()
-    action = data.get('action')
+    data = request.get_json(silent=True)
+    action = data.get('action') if isinstance(data, dict) else None
 
     if action not in ('start', 'stop'):
         return jsonify({'success': False, 'error': 'Invalid action'}), 400
@@ -95,6 +95,10 @@ def control_machine(machine_id):
             else:
                 print(f"Failed to turn on plug for {machine_id}: {output}")
                 _emit_progress(machine_id, 'PLUG ON FAILED')
+        except Exception as e:
+            # A background task's exception is otherwise lost silently.
+            print(f"Error starting {machine_id}: {e}")
+            _emit_progress(machine_id, 'START FAILED')
         finally:
             with remote_machine_ops_lock:
                 remote_machine_operations.pop(machine_id, None)
@@ -106,7 +110,11 @@ def control_machine(machine_id):
                 print(f"Cannot stop {machine_id}: no host configured")
                 _emit_progress(machine_id, 'NO HOST — CANNOT SHUTDOWN')
                 return
-            user = config['ssh_user']
+            user = config.get('ssh_user')
+            if not user:
+                print(f"Cannot stop {machine_id}: no ssh_user configured")
+                _emit_progress(machine_id, 'NO SSH USER — CANNOT SHUTDOWN')
+                return
             port = config.get('ssh_port', 22)
             ssh_key = config.get('ssh_key')
             shutdown_cmd = config.get('shutdown_command', 'shutdown.exe /s /t 0')
@@ -151,6 +159,9 @@ def control_machine(machine_id):
             else:
                 print(f"Failed to turn off plug for {machine_id}: {output}")
                 _emit_progress(machine_id, 'PLUG OFF FAILED')
+        except Exception as e:
+            print(f"Error stopping {machine_id}: {e}")
+            _emit_progress(machine_id, 'STOP FAILED')
         finally:
             with remote_machine_ops_lock:
                 remote_machine_operations.pop(machine_id, None)

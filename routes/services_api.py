@@ -8,6 +8,10 @@ from utils.subprocess_helper import run as subprocess_run
 
 services_bp = Blueprint('services', __name__)
 
+# Actions /api/control/<service> accepts. Each maps to `sudo systemctl <action>`,
+# all three of which the documented sudoers entry allows.
+CONTROL_ACTIONS = ('start', 'stop', 'restart')
+
 
 # Optional callbacks for service control actions
 def on_service_start(service_name):
@@ -70,11 +74,11 @@ def get_service_details(service):
 
 @services_bp.route('/api/control/<service>', methods=['POST'])
 def control(service):
-    """Control a service (start/stop)."""
-    data = request.get_json()
-    action = data.get('action')  # 'start' or 'stop'
+    """Control a service. Body: {"action": "start" | "stop" | "restart"}."""
+    data = request.get_json(silent=True)
+    action = data.get('action') if isinstance(data, dict) else None
 
-    if action not in ['start', 'stop']:
+    if action not in CONTROL_ACTIONS:
         return jsonify({'success': False, 'error': 'Invalid action'}), 400
 
     # Get service configuration
