@@ -152,6 +152,10 @@ class JobRunner:
                           lambda op_id, progress: self.m.execute_split(plan, op_id, progress),
                           plan=plan, backup=backup, sync=sync)
 
+    def extract(self, plan: dict, title: str, backup: bool = True, sync: bool = False) -> dict:
+        return self.start('extract', title, lambda op_id, progress: self.m.execute_extract(plan, op_id, progress),
+                          plan=plan, backup=backup, sync=sync)
+
     def delete_node(self, name: str, backup: bool = True, sync: bool = False, plan: Optional[dict] = None) -> dict:
         plan = plan or self.m.plan_delete_node(name)
         return self.start('delete_node', f'Deleting node {plan["name"]}',
@@ -204,6 +208,9 @@ class JobRunner:
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 elif kind == 'split' and plan.get('moves') and plan.get('until') is not None:
                     self.start('split', f'{op.get("title")} (resumed)', lambda op_id, progress, p=plan: self.m.execute_split(p, op_id, progress),
+                               plan=plan, op_id=op['op_id'], resumed=True, sync=True)
+                elif kind == 'extract' and plan.get('moves'):
+                    self.start('extract', f'{op.get("title")} (resumed)', lambda op_id, progress, p=plan: self.m.execute_extract(p, op_id, progress),
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 elif kind == 'delete_node' and plan.get('series_ids') and plan.get('name'):
                     self.start('delete_node', f'{op.get("title")} (resumed)',

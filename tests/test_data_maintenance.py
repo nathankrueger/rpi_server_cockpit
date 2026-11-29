@@ -402,6 +402,64 @@ def test_split_refuses_bad_plans(env):
         JobRunner(m).split('A', 'B', NOW, sync=True)
 
 
+# --------------------------------------------------------------------- extract (exact samples)
+
+def _interleaved_scene(db, m):
+    """Radio ab01-9 (not ours) was merged into the basement, whose own history
+    interleaves with it in time: no time bound separates them."""
+    mine = add_node(db, 'Camper Basement', 60, step=60.0)
+    theirs = add_node(db, 'ab01-9', 20, step=60.0, offset=30.0)       # timestamps between ours
+    want_mine = {sid: samples(db.db_path, sid) for sid in mine}
+    want_theirs = {sid: samples(db.db_path, sid) for sid in theirs}
+    metas = m.external_series()
+    plan = {'moves': [{'from_id': f'camper_basement_{sid[len("ab01_9_"):]}', 'to_id': sid,
+                       'timestamps': sorted(want_theirs[sid]), 'meta': {k: metas[sid][k] for k in
+                       ('name', 'units', 'category', 'tags', 'description', 'gateway', 'node', 'node_id')}}
+                      for sid in theirs], 'samples': 60}
+    m.execute_rename(m.plan_rename('ab01-9', 'Camper Basement'), 'oops')    # the mistake
+    assert all(meta(m, sid) is None for sid in theirs)
+    return plan, want_mine, want_theirs
+
+
+def test_extract_pulls_out_exactly_the_listed_samples(env):
+    db, m = env
+    plan, want_mine, want_theirs = _interleaved_scene(db, m)
+    r = m.execute_extract(plan, 'fix')
+    assert r['moved'] == 60 and r['dropped_duplicates'] == 0
+    assert m.execute_extract(plan, 'fix')['moved'] == 0, 'idempotent'
+    for sid, e in {**want_mine, **want_theirs}.items():
+        assert samples(db.db_path, sid) == e, sid
+    nodes = {n['name']: n for n in m.nodes()}
+    assert set(nodes) == {'Camper Basement', 'ab01-9'} and nodes['ab01-9']['radios'] == ['ab01-9']
+
+
+@pytest.mark.parametrize('crash_at', [0, 2, 5])
+def test_extract_interrupted_then_recovered(env, monkeypatch, crash_at):
+    db, m = env
+    plan, want_mine, want_theirs = _interleaved_scene(db, m)
+    m.journal('op1', 'start', kind='extract', title='Moving ab01-9 out', plan=plan)
+    restore = crash_after(m, crash_at, monkeypatch)
+    with pytest.raises(Crash):
+        m.execute_extract(plan, 'op1')
+    restore()
+    assert JobRunner(Maintenance(db.db_path, journal_path=m.journal_path)).recover(sync=True) == ['op1']
+    for sid, e in {**want_mine, **want_theirs}.items():
+        assert samples(db.db_path, sid) == e, sid
+
+
+def test_extract_target_keeps_its_own_value(env):
+    db, m = env
+    a = add_node(db, 'A', 6)
+    b = add_node(db, 'B', 6)                       # same timestamps
+    before_b = samples(db.db_path, b[0])
+    ts = sorted(samples(db.db_path, a[0]))[:3]
+    plan = {'moves': [{'from_id': a[0], 'to_id': b[0], 'timestamps': ts, 'meta': {'name': 'x', 'units': 'y'}}], 'samples': 3}
+    r = m.execute_extract(plan)
+    assert r == {'moved': 0, 'dropped_duplicates': 3, 'series': [{'from_id': a[0], 'to_id': b[0], 'moved': 0, 'dropped_duplicates': 3}]}
+    assert samples(db.db_path, b[0]) == before_b and meta(m, b[0])['name'] != 'x', 'existing metadata untouched'
+    assert len(samples(db.db_path, a[0])) == 3
+
+
 # --------------------------------------------------------------------- delete node
 
 def test_delete_node_spares_nodes_sharing_its_id_prefix(env):

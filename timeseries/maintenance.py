@@ -466,6 +466,63 @@ class Maintenance:
         finally:
             conn.close()
 
+    # ------------------------------------------------------------ extract (move an exact set of samples)
+    def execute_extract(self, plan: dict, op_id: str = '', progress: Optional[Callable] = None) -> dict:
+        """Move exactly the listed samples of each series to another series, registering that
+        series' metadata if it doesn't exist. For undoing a merge whose samples interleave in
+        time with the target's own, so no time bound separates them: the exact timestamps come
+        from a backup taken before the merge and are journaled in the plan.
+
+        plan = {'moves': [{'from_id', 'to_id', 'timestamps': [...], 'meta': {name, units,
+        category, tags, description, gateway, node, node_id}}], 'samples': n}
+        Idempotent: only rows still under from_id at a listed timestamp move; the target keeps
+        its own value at a timestamp it already has (counted as dropped)."""
+        conn = self.connect()
+        total, done = max(1, plan.get('samples') or 1), 0
+        result = {'moved': 0, 'dropped_duplicates': 0, 'series': []}
+        try:
+            for mv in plan['moves']:
+                meta = mv['meta']
+                conn.execute('BEGIN IMMEDIATE')
+                try:
+                    conn.execute('''INSERT OR IGNORE INTO external_timeseries
+                                    (id, name, units, category, tags, description, gateway, node, node_id)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                                 (mv['to_id'], meta['name'], meta['units'], meta.get('category', 'External'),
+                                  json.dumps(meta.get('tags') or []), meta.get('description', ''), meta.get('gateway'),
+                                  meta.get('node'), meta.get('node_id')))
+                    conn.execute('COMMIT')
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute('ROLLBACK')
+                    raise
+                ts = sorted(mv['timestamps'])
+                moved = dropped = 0
+                for i in range(0, len(ts), self.chunk_rows):
+                    part = ts[i:i + self.chunk_rows]
+                    marks = ','.join('?' * len(part))
+                    conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        moved += conn.execute(f'UPDATE OR IGNORE timeseries_data SET timeseries_id = ? '
+                                              f'WHERE timeseries_id = ? AND timestamp IN ({marks})',
+                                              (mv['to_id'], mv['from_id'], *part)).rowcount
+                        dropped += conn.execute(f'DELETE FROM timeseries_data WHERE timeseries_id = ? AND timestamp IN ({marks})',
+                                                (mv['from_id'], *part)).rowcount
+                        self._commit_chunk(conn)
+                    except BaseException:
+                        if conn.in_transaction:
+                            conn.execute('ROLLBACK')
+                        raise
+                    done += len(part)
+                    if progress:
+                        progress(min(1.0, done / total))
+                result['moved'] += moved
+                result['dropped_duplicates'] += dropped
+                result['series'].append({'from_id': mv['from_id'], 'to_id': mv['to_id'], 'moved': moved, 'dropped_duplicates': dropped})
+            return result
+        finally:
+            conn.close()
+
     def _rewrite_metadata(self, conn, mv: dict, plan: dict, op_id: str):
         metas = self.external_series(conn)
         src = metas.get(mv['from_id'])
