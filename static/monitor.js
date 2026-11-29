@@ -380,8 +380,8 @@ function renderServiceGlance(statusData) {
         el.classList.toggle('is-down', !isActive);
         el.querySelector('.dot').className = `dot ${isActive ? 'ok' : 'bad'}`;
         const since = s && typeof s === 'object' ? s.since : null;
-        const up = isActive && since ? ` · up ${C.formatDuration(Date.now() / 1000 - since)}` : '';
-        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}${up}`;
+        const uptime = isActive && since ? ` · up ${C.formatDuration(Date.now() / 1000 - since)}` : '';
+        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}${uptime}`;
     });
     const summary = document.getElementById('services-glance-summary');
     summary.textContent = up === servicesList.length ? `All ${up} running` : `${up}/${servicesList.length} running`;

@@ -73,6 +73,10 @@ FETCH_STUB = """
       return ok(out);
     }
     if (url.includes('/api/claude/usage')) return ok({enabled: false});
+    if (url.endsWith('/api/services')) return ok([{id: 'a', display_name: 'Alpha', enabled: true},
+                                                  {id: 'b', display_name: 'BETA', enabled: true}]);
+    if (url.endsWith('/api/status')) return ok({a: {running: true, since: now - 3600}, b: {running: false}, internet: true});
+    if (url.endsWith('/api/system')) return ok({uptime: '1d 2h', disk_percent: 10, disk_free_gb: 100, cpu_percent: 5, cpu_temp: 120});
     return Promise.reject(new TypeError('offline harness: ' + url));
   };
   %(seed)s
@@ -368,6 +372,16 @@ const container = document.getElementById('sensor-data');
 const domIds = () => Array.from(container.querySelectorAll(':scope > .sensor-item')).map(e => e.dataset.sortId);
 const savedIds = () => JSON.parse(localStorage.getItem('selectedSensors'));
 const tile = id => container.querySelector(`.sensor-item[data-sort-id="${id}"]`);
+
+// --- the status poll (services glance, uptime, connection pill) works
+const glance = Array.from(document.querySelectorAll('#service-indicators .glance-item'));
+check('services glance renders every service', glance.length === 2 && glance[0].textContent === 'Alpha'
+  && glance[1].textContent === 'Beta', glance.map(e => e.textContent));
+check('running / stopped dots and uptime tooltip', glance[0].querySelector('.dot').classList.contains('ok')
+  && glance[1].querySelector('.dot').classList.contains('bad') && /up 1h/.test(glance[0].title), glance.map(e => e.title));
+check('system values filled in', document.getElementById('uptime-status').textContent === '1d 2h');
+check('connection pill is not "unreachable"', document.getElementById('conn-label').textContent === 'Connected',
+  document.getElementById('conn-label').textContent);
 
 await updateSensorDisplay();
 check('tiles render in saved order', JSON.stringify(domIds()) === '["s1","s2","s3","s4","empty"]', domIds());
