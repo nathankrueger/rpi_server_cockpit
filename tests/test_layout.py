@@ -107,6 +107,28 @@ for (let i = 0; i < 40 && !/Running/.test(document.getElementById('alpha-status'
 // --- uptime + restarts in the status line
 const alphaSub = document.getElementById('alpha-status').textContent;
 check('status shows uptime and auto-restarts', /up 1d 1h/.test(alphaSub) && /2× restarted/.test(alphaSub), alphaSub);
+check('every widget grid on the page is arrangeable (System cards included)',
+  Array.from(document.querySelectorAll('.widget-grid')).every(g => Array.from(g.children).every(el =>
+    el.querySelector(':scope > .drag-handle') && el.querySelector(':scope > .resize-grip'))),
+  Array.from(document.querySelectorAll('.widget-grid > *')).filter(el => !el.querySelector(':scope > .resize-grip')).map(el => el.dataset.widgetId));
+{
+  const sys = document.getElementById('system-grid');
+  const cpu = sys.querySelector('[data-widget-id="stat:cpu"]');
+  const g = cpu.querySelector(':scope > .resize-grip');
+  const s0 = center(g);
+  const sgap = parseFloat(getComputedStyle(sys).columnGap), scol = (sys.clientWidth - sgap * 11) / 12;
+  ptr('pointerdown', g, s0.x, s0.y);
+  for (let i = 1; i <= 4; i++) { ptr('pointermove', g, s0.x + (scol + sgap) * i / 4, s0.y); await frame(); }
+  ptr('pointerup', g, s0.x + (scol + sgap), s0.y);
+  await frame();
+  check('System cards resize', cpu.style.getPropertyValue('--w') === '4', cpu.style.getPropertyValue('--w'));
+  const order0 = Array.from(sys.children).map(e => e.dataset.widgetId);
+  const ram = sys.querySelector('[data-widget-id="stat:ram"]').getBoundingClientRect();
+  await dragTo(sys.querySelector('[data-widget-id="stat:disk"] > .drag-handle'), ram.left + 10, ram.top + ram.height / 2);
+  const order1 = Array.from(sys.children).map(e => e.dataset.widgetId);
+  check('System cards reorder', order1.indexOf('stat:disk') < order1.indexOf('stat:ram'), {order0, order1});
+  check('System layout persisted', !!localStorage.getItem('cockpit.layout.dashboard.system'));
+}
 check('default tile span is 3 of 12', spanOf(widget('svc:alpha')) === 3, spanOf(widget('svc:alpha')));
 
 // --- resize alpha 2 columns wider by dragging its corner grip horizontally
@@ -125,8 +147,8 @@ let saved = LS('cockpit.layout.dashboard.services');
 check('width persisted', saved && saved.sizes['svc:alpha'] && saved.sizes['svc:alpha'].w === 5, saved);
 check('badge removed after release', !widget('svc:alpha').querySelector('.size-badge'));
 await wait(900);  // sync batches writes for 600ms
-check('layout change is synced to the server', syncPosts().some(p => p.body.set
-  && JSON.parse(p.body.set['cockpit.layout.dashboard.services'] || '{}').sizes['svc:alpha'].w === 5), syncPosts());
+check('layout change is synced to the server', syncPosts().some(p => p.body.set && p.body.set['cockpit.layout.dashboard.services']
+  && (JSON.parse(p.body.set['cockpit.layout.dashboard.services']).sizes['svc:alpha'] || {}).w === 5), syncPosts());
 check('appearance is not synced (per device)', !syncPosts().some(p => Object.keys(p.body.set || {}).some(k => k.startsWith('cockpit.theme'))));
 
 // --- vertical resize sets an explicit height

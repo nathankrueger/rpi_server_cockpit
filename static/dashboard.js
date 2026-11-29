@@ -2065,6 +2065,9 @@ C.registerCommands(() => {
 async function init() {
     applyOutputFontSize();
     setupSections();
+    // The System cards are static markup in index.html (the other sections are
+    // rendered from config), so attach their grid here.
+    grids.system = Layout.attach(document.getElementById('system-grid'), { key: 'system' });
 
     const confirmToggle = document.getElementById('confirm-stop-toggle');
     confirmToggle.addEventListener('click', () => setSwitch(confirmToggle, confirmToggle.getAttribute('aria-checked') !== 'true'));
