@@ -13,7 +13,12 @@
  *     keys on the focused grip resize by one column / 20px.
  *
  * Order and sizes persist in localStorage under
- *   cockpit.layout.<page>.<key>  =  {order: [ids], sizes: {id: {w, h}}}
+ *   cockpit.layout.<class>.<page>.<key>  =  {order: [ids], sizes: {id: {w, h}}}
+ *
+ * <class> is the device class (Cockpit.deviceClass(): 'compact' for phones,
+ * 'full' otherwise), so a phone and a desktop each keep their own layout.
+ * A compact device with no layout of its own for a grid uses the full one;
+ * its first change forks a compact copy.
  * so the Settings / edit-bar "Reset layout" can clear a page by prefix.
  *
  * Widths are stored in 12-column units. Narrow containers fall back via CSS
@@ -77,15 +82,26 @@
         return Math.round(v / step) * step;
     }
 
-    function storageKey(page, key) {
-        return `cockpit.layout.${page}.${key}`;
+    function currentClass() {
+        const C = typeof window !== 'undefined' ? window.Cockpit : null;
+        return C && typeof C.deviceClass === 'function' ? C.deviceClass() : 'full';
+    }
+
+    function storageKey(page, key, cls) {
+        return `cockpit.layout.${cls || currentClass()}.${page}.${key}`;
+    }
+
+    /** Where a compact device reads from until it has its own copy. */
+    function fallbackKey(page, key, cls) {
+        return (cls || currentClass()) === 'compact' ? storageKey(page, key, 'full') : null;
     }
 
     // ------------------------------------------------------------ storage
 
-    function load(k) {
+    function load(k, fallback) {
         try {
-            const raw = localStorage.getItem(k);
+            let raw = localStorage.getItem(k);
+            if (raw === null && fallback) raw = localStorage.getItem(fallback);
             const v = raw ? JSON.parse(raw) : null;
             return v && typeof v === 'object' ? v : {};
         } catch (e) {
@@ -104,14 +120,15 @@
         const doc = container.ownerDocument;
         const win = doc.defaultView;
         const page = opts.page || (doc.body && doc.body.dataset.page) || 'page';
-        const key = storageKey(page, opts.key || container.id || 'grid');
+        const gridKey = opts.key || container.id || 'grid';
+        const key = storageKey(page, gridKey);
         const itemSelector = opts.itemSelector || '.widget';
         const getId = opts.getId || function (el) { return el.dataset.widgetId; };
         const minW = opts.minW || 2;
         const minH = opts.minH || 72;
         const reorder = opts.reorder !== false;
         const resize = opts.resize !== false;
-        let state = load(key);
+        let state = load(key, fallbackKey(page, gridKey));
         if (!Array.isArray(state.order)) state.order = [];
         if (!state.sizes || typeof state.sizes !== 'object') state.sizes = {};
 
@@ -408,10 +425,12 @@
     function flag(name, fallback) {
         const page = (typeof document !== 'undefined' && document.body && document.body.dataset.page) || 'page';
         const k = storageKey(page, 'flag.' + name);
+        const fb = fallbackKey(page, 'flag.' + name);
         return {
             get: function () {
                 try {
-                    const v = localStorage.getItem(k);
+                    let v = localStorage.getItem(k);
+                    if (v === null && fb) v = localStorage.getItem(fb);
                     return v === null ? !!fallback : v === 'true';
                 } catch (e) {
                     return !!fallback;
@@ -432,6 +451,7 @@
             snap: snap,
             clamp: clamp,
             storageKey: storageKey,
+            fallbackKey: fallbackKey,
         },
         COLS: COLS,
     };

@@ -48,7 +48,14 @@ test('heights snap to the step', () => {
     assert.equal(snap(0, 4), 0);
 });
 
-test('storage keys are namespaced per page so a page can be reset by prefix', () => {
-    assert.equal(storageKey('dashboard', 'services'), 'cockpit.layout.dashboard.services');
-    assert.ok(storageKey('charts', 'charts').startsWith('cockpit.layout.charts.'));
+test('storage keys are namespaced per device class and page', () => {
+    // no window.Cockpit under Node -> the full (desktop) class
+    assert.equal(storageKey('dashboard', 'services'), 'cockpit.layout.full.dashboard.services');
+    assert.equal(storageKey('dashboard', 'services', 'compact'), 'cockpit.layout.compact.dashboard.services');
+});
+
+test('a compact device falls back to the full layout; full has no fallback', () => {
+    const { fallbackKey } = L.utils;
+    assert.equal(fallbackKey('charts', 'charts', 'compact'), 'cockpit.layout.full.charts.charts');
+    assert.equal(fallbackKey('charts', 'charts', 'full'), null);
 });

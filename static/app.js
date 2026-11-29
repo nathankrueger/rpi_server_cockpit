@@ -52,6 +52,50 @@
         },
     };
 
+    // ----------------------------------------------------- device class
+    /**
+     * 'compact' (phones) or 'full' (everything else) — picks which layout a
+     * page uses (static/layout.js). Decided by the screen, not the user agent
+     * (iPads report desktop Safari): the same 760px breakpoint where the phone
+     * tab bar appears, plus phones held in landscape. Fixed for the life of
+     * the page so resizing a desktop window never swaps layouts mid-session.
+     */
+    const DEVICE_CLASS = (function () {
+        try {
+            return window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 500px)').matches ? 'compact' : 'full';
+        } catch (e) {
+            return 'full';
+        }
+    })();
+
+    function deviceClass() {
+        return DEVICE_CLASS;
+    }
+
+    /**
+     * Layouts used to be one per page for every device
+     * (cockpit.layout.<page>.<key>). They become the desktop ('full') layout;
+     * phones start from it until customized. Runs after the first sync pull,
+     * and the renames sync, so every device converges.
+     */
+    function migrateLayoutKeys() {
+        let ls;
+        try { ls = window.localStorage; } catch (e) { return; }
+        if (!ls) return;
+        const old = [];
+        for (let i = 0; i < ls.length; i++) {
+            const k = ls.key(i);
+            if (!k || !k.startsWith('cockpit.layout.')) continue;
+            const seg = k.slice('cockpit.layout.'.length).split('.')[0];
+            if (seg !== 'full' && seg !== 'compact') old.push(k);
+        }
+        old.forEach(k => {
+            const next = 'cockpit.layout.full.' + k.slice('cockpit.layout.'.length);
+            if (ls.getItem(next) === null) ls.setItem(next, ls.getItem(k));
+            ls.removeItem(k);
+        });
+    }
+
     // ------------------------------------------------- cross-device sync
     /**
      * Layouts, chart configs, sensor picks and page settings follow you
@@ -219,9 +263,12 @@
         }
 
         const ready = new Promise(resolve => {
-            if (!ls || !enabled()) { resolve(); return; }
-            const t = setTimeout(resolve, 2500);
-            pull().catch(() => []).then(() => { clearTimeout(t); resolve(); });
+            const done = () => { migrateLayoutKeys(); resolve(); };
+            if (!ls || !enabled()) { done(); return; }
+            let settled = false;
+            const finish = () => { if (!settled) { settled = true; done(); } };
+            const t = setTimeout(finish, 2500);
+            pull().catch(() => []).then(() => { clearTimeout(t); finish(); });
         });
 
         let readySettled = false;
@@ -234,7 +281,9 @@
             try { changed = await pull(); } catch (e) { return; }
             if (!changed.length) return;
             const page = (document.body && document.body.dataset.page) || '';
-            const relevant = changed.some(k => !k.startsWith('cockpit.layout.') || k.startsWith(`cockpit.layout.${page}.`));
+            const mine = (cls) => `cockpit.layout.${cls}.${page}.`;
+            const relevant = changed.some(k => !k.startsWith('cockpit.layout.') || k.startsWith(mine(DEVICE_CLASS))
+                || (DEVICE_CLASS === 'compact' && k.startsWith(mine('full'))));
             if (relevant) {
                 toast('Layout or settings changed on another device', 'info', 10000, { label: 'Reload', run: () => location.reload() });
             }
@@ -832,6 +881,8 @@
 
     function setEditing(on) {
         document.body.classList.toggle('is-editing', !!on);
+        const label = document.getElementById('edit-bar-which');
+        if (label) label.textContent = DEVICE_CLASS === 'compact' ? 'Phone layout' : 'Desktop layout';
         const btn = document.getElementById('customize-btn');
         if (btn) {
             btn.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -845,13 +896,16 @@
     }
 
     async function resetLayout() {
+        const phone = DEVICE_CLASS === 'compact';
         const ok = await confirmDialog({
-            title: 'Reset this page’s layout?',
-            body: 'Card order, sizes and collapsed sections on this page go back to the defaults.',
+            title: phone ? 'Reset this page’s phone layout?' : 'Reset this page’s layout?',
+            body: phone
+                ? 'Your phone arrangement of this page is discarded, and it goes back to matching the desktop layout. The desktop layout is not changed.'
+                : 'Card order, sizes and collapsed sections on this page go back to the defaults on desktop. A phone layout you customized separately is kept.',
             confirmLabel: 'Reset layout',
         });
         if (!ok) return;
-        const prefix = `cockpit.layout.${pageKey()}.`;
+        const prefix = `cockpit.layout.${DEVICE_CLASS}.${pageKey()}.`;
         store.keys().filter(k => k.startsWith(prefix)).forEach(k => store.remove(k));
         document.dispatchEvent(new CustomEvent('cockpit:layout-reset'));
         // let the reset reach the server first, or the reload would pull the old layout back
@@ -1485,7 +1539,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette, server,
+        registerCommands, openPalette, server, deviceClass,
         sync, ready: sync.ready,
     };
 

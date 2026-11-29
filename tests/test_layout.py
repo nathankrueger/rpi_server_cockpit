@@ -127,7 +127,7 @@ check('every widget grid on the page is arrangeable (System cards included)',
   await dragTo(sys.querySelector('[data-widget-id="stat:disk"] > .drag-handle'), ram.left + 10, ram.top + ram.height / 2);
   const order1 = Array.from(sys.children).map(e => e.dataset.widgetId);
   check('System cards reorder', order1.indexOf('stat:disk') < order1.indexOf('stat:ram'), {order0, order1});
-  check('System layout persisted', !!localStorage.getItem('cockpit.layout.dashboard.system'));
+  check('System layout persisted', !!localStorage.getItem('cockpit.layout.full.dashboard.system'));
 }
 check('default tile span is 3 of 12', spanOf(widget('svc:alpha')) === 3, spanOf(widget('svc:alpha')));
 
@@ -143,12 +143,12 @@ ptr('pointerup', g, s.x + (colW + gap) * 2, s.y + 2);
 await frame();
 check('horizontal resize snaps to 5 columns', spanOf(widget('svc:alpha')) === 5, spanOf(widget('svc:alpha')));
 check('a horizontal-only drag keeps the height automatic', !widget('svc:alpha').dataset.h);
-let saved = LS('cockpit.layout.dashboard.services');
+let saved = LS('cockpit.layout.full.dashboard.services');
 check('width persisted', saved && saved.sizes['svc:alpha'] && saved.sizes['svc:alpha'].w === 5, saved);
 check('badge removed after release', !widget('svc:alpha').querySelector('.size-badge'));
 await wait(900);  // sync batches writes for 600ms
-check('layout change is synced to the server', syncPosts().some(p => p.body.set && p.body.set['cockpit.layout.dashboard.services']
-  && (JSON.parse(p.body.set['cockpit.layout.dashboard.services']).sizes['svc:alpha'] || {}).w === 5), syncPosts());
+check('layout change is synced to the server', syncPosts().some(p => p.body.set && p.body.set['cockpit.layout.full.dashboard.services']
+  && (JSON.parse(p.body.set['cockpit.layout.full.dashboard.services']).sizes['svc:alpha'] || {}).w === 5), syncPosts());
 check('appearance is not synced (per device)', !syncPosts().some(p => Object.keys(p.body.set || {}).some(k => k.startsWith('cockpit.theme'))));
 
 // --- vertical resize sets an explicit height
@@ -171,7 +171,7 @@ check('sizes are re-applied after re-render', spanOf(widget('svc:alpha')) === 5 
 // --- double-click the grip resets to the default
 widget('svc:alpha').querySelector('.resize-grip').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
 await frame();
-saved = LS('cockpit.layout.dashboard.services');
+saved = LS('cockpit.layout.full.dashboard.services');
 check('double-click resets size', spanOf(widget('svc:alpha')) === 3 && !saved.sizes['svc:alpha'], saved);
 
 // --- keyboard resize on the focused grip
@@ -188,7 +188,7 @@ const ra = widget('svc:alpha').getBoundingClientRect();
 await dragTo(widget('svc:beta').querySelector(':scope > .drag-handle'), ra.left + 10, ra.top + ra.height / 2);
 check('dragging a tile reorders the grid', widgetIds().indexOf('svc:beta') < widgetIds().indexOf('svc:alpha'),
   {before, after: widgetIds()});
-saved = LS('cockpit.layout.dashboard.services');
+saved = LS('cockpit.layout.full.dashboard.services');
 check('widget order persisted', saved && JSON.stringify(saved.order) === JSON.stringify(widgetIds()), saved);
 
 // --- nested: a row drag inside the group card moves the row, not the card
@@ -202,7 +202,7 @@ await dragTo(list.firstElementChild.querySelector(':scope > .drag-handle'), last
 check('row drag reorders rows inside the group', rowIds()[rowIds().length - 1] === rows0[0], {rows0, after: rowIds()});
 check('row drag does not move the outer card', JSON.stringify(widgetIds()) === JSON.stringify(widgets0),
   {widgets0, after: widgetIds()});
-const rowsSaved = LS('cockpit.layout.dashboard.rows.svcgroup:media');
+const rowsSaved = LS('cockpit.layout.full.dashboard.rows.svcgroup:media');
 check('row order persisted', rowsSaved && JSON.stringify(rowsSaved.order) === JSON.stringify(rowIds()), rowsSaved);
 
 // --- sections: collapse + reorder
@@ -210,13 +210,13 @@ const sec = id => document.querySelector(`.section[data-section-id="${id}"]`);
 sec('system').querySelector('.section-toggle').click();
 check('section collapses', sec('system').classList.contains('collapsed')
   && getComputedStyle(sec('system').querySelector('.section-body')).display === 'none');
-check('collapse persisted', localStorage.getItem('cockpit.layout.dashboard.flag.section.system.collapsed') === 'true');
+check('collapse persisted', localStorage.getItem('cockpit.layout.full.dashboard.flag.section.system.collapsed') === 'true');
 check('devices section hidden when nothing is registered', sec('devices').classList.contains('empty-hidden'));
 const secIds = () => Array.from(document.querySelectorAll('#sections > .section')).map(e => e.dataset.sectionId);
 const svcHead = sec('services').querySelector('.section-head').getBoundingClientRect();
 await dragTo(sec('automations').querySelector('.section-handle'), svcHead.left + 40, svcHead.top + 4);
 check('dragging a section handle reorders sections', secIds().indexOf('automations') < secIds().indexOf('services'), secIds());
-check('section order persisted', JSON.stringify((LS('cockpit.layout.dashboard.sections') || {}).order) === JSON.stringify(secIds()));
+check('section order persisted', JSON.stringify((LS('cockpit.layout.full.dashboard.sections') || {}).order) === JSON.stringify(secIds()));
 Cockpit.setEditing(false);
 
 // --- confirm before stopping a service
@@ -303,7 +303,11 @@ await wait(300);
 const posts = window.__posts.filter(p => p.path === '/api/ui_state');
 check('never-synced local keys are uploaded', posts.some(p => p.body.set && p.body.set.selectedSensors === '["x"]'), posts);
 check('keys deleted on another device are deleted here', localStorage.getItem('cockpit.history.job1') === null);
-check('server values are not echoed back', !posts.some(p => p.body.set && 'cockpit.layout.dashboard.services' in p.body.set), posts);
+check('old single-layout key migrates to the desktop layout', localStorage.getItem('cockpit.layout.dashboard.services') === null
+  && JSON.parse(localStorage.getItem('cockpit.layout.full.dashboard.services')).sizes['svc:alpha'].w === 6);
+check('the migration syncs (new key set, old key removed)', posts.some(p => p.body.set && 'cockpit.layout.full.dashboard.services' in p.body.set)
+  && posts.some(p => (p.body.remove || []).includes('cockpit.layout.dashboard.services')), posts);
+check('other server values are not echoed back', !posts.some(p => p.body.set && 'selectedSensors' in p.body.set && p.body.set.selectedSensors !== '["x"]'), posts);
 """
 
 SYNC_SEED = """
@@ -350,8 +354,46 @@ def test_dashboard_layout(tmp_path):
 def test_dashboard_pulls_synced_layout(tmp_path):
     fixtures = dict(FIXTURES)
     fixtures['/api/ui_state'] = {'revision': 3, 'updated': {}, 'values': {
-        'cockpit.layout.dashboard.services': json.dumps({
+        'cockpit.layout.dashboard.services': json.dumps({  # pre-device-class key: migrated
             'order': ['svc:beta', 'svc:alpha'], 'sizes': {'svc:alpha': {'w': 6, 'h': None}}}),
     }}
     page = _render_dashboard(tmp_path, SYNC_TEST, SYNC_SEED, fixtures)
     _assert_all(_run(page, 1440, 2000))
+
+
+PHONE_TEST = r"""
+check('narrow screen is the compact (phone) class', Cockpit.deviceClass() === 'compact');
+const grid = document.getElementById('services-grid');
+for (let i = 0; i < 40 && !grid.querySelector('[data-widget-id="svc:alpha"]'); i++) await wait(50);
+const alpha = () => grid.querySelector('[data-widget-id="svc:alpha"]');
+check('phone inherits the desktop layout until customized', alpha().style.getPropertyValue('--w') === '6'
+  && grid.firstElementChild.dataset.widgetId === 'svc:beta', {w: alpha().style.getPropertyValue('--w'), first: grid.firstElementChild.dataset.widgetId});
+check('edit bar names the layout being edited', (Cockpit.setEditing(true), document.getElementById('edit-bar-which').textContent === 'Phone layout'));
+Cockpit.setEditing(false);
+// a change on the phone forks a phone layout and leaves the desktop one alone
+const g = alpha().querySelector('.resize-grip');
+const s = center(g);
+ptr('pointerdown', g, s.x, s.y);
+for (let i = 1; i <= 5; i++) { ptr('pointermove', g, s.x, s.y + 60 * i / 5); await frame(); }
+ptr('pointerup', g, s.x, s.y + 60);
+await frame();
+const phone = JSON.parse(localStorage.getItem('cockpit.layout.compact.dashboard.services') || 'null');
+const desk = JSON.parse(localStorage.getItem('cockpit.layout.full.dashboard.services'));
+check('phone change forks a phone layout', !!phone && !!phone.sizes['svc:alpha'].h && phone.order[0] === 'svc:beta', phone);
+check('desktop layout untouched', desk.sizes['svc:alpha'].h === null && desk.sizes['svc:alpha'].w === 6, desk);
+// collapsing a section on the phone is phone-only too
+document.querySelector('.section[data-section-id="system"] .section-toggle').click();
+check('section collapse is per device class', localStorage.getItem('cockpit.layout.compact.dashboard.flag.section.system.collapsed') === 'true'
+  && localStorage.getItem('cockpit.layout.full.dashboard.flag.section.system.collapsed') === null);
+"""
+
+PHONE_SEED = """
+localStorage.setItem('cockpit.layout.full.dashboard.services', JSON.stringify({
+  order: ['svc:beta', 'svc:alpha'], sizes: {'svc:alpha': {w: 6, h: null}}}));
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_phone_gets_its_own_layout(tmp_path):
+    page = _render_dashboard(tmp_path, PHONE_TEST, PHONE_SEED)
+    _assert_all(_run(page, 600, 2000))  # 600px: headless can't go below 500; <=760 is compact
