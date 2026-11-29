@@ -309,6 +309,98 @@ def test_delete_series_removes_samples_metadata_and_policy(env):
     assert len(samples(db.db_path, b)) == 10
 
 
+# --------------------------------------------------------------------- split (undo a wrong merge)
+
+def _wrong_merge_scene(db, m):
+    """The 2026-11-29 mix-up: radio ab01-8 (the basement) was merged into the closet node.
+    Before the gateway alias (T) each radio reported under its id; after, under its name."""
+    T = NOW - 1000 * 60
+    ab8 = add_node(db, 'ab01-8', 900, step=60.0)              # ends at NOW-60: shift to end before T
+    ab7 = add_node(db, 'ab01-7', 900, step=60.0, offset=17.0)
+    conn = sqlite3.connect(db.db_path)
+    for sid in ab8 + ab7:
+        conn.execute('UPDATE timeseries_data SET timestamp = timestamp - 1000 * 60 WHERE timeseries_id = ?', (sid,))
+    conn.commit()
+    conn.close()
+    closet = add_node(db, 'Camper Plumbing Closet', 400, step=60.0, offset=5.0)   # after T, live under the alias
+    base = add_node(db, 'Camper Basement', 400, step=60.0, offset=9.0)
+    want = {
+        'basement': {b: {**samples(db.db_path, a), **samples(db.db_path, b)} for a, b in zip(sorted(ab8), sorted(base))},
+        'closet': {c: {**samples(db.db_path, a), **samples(db.db_path, c)} for a, c in zip(sorted(ab7), sorted(closet))},
+    }
+    last8 = max(max(samples(db.db_path, sid)) for sid in ab8)
+    assert last8 <= T < min(min(samples(db.db_path, sid)) for sid in closet)
+    m.execute_rename(m.plan_rename('ab01-8', 'Camper Plumbing Closet'), 'oops')   # the mistake
+    return last8, want
+
+
+def test_split_undoes_a_merge_into_the_wrong_node_exactly(env):
+    db, m = env
+    until, want = _wrong_merge_scene(db, m)
+    plan = m.plan_split('Camper Plumbing Closet', 'Camper Basement', until)
+    assert not plan['problems'] and plan['samples'] == 2700 and plan['overlap'] == 0
+    assert sorted(mv['to_id'] for mv in plan['moves']) == sorted(want['basement'])
+    r = m.execute_split(plan, 'fix')
+    assert r['moved'] == 2700 and r['dropped_duplicates'] == 0
+    m.execute_split(plan, 'fix')  # idempotent: a re-run moves nothing more
+    for sid, e in want['basement'].items():
+        assert samples(db.db_path, sid) == e, sid
+    # then the right radio goes into the closet, through the ordinary merge
+    m.execute_rename(m.plan_rename('ab01-7', 'Camper Plumbing Closet'), 'right')
+    for sid, e in want['closet'].items():
+        assert samples(db.db_path, sid) == e, sid
+    assert {n['name'] for n in m.nodes()} == {'Camper Plumbing Closet', 'Camper Basement'}
+
+
+@pytest.mark.parametrize('crash_at', [0, 3, 8])
+def test_split_interrupted_then_recovered(env, monkeypatch, crash_at):
+    db, m = env
+    until, want = _wrong_merge_scene(db, m)
+    plan = m.plan_split('Camper Plumbing Closet', 'Camper Basement', until)
+    m.journal('op1', 'start', kind='split', title='Moving history', plan=plan)
+    restore = crash_after(m, crash_at, monkeypatch)
+    with pytest.raises(Crash):
+        m.execute_split(plan, 'op1')
+    restore()
+    r = JobRunner(Maintenance(db.db_path, journal_path=m.journal_path))
+    assert r.recover(sync=True) == ['op1']
+    for sid, e in want['basement'].items():
+        assert samples(db.db_path, sid) == e, sid
+    assert m.operations()[0]['status'] == 'done'
+
+
+def test_split_target_keeps_its_value_on_overlap_and_later_rows_stay(env):
+    db, m = env
+    a = add_node(db, 'A', 10)
+    b = add_node(db, 'B', 10)            # same timestamps as A: every move collides
+    until = sorted(samples(db.db_path, a[0]))[5]
+    before_a, before_b = samples(db.db_path, a[0]), samples(db.db_path, b[0])
+    plan = m.plan_split('A', 'B', until)
+    assert plan['overlap'] == 18 and plan['samples'] == 18
+    r = m.execute_split(plan)
+    assert r['moved'] == 0 and r['dropped_duplicates'] == 18
+    assert samples(db.db_path, b[0]) == before_b, 'target values win'
+    assert samples(db.db_path, a[0]) == {t: v for t, v in before_a.items() if t > until}, 'later rows stay put'
+
+
+def test_split_refuses_bad_plans(env):
+    db, m = env
+    add_node(db, 'A', 5)
+    add_node(db, 'B', 5, measures={'temperature': '°C'})
+    with pytest.raises(DataError):
+        m.plan_split('nope', 'B', NOW)
+    with pytest.raises(DataError):
+        m.plan_split('A', 'nope', NOW)
+    with pytest.raises(DataError):
+        m.plan_split('A', 'B', 'yesterday')
+    plan = m.plan_split('A', 'B', NOW)
+    assert len(plan['problems']) == 3, plan['problems']   # unit clash + two measures B lacks
+    with pytest.raises(DataError):
+        m.execute_split(plan)
+    with pytest.raises(DataError):
+        JobRunner(m).split('A', 'B', NOW, sync=True)
+
+
 # --------------------------------------------------------------------- delete node
 
 def test_delete_node_spares_nodes_sharing_its_id_prefix(env):

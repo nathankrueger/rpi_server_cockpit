@@ -144,6 +144,14 @@ class JobRunner:
                           lambda op_id, progress: self.m.execute_rename(plan, op_id, progress),
                           plan=plan, backup=backup, sync=sync)
 
+    def split(self, from_name: str, to_name: str, until: float, backup: bool = True, sync: bool = False) -> dict:
+        plan = self.m.plan_split(from_name, to_name, until)
+        if plan['problems']:
+            raise DataError('; '.join(plan['problems']))
+        return self.start('split', f'Moving {from_name} history into {to_name}',
+                          lambda op_id, progress: self.m.execute_split(plan, op_id, progress),
+                          plan=plan, backup=backup, sync=sync)
+
     def delete_node(self, name: str, backup: bool = True, sync: bool = False, plan: Optional[dict] = None) -> dict:
         plan = plan or self.m.plan_delete_node(name)
         return self.start('delete_node', f'Deleting node {plan["name"]}',
@@ -193,6 +201,9 @@ class JobRunner:
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 elif kind == 'delete' and plan.get('series_ids'):
                     self.start('delete', f'{op.get("title")} (resumed)', lambda op_id, progress, p=plan: self.m.delete_series(p['series_ids'], progress),
+                               plan=plan, op_id=op['op_id'], resumed=True, sync=True)
+                elif kind == 'split' and plan.get('moves') and plan.get('until') is not None:
+                    self.start('split', f'{op.get("title")} (resumed)', lambda op_id, progress, p=plan: self.m.execute_split(p, op_id, progress),
                                plan=plan, op_id=op['op_id'], resumed=True, sync=True)
                 elif kind == 'delete_node' and plan.get('series_ids') and plan.get('name'):
                     self.start('delete_node', f'{op.get("title")} (resumed)',

@@ -645,7 +645,7 @@
     }
 
     // ------------------------------------------------------------ activity
-    const OP_ICONS = { rename: 'merge', clear: 'scissors', delete: 'trash', delete_node: 'trash', prune: 'clock', backup: 'archive' };
+    const OP_ICONS = { rename: 'merge', clear: 'scissors', delete: 'trash', delete_node: 'trash', split: 'merge', prune: 'clock', backup: 'archive' };
 
     function renderActivity(body) {
         const b = overview.backup;

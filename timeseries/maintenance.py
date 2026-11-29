@@ -311,14 +311,21 @@ class Maintenance:
         finally:
             conn.close()
 
-    def _move_series_rows(self, conn, from_id: str, to_id: str, progress=None) -> dict:
-        """Move every row of from_id to to_id in time-ordered chunks; target wins on duplicate timestamps."""
+    def _move_series_rows(self, conn, from_id: str, to_id: str, progress=None, until: Optional[float] = None) -> dict:
+        """Move rows of from_id (all, or those with timestamp <= until) to to_id in time-ordered
+        chunks; target wins on duplicate timestamps."""
         moved = dropped = 0
         lo = None
         while True:
+            conds, args = ['timeseries_id = ?'], [from_id]
+            if lo is not None:
+                conds.append('timestamp > ?')
+                args.append(lo)
+            if until is not None:
+                conds.append('timestamp <= ?')
+                args.append(until)
+            where = ' AND '.join(conds)
             # Upper bound of this chunk: the chunk_rows-th next timestamp (or the last one)
-            args = (from_id,) if lo is None else (from_id, lo)
-            where = 'timeseries_id = ?' if lo is None else 'timeseries_id = ? AND timestamp > ?'
             row = conn.execute(f'SELECT timestamp FROM timeseries_data WHERE {where} ORDER BY timestamp '
                                f'LIMIT 1 OFFSET {self.chunk_rows - 1}', args).fetchone()
             if row is None:
@@ -326,8 +333,8 @@ class Maintenance:
                 if row is None or row[0] is None:
                     break
             hi = row[0]
-            rng = 'timeseries_id = ? AND timestamp <= ?' + ('' if lo is None else ' AND timestamp > ?')
-            rargs = (from_id, hi) if lo is None else (from_id, hi, lo)
+            rng = where + ' AND timestamp <= ?'
+            rargs = (*args, hi)
             conn.execute('BEGIN IMMEDIATE')
             try:
                 cur = conn.execute(f'UPDATE OR IGNORE timeseries_data SET timeseries_id = ? WHERE {rng}', (to_id, *rargs))
@@ -373,6 +380,63 @@ class Maintenance:
                 self._rewrite_metadata(conn, mv, plan, op_id)
                 result['series'].append({'from_id': mv['from_id'], 'to_id': mv['to_id'], **({} if mv['to_id'] == mv['from_id'] else r)})
             self._rename_policy(conn, f'node:{plan["from"]}', f'node:{plan["to"]}')
+            return result
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------ split (move history up to a time)
+    def plan_split(self, from_name: str, to_name: str, until: float) -> dict:
+        """Move node `from_name`'s samples with timestamp <= `until` into the matching series of
+        existing node `to_name` (same measures); later samples stay. Undoes a merge into the wrong
+        node when the two radios' histories don't overlap in time. No changes made."""
+        if isinstance(until, bool) or not isinstance(until, (int, float)):
+            raise DataError('`until` must be a timestamp')
+        conn = self.connect()
+        try:
+            metas = self.external_series(conn)
+            src = {sid: m for sid, m in metas.items() if self.node_of(m) == from_name}
+            if not src:
+                raise DataError(f'No node named “{from_name}”')
+            if not any(self.node_of(m) == to_name for m in metas.values()):
+                raise DataError(f'No node named “{to_name}”')
+            if to_name == from_name:
+                raise DataError('Pick a different node')
+            moves, problems = [], []
+            for sid in sorted(src):
+                to_id = f'{slug(to_name)}_{sid[len(slug(from_name)) + 1:]}'
+                target = metas.get(to_id)
+                n = conn.execute('SELECT COUNT(*) FROM timeseries_data WHERE timeseries_id = ? AND timestamp <= ?', (sid, until)).fetchone()[0]
+                if not target:
+                    if n:
+                        problems.append(f'{to_name} has no series {to_id} for {src[sid]["name"]}')
+                    continue
+                if target['units'] != src[sid]['units']:
+                    problems.append(f'{src[sid]["name"]} ({src[sid]["units"]}) and {target["name"]} ({target["units"]}) have different units')
+                overlap = conn.execute('''SELECT COUNT(*) FROM timeseries_data a
+                                          JOIN timeseries_data b ON b.timeseries_id = ? AND b.timestamp = a.timestamp
+                                          WHERE a.timeseries_id = ? AND a.timestamp <= ?''', (to_id, sid, until)).fetchone()[0]
+                moves.append({'from_id': sid, 'to_id': to_id, 'samples': n, 'overlap': overlap})
+        finally:
+            conn.close()
+        return {'from': from_name, 'to': to_name, 'until': until, 'moves': moves, 'problems': problems,
+                'samples': sum(m['samples'] for m in moves), 'overlap': sum(m['overlap'] for m in moves)}
+
+    def execute_split(self, plan: dict, op_id: str = '', progress: Optional[Callable] = None) -> dict:
+        """Apply plan_split(). Idempotent: only rows still under the source id and <= until move."""
+        if plan.get('problems'):
+            raise DataError('; '.join(plan['problems']))
+        conn = self.connect()
+        total, done = max(1, plan.get('samples') or 1), 0
+        result = {'moved': 0, 'dropped_duplicates': 0, 'series': []}
+        try:
+            for mv in plan['moves']:
+                base = done
+                r = self._move_series_rows(conn, mv['from_id'], mv['to_id'], until=plan['until'],
+                                           progress=(lambda n, b=base: progress and progress(min(1.0, (b + n) / total))))
+                done += mv['samples']
+                result['moved'] += r['moved']
+                result['dropped_duplicates'] += r['dropped_duplicates']
+                result['series'].append({'from_id': mv['from_id'], 'to_id': mv['to_id'], **r})
             return result
         finally:
             conn.close()
