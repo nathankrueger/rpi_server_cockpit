@@ -221,15 +221,17 @@ check('renders charts with data, in saved order', JSON.stringify(domIds()) === '
 check('each chart has a drag handle and a title', ['A','B','C'].every(id =>
   wrap(id).querySelector(':scope > .drag-handle') && wrap(id).querySelector('.chart-title')));
 check('handle is not on the title row', !document.querySelector('.chart-header .drag-handle'));
-check('handle is small, faint, in the top-right corner', (() => {
-  const w = wrap('A').getBoundingClientRect(), h = wrap('A').querySelector('.drag-handle');
-  const r = h.getBoundingClientRect(), op = parseFloat(getComputedStyle(h).opacity);
-  return Math.abs(r.right - (w.right - 2)) <= 2 && Math.abs(r.top - (w.top + 2)) <= 2
-    && r.width <= 30 && r.height <= 30 && op <= 0.3;
-})(), (() => { const r = wrap('A').querySelector('.drag-handle').getBoundingClientRect();
-  const w = wrap('A').getBoundingClientRect();
-  return {dRight: w.right - r.right, dTop: r.top - w.top, w: r.width, h: r.height,
-    opacity: getComputedStyle(wrap('A').querySelector('.drag-handle')).opacity}; })());
+// The dots (an 8x12 patch: 7px border + 11px content, so centred ~13px down the
+// button) line up with the header's action icons, not on a line of their own above them.
+const gripGeo = () => { const w = wrap('A').getBoundingClientRect(), h = wrap('A').querySelector('.drag-handle');
+  const r = h.getBoundingClientRect(), fs = wrap('A').querySelector('.fullscreen-btn').getBoundingClientRect();
+  return {dRight: w.right - r.right, dotsY: r.top + 13, iconY: fs.top + fs.height / 2, fsRight: fs.right, gripLeft: r.left,
+    w: r.width, h: r.height, opacity: parseFloat(getComputedStyle(h).opacity)}; };
+check('handle is small, faint, at the right end of the header row', (() => {
+  const g = gripGeo();
+  return Math.abs(g.dRight - 2) <= 2 && Math.abs(g.dotsY - g.iconY) <= 2 && g.fsRight <= g.gripLeft + 12
+    && g.w <= 30 && g.h <= 30 && g.opacity <= 0.3;
+})(), gripGeo());
 check('title is text, not HTML (no injection)', wrap('C').querySelector('.chart-title').textContent === '<b>Chart C</b>'
   && !wrap('C').querySelector('.chart-title b'));
 check('plotly drew into the plot area', !!wrap('A').querySelector('.chart-plot .main-svg'));

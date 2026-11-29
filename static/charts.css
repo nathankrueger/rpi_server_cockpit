@@ -104,6 +104,15 @@
     padding: 8px 30px 4px 10px;
 }
 
+/* The grip lines up with the header's action icons instead of floating in the
+   corner above them (which read as a row of its own). It stays outside the
+   header so it never crowds the title: the header's 30px right padding is its
+   slot. 13px = header row center (1px border + 8px padding + 18px) minus the
+   dot patch's center within the button (~13px). */
+.chart-wrapper > .drag-handle {
+    top: 13px;
+}
+
 .chart-collapse-btn {
     display: inline-flex;
     align-items: center;
