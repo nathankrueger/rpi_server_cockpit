@@ -218,7 +218,11 @@
                         <span class="power-icon accent"><svg class="icon"><use href="#i-download"/></svg></span>
                         <div class="power-text">
                             <span class="power-title">Update &amp; restart webserver</span>
-                            <span class="power-desc" id="srv-update-status">Pulls the latest code from git (fast-forward only), then restarts.</span>
+                            <div class="power-desc update-status">
+                                <span class="update-state" id="srv-update-state"><span class="chip"><svg class="icon spin"><use href="#i-refresh"/></svg>Checking for updates</span></span>
+                                <span>Pulls the latest code from git (fast-forward only), then restarts.</span>
+                                <span class="hint" id="srv-update-hint" hidden></span>
+                            </div>
                             <div class="update-list" id="srv-update-list" hidden></div>
                         </div>
                         <button type="button" class="btn btn-primary" id="srv-update-btn"><svg class="icon"><use href="#i-download"/></svg>Update</button>

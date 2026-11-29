@@ -1296,60 +1296,63 @@
             set('srv-version', g.commit.hash);
             set('server-subtitle', `${g.branch} · ${info.service_unit}`);
             if (line) {
+                // One fixed-height line: the subject truncates rather than wrapping
                 line.append(
-                    h('span', { text: `“${g.commit.subject}”` }),
+                    h('span.version-subject', { text: `“${g.commit.subject}”`, title: g.commit.subject }),
                     h('span', { text: formatAgo(g.commit.time * 1000) }));
-                if (g.dirty) line.appendChild(h('span.chip.warn', { title: 'Tracked files have uncommitted changes' }, 'local changes'));
+                if (g.dirty) line.appendChild(h('span.chip.warn', { title: 'Tracked files have uncommitted changes; git will refuse a pull that would overwrite them' }, 'local changes'));
                 if (g.ahead) line.appendChild(h('span.chip.info', { title: 'Commits on this Pi that are not on the remote' }, `${g.ahead} unpushed`));
             }
         }
 
+        // The last result stays on screen while a re-check runs (instead of
+        // flipping back to "checking"), so a reopened dialog is already its final size.
         async function checkUpdates() {
-            updateState = null;
-            renderUpdate();
+            if (!updateState) renderUpdate();
+            let next;
             try {
-                updateState = await postJSON('/api/server/check_updates', {}, 70000);
+                next = await postJSON('/api/server/check_updates', {}, 70000);
             } catch (e) {
-                updateState = { error: e.message };
+                next = { error: e.message };
             }
+            if (JSON.stringify(next) === JSON.stringify(updateState)) return;
+            updateState = next;
             renderUpdate();
         }
 
+        // Every state has the same shape (one chip row, a fixed description), so
+        // the dialog never changes height as the check resolves; only a list of
+        // incoming commits, which is new content, adds height.
         function renderUpdate() {
-            const status = $('srv-update-status');
+            const state = $('srv-update-state');
+            const hint = $('srv-update-hint');
             const list = $('srv-update-list');
             const btn = $('srv-update-btn');
-            if (!status || !list || !btn) return;
-            clear(status);
+            if (!state || !list || !btn) return;
             clear(list);
             list.hidden = true;
+            hint.hidden = true;
             btn.disabled = false;
-            const label = (text) => { clear(btn).append(icon('download'), text); };
+            let chip;
             if (!updateState) {
-                status.append('Checking for updates…');
-                label('Update');
-                return;
-            }
-            if (updateState.error) {
-                status.append(`Couldn’t check for updates: ${updateState.error}`);
-                label('Update');
-                return;
-            }
-            const n = updateState.behind || 0;
-            if (n > 0) {
-                status.append(h('span.chip.accent', `${n} update${n === 1 ? '' : 's'} available`), ' Pulls them (fast-forward only), then restarts.');
+                chip = h('span.chip', icon('refresh', 'spin'), 'Checking for updates');
+            } else if (updateState.error) {
+                chip = h('span.chip.warn', { title: updateState.error }, icon('alert-triangle'), 'Couldn’t check for updates');
+            } else if ((updateState.behind || 0) > 0) {
+                const n = updateState.behind;
+                chip = h('span.chip.accent', icon('download'), `${n} update${n === 1 ? '' : 's'} available`);
                 (updateState.incoming || []).forEach(c => list.appendChild(h('div.update-commit', { title: `${c.subject} — ${c.author}` },
                     h('code', { text: c.hash }), h('span', { text: c.subject }), h('time', { text: formatAgo(c.time * 1000) }))));
                 list.hidden = !(updateState.incoming || []).length;
-                label('Update & restart');
+                if (updateState.dirty) {
+                    hint.textContent = 'This checkout has uncommitted changes; git will refuse a pull that would overwrite them.';
+                    hint.hidden = false;
+                }
             } else {
-                status.append(h('span.chip.ok', icon('check'), 'Up to date'), ' Nothing new on the remote.');
-                label('Update');
+                chip = h('span.chip.ok', icon('check'), 'Up to date');
                 btn.disabled = true;
             }
-            if (updateState.dirty) {
-                status.append(h('div.hint', { text: 'This checkout has uncommitted changes; git will refuse a pull that would overwrite them.' }));
-            }
+            clear(state).append(chip);
         }
 
         function open() {
