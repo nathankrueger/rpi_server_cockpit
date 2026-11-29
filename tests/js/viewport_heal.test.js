@@ -83,6 +83,10 @@ class FakeWebKit {
         this.document = {
             activeElement: null,
             visibilityState: 'visible',
+            scrollingElement: {
+                get scrollHeight() { return self.scrollMax + self.innerHeight; },
+                get clientHeight() { return self.innerHeight; },
+            },
             addEventListener(type, fn) { (self.docListeners[type] ||= []).push(fn); },
         };
         this.performance = { now: () => this.clock.t };
@@ -132,6 +136,20 @@ class FakeWebKit {
         if (!this.bug) this.fixedHeight = SCREEN_H;
         this.fire(this.listeners, 'focusout');
         this.fire(this.vvListeners, 'resize');
+    }
+    // iOS rubber band: pulling past the bottom. scrollY goes beyond the max
+    // and the fixed layer moves WITH the page (so the probe reads offset),
+    // with no WebKit bug involved at all.
+    pullPastBottom(px) {
+        this.scrollY = this.scrollMax + px;
+        this.fixedTop = -px;
+        this.fire(this.listeners, 'scroll');
+        this.fire(this.vvListeners, 'scroll');
+    }
+    bounceBack() {
+        this.scrollY = this.scrollMax;
+        this.fixedTop = 0;
+        this.fire(this.listeners, 'scroll');
     }
     pinchZoom(scale) {
         this.visualViewport.scale = scale;
@@ -361,4 +379,30 @@ test('stop() cancels all timers', () => {
     wk.fixedHeight = 100;
     wk.clock.advance(60_000);
     assert.equal(healer.stats.checks, 0);
+});
+
+// --------------------------------------------- scroll gestures (the jump bug)
+
+test('assess: overscroll (rubber-band bounce) is never judged', () => {
+    const bouncing = { ...HEALTHY, fixedTop: -120 };
+    assert.equal(assessViewport({ ...bouncing, scrollY: 3120, scrollMax: 3000 }).reason, 'overscroll');
+    assert.equal(assessViewport({ ...bouncing, scrollY: -60, scrollMax: 3000 }).reason, 'overscroll');
+    assert.equal(assessViewport({ ...bouncing, scrollY: 3000, scrollMax: 3000 }).state, 'stuck', 'at rest it is still judged');
+});
+
+test('never scrolls the page while it bounces past the bottom', () => {
+    const { wk, healer } = setup({ scrollY: 3000, scrollMax: 3000, bug: false });
+    for (let i = 0; i < 20; i++) {          // pull past the bottom...
+        wk.pullPastBottom(60 + i * 4);
+        wk.clock.advance(100);
+    }
+    // ...then hold it there: no scroll events, but the 3s safety poll still
+    // runs while the page is overscrolled. This is what fired mid-bounce.
+    wk.clock.advance(4000);
+    assert.equal(healer.stats.heals, 0, 'healer must not fight the bounce');
+    assert.deepEqual(wk.scrollCalls, [], 'no programmatic scrolls');
+    wk.bounceBack();
+    wk.clock.advance(5000);
+    assert.equal(healer.stats.heals, 0);
+    assert.equal(wk.scrollY, 3000, 'page stays at the bottom');
 });

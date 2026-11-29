@@ -27,7 +27,12 @@
  * Deliberately NOT treated as the bug (state 'skip'):
  *   - a focused text field: the keyboard is legitimately up;
  *   - pinch zoom (scale != 1): the visual viewport legitimately differs;
- *   - no visualViewport API: nothing to compare against.
+ *   - no visualViewport API: nothing to compare against;
+ *   - overscroll (scrollY past either end of the page): iOS's rubber-band
+ *     bounce moves the fixed layer with the page, so the probe reads exactly
+ *     like the bug. Treating that as stuck made the healer scroll mid-bounce,
+ *     dropping the page hundreds of px whenever the user scrolled to the
+ *     bottom.
  * A mismatch must also persist across two checks CONFIRM_MS apart, so the
  * toolbar-collapse / keyboard-close animations never trigger a nudge.
  *
@@ -91,6 +96,7 @@
      *   innerHeight                     — window.innerHeight
      *   fixedTop, fixedHeight           — fixed probe's bounding rect
      *   editing                         — a keyboard-raising field has focus
+     *   scrollY, scrollMax              — window scroll offset and its maximum
      * @returns {{state: 'ok'|'stuck'|'skip', reason: string}}
      */
     function assessViewport(m) {
@@ -98,6 +104,10 @@
         if (m.editing) return { state: 'skip', reason: 'editing' };
         if (Math.abs((m.vvScale == null ? 1 : m.vvScale) - 1) > 0.01) {
             return { state: 'skip', reason: 'zoomed' };
+        }
+        if (m.scrollY != null && m.scrollMax != null &&
+            (m.scrollY < -TOLERANCE_PX || m.scrollY > m.scrollMax + TOLERANCE_PX)) {
+            return { state: 'skip', reason: 'overscroll' };
         }
         if (m.fixedHeight != null && Math.abs(m.fixedHeight - m.vvHeight) > TOLERANCE_PX) {
             return { state: 'stuck', reason: 'fixed-layer-height' };
@@ -189,6 +199,7 @@
         function measure() {
             const vv = win.visualViewport;
             const rect = probe ? probe.getBoundingClientRect() : null;
+            const se = win.document && win.document.scrollingElement;
             return {
                 vvHeight: vv ? vv.height : null,
                 vvOffsetTop: vv ? vv.offsetTop : null,
@@ -197,6 +208,8 @@
                 fixedTop: rect ? rect.top : null,
                 fixedHeight: rect ? rect.height : null,
                 editing: isEditable(win.document && win.document.activeElement),
+                scrollY: win.scrollY == null ? null : win.scrollY,
+                scrollMax: se ? Math.max(0, se.scrollHeight - se.clientHeight) : null,
             };
         }
 
