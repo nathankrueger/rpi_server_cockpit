@@ -1,0 +1,54 @@
+// Unit tests for the pure sizing math in static/layout.js.
+// Run with `node --test tests/js/` (also driven by tests/test_layout.py).
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const L = require(path.join(__dirname, '..', '..', 'static', 'layout.js'));
+const { mediumSpan, spanForWidth, snap, clamp, storageKey } = L.utils;
+
+test('12-column grid', () => {
+    assert.equal(L.COLS, 12);
+});
+
+test('medium containers map spans to thirds / halves / full', () => {
+    assert.equal(mediumSpan(1), 4);
+    assert.equal(mediumSpan(3), 4);
+    assert.equal(mediumSpan(4), 6);
+    assert.equal(mediumSpan(6), 6);
+    assert.equal(mediumSpan(7), 6);
+    assert.equal(mediumSpan(8), 12);
+    assert.equal(mediumSpan(12), 12);
+});
+
+test('pointer width snaps to the nearest whole column (gap-aware)', () => {
+    // 12 columns of 80px with 10px gaps: span n covers n*80 + (n-1)*10
+    const colW = 80;
+    const gap = 10;
+    const width = n => n * colW + (n - 1) * gap;
+    for (let n = 1; n <= 12; n++) {
+        assert.equal(spanForWidth(width(n), colW, gap, 1, 12), n, `exact span ${n}`);
+        assert.equal(spanForWidth(width(n) + 30, colW, gap, 1, 12), n, `a bit wider still ${n}`);
+    }
+    assert.equal(spanForWidth(width(3) + 50, colW, gap, 1, 12), 4, 'past the midpoint rounds up');
+});
+
+test('spans clamp to the allowed range', () => {
+    assert.equal(spanForWidth(5, 80, 10, 2, 12), 2);
+    assert.equal(spanForWidth(99999, 80, 10, 2, 12), 12);
+    assert.equal(clamp(15, 1, 12), 12);
+    assert.equal(clamp(-3, 1, 12), 1);
+});
+
+test('heights snap to the step', () => {
+    assert.equal(snap(301, 4), 300);
+    assert.equal(snap(302, 4), 304);
+    assert.equal(snap(0, 4), 0);
+});
+
+test('storage keys are namespaced per page so a page can be reset by prefix', () => {
+    assert.equal(storageKey('dashboard', 'services'), 'cockpit.layout.dashboard.services');
+    assert.ok(storageKey('charts', 'charts').startsWith('cockpit.layout.charts.'));
+});

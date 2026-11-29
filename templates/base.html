@@ -74,6 +74,9 @@
                 <span class="dot" id="conn-dot"></span><span class="conn-label" id="conn-label">Connecting…</span>
             </span>
             {% block header_actions %}{% endblock %}
+            <button type="button" class="btn btn-ghost palette-trigger" id="palette-btn" title="Search actions (Ctrl+K)" aria-label="Search actions">
+                <svg class="icon"><use href="#i-search"/></svg><span class="palette-trigger-label">Search</span><kbd>⌘K</kbd>
+            </button>
             <button type="button" class="btn btn-ghost btn-icon" id="customize-btn" title="Customize layout" aria-label="Customize layout" aria-pressed="false">
                 <svg class="icon"><use href="#i-layout"/></svg>
             </button>

@@ -5,6 +5,8 @@
 
 /* ------------------------------------------------------------ page head */
 .health-strip .chip {
+    flex: 0 0 auto;
+    max-width: none;
     transition: color var(--dur), background var(--dur), border-color var(--dur);
 }
 
@@ -373,8 +375,8 @@
     transform: translateX(1.5px);
 }
 
-/* wide card: art beside the controls */
-@container (min-width: 440px) {
+/* wider card: art beside the controls */
+@container (min-width: 340px) {
     .media-body {
         flex-direction: row;
         align-items: center;
@@ -382,7 +384,7 @@
     }
 
     .media-art {
-        width: clamp(140px, 38%, 240px);
+        width: clamp(104px, 36%, 240px);
         max-width: none;
     }
 
@@ -705,4 +707,31 @@
 
 .kv dd.mono {
     font-size: 12.5px;
+}
+
+/* Phones: small service/machine tiles pair up two per row, with a short trend */
+@container widgets (max-width: 600px) {
+    .widget-grid > .entity-tile {
+        grid-column: span 6;
+    }
+
+    .entity-tile .entity-top {
+        flex-wrap: wrap;
+        gap: 8px 10px;
+        padding-right: 6px;
+    }
+
+    .entity-tile .entity-top .row-main {
+        order: 3;
+        flex: 1 0 100%;
+    }
+
+    .entity-tile .entity-top .switch {
+        margin-left: auto;
+    }
+
+    .entity-spark,
+    .entity-spark .sparkline {
+        max-height: 34px;
+    }
 }

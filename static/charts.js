@@ -990,6 +990,22 @@ function wireInputs() {
     });
 }
 
+C.registerCommands(() => {
+    const ranges = [['Last 10 minutes', 600], ['Last hour', 3600], ['Last 6 hours', 21600], ['Last 24 hours', 86400],
+        ['Last 7 days', 604800], ['Last 30 days', 2678400], ['Last year', 31536000]];
+    const cmds = ranges.map(([title, secs]) => ({ group: 'Time range', icon: 'clock', title, run: () => setQuickRange(secs) }));
+    cmds.push({ group: 'Charts', icon: 'plus', title: 'New chart', run: () => openManageChartsModal(true) });
+    cmds.push({ group: 'Charts', icon: 'pencil', title: 'Manage charts', run: () => openManageChartsModal() });
+    cmds.push({ group: 'Charts', icon: 'refresh', title: autoRefreshEnabled ? 'Turn live refresh off' : 'Turn live refresh on', run: toggleAutoRefresh });
+    chartConfigs.forEach(cfg => {
+        const wrapper = chartWrapperFor(cfg.id);
+        if (!wrapper) return;
+        cmds.push({ group: 'Charts', icon: 'maximize', title: `Fullscreen: ${cfg.name}`, run: () => toggleFullscreen(wrapper) });
+        cmds.push({ group: 'Charts', icon: 'download', title: `Download CSV: ${cfg.name}`, run: () => downloadChartCsv(cfg.id) });
+    });
+    return cmds;
+});
+
 function boot() {
     wireInputs();
     initCharts();

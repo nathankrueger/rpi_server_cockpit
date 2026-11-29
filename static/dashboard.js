@@ -45,6 +45,7 @@ const serviceStatus = {};             // id -> running bool (for summaries)
 const machineStatus = {};
 let internetUp = null;
 let lastStats = null;
+let lastStatus = null;                // last service_status payload (re-applied after a re-render)
 
 const grids = {};                     // section id -> Layout controller
 
@@ -215,6 +216,7 @@ function renderServices() {
     setText('services-count', String(visible.length));
     grids.services = grids.services || Layout.attach(grid, { key: 'services' });
     grids.services.apply();
+    if (lastStatus) handleServiceStatusUpdate(lastStatus);
 }
 
 /** The controls shared by tiles and rows for one service / machine. */
@@ -1474,6 +1476,7 @@ async function copyText(text) {
 // Handle service status update (from WebSocket or initial fetch)
 function handleServiceStatusUpdate(status) {
     if (!status) return;
+    lastStatus = status;
     servicesConfig.forEach(service => {
         if (Object.prototype.hasOwnProperty.call(status, service.id)) updateServiceUI(service.id, status[service.id]);
     });
@@ -1821,6 +1824,53 @@ function applyOutputFontSize() {
     const size = parseInt(C.store.get('automationOutputFontSize'), 10) || 12;
     document.documentElement.style.setProperty('--automation-output-font-size', `${size}px`);
 }
+
+// ============================================================ command palette
+C.registerCommands(() => {
+    const cmds = [];
+    servicesConfig.filter(s => s.enabled !== false).forEach(svc => {
+        const running = !!serviceStatus[svc.id];
+        cmds.push({
+            group: 'Services', icon: running ? 'power' : 'play', danger: running,
+            title: `${running ? 'Stop' : 'Start'} ${displayName(svc)}`,
+            subtitle: running ? 'Running' : 'Stopped', keywords: svc.service_name,
+            run: () => toggleService(svc.id),
+        });
+        if (running && svc.link_url) {
+            const link = document.getElementById(`${svc.id}-link`);
+            if (link && link.href && !link.href.endsWith('#')) {
+                cmds.push({ group: 'Services', icon: 'external', title: `Open ${displayName(svc)}`, subtitle: link.href, run: () => window.open(link.href, '_blank', 'noopener') });
+            }
+        }
+        cmds.push({ group: 'Services', icon: 'info', title: `${displayName(svc)} details`, keywords: 'status logs systemctl', run: () => showServiceDetails(svc.id) });
+    });
+    remoteMachinesConfig.forEach(m => {
+        const on = !!machineStatus[m.id];
+        cmds.push({
+            group: 'Machines', icon: 'power', danger: on,
+            title: `${on ? 'Shut down' : 'Power on'} ${displayName(m)}`,
+            subtitle: on ? 'Online' : 'Offline', keywords: 'wake boot pc',
+            run: () => toggleRemoteMachine(m.id),
+        });
+    });
+    Object.values(automationConfigs).forEach(auto => {
+        const running = automationStates[auto.name] && automationStates[auto.name].running;
+        cmds.push({
+            group: 'Automations', icon: running ? 'stop' : 'play',
+            title: `${running ? 'Cancel' : 'Run'} ${displayName(auto)}`,
+            subtitle: auto.group || auto.script_path || '', keywords: 'script automation',
+            run: () => {
+                const input = document.getElementById(`${auto.name}-args`);
+                if (input) input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                runAutomation(auto.name);
+            },
+        });
+    });
+    devicesConfig.forEach(d => {
+        cmds.push({ group: 'Devices', icon: 'music', title: `Play / pause ${displayName(d)}`, run: () => toggleBluosPlay(d.id) });
+    });
+    return cmds;
+});
 
 // ============================================================ init
 async function init() {

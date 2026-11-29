@@ -1018,6 +1018,20 @@ document.addEventListener('visibilitychange', () => {
     }
 });
 
+C.registerCommands(() => {
+    const cmds = [
+        { group: 'Monitor', icon: 'radio', title: 'Choose sensors', run: () => openSettingsModal('sensors') },
+        { group: 'Monitor', icon: 'refresh', title: 'Refresh weather', run: () => updateWeather(true) },
+        { group: 'Monitor', icon: 'globe', title: 'Change weather location', run: () => openSettingsModal('weather') },
+        { group: 'Monitor', icon: 'trend-up', title: 'Edit stock symbols', run: () => openSettingsModal('stocks') },
+    ];
+    Object.keys(DATE_RANGE_OPTIONS).forEach(k => cmds.push({
+        group: 'Markets', icon: 'calendar', title: `Markets: ${DATE_RANGE_OPTIONS[k].label}`,
+        run: () => { onDateRangeChange(k); initRangeControlSync(); },
+    }));
+    return cmds;
+});
+
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initMonitor);
 } else {

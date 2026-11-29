@@ -788,6 +788,8 @@
     function wireShell() {
         const custBtn = document.getElementById('customize-btn');
         if (custBtn) custBtn.addEventListener('click', () => setEditing(!isEditing()));
+        const palBtn = document.getElementById('palette-btn');
+        if (palBtn) palBtn.addEventListener('click', openPalette);
         const done = document.getElementById('edit-done-btn');
         if (done) done.addEventListener('click', () => setEditing(false));
         const reset = document.getElementById('edit-reset-btn');
@@ -797,6 +799,179 @@
         });
         wireAppearancePanel();
     }
+
+    // ------------------------------------------------------ command palette
+    /**
+     * Ctrl/⌘+K (or "/") opens a searchable list of actions. Pages contribute
+     * their own via Cockpit.registerCommands(() => [{title, subtitle, icon,
+     * group, keywords, run}]) — a function, so the list reflects live state
+     * (e.g. "Stop X" vs "Start X") each time the palette opens.
+     */
+    const commandProviders = [];
+    let palette = null;
+    let paletteItems = [];
+    let paletteIndex = 0;
+
+    function registerCommands(provider) {
+        commandProviders.push(provider);
+    }
+
+    function globalCommands() {
+        const go = (path) => () => { location.href = path; };
+        const theme = (t) => () => {
+            store.set('cockpit.theme', t);
+            if (t !== 'matrix' && store.get('cockpit.bg') === 'matrix') store.set('cockpit.bg', 'aurora');
+            if (t === 'matrix') { store.set('cockpit.bg', 'matrix'); store.set('cockpit.accent', MATRIX_ACCENT); }
+            applyTheme();
+        };
+        return [
+            { group: 'Go to', title: 'Dashboard', icon: 'grid', run: go('/') },
+            { group: 'Go to', title: 'Monitor', icon: 'monitor', run: go('/monitor') },
+            { group: 'Go to', title: 'Charts', icon: 'chart', run: go('/charts') },
+            { group: 'Layout', title: isEditing() ? 'Finish customizing' : 'Customize layout', icon: 'layout', run: () => setEditing(!isEditing()) },
+            { group: 'Layout', title: 'Reset this page’s layout', icon: 'rotate-ccw', run: resetLayout },
+            { group: 'Appearance', title: 'Theme: Graphite (dark)', icon: 'moon', run: theme('graphite') },
+            { group: 'Appearance', title: 'Theme: Light', icon: 'sun', run: theme('light') },
+            { group: 'Appearance', title: 'Theme: Auto (follow system)', icon: 'sliders', run: theme('auto') },
+            { group: 'Appearance', title: 'Theme: Matrix', icon: 'terminal', keywords: 'green rain classic', run: theme('matrix') },
+            { group: 'Settings', title: 'Open settings', icon: 'sliders', run: () => window.openSettingsModal() },
+        ];
+    }
+
+    function buildPalette() {
+        const input = h('input.input.palette-input', {
+            type: 'text', placeholder: 'Search actions, services, automations…', autocomplete: 'off',
+            spellcheck: 'false', 'aria-label': 'Search commands', role: 'combobox', 'aria-expanded': 'true',
+            'aria-controls': 'palette-list',
+        });
+        const list = h('div.palette-list#palette-list', { role: 'listbox' });
+        const modal = h('div.modal.palette-modal#paletteModal', { role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Command palette' },
+            h('div.modal-content.palette',
+                h('div.palette-search', icon('search'), input, h('kbd', { text: 'esc' })),
+                list,
+                h('div.palette-foot', h('span', h('kbd', { text: '↑↓' }), ' navigate'), h('span', h('kbd', { text: '↵' }), ' run'))));
+        document.body.appendChild(modal);
+        input.addEventListener('input', () => renderPalette(input.value));
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                movePalette(e.key === 'ArrowDown' ? 1 : -1);
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                runPaletteItem(paletteIndex);
+            }
+        });
+        list.addEventListener('click', (e) => {
+            const row = e.target.closest('.palette-item');
+            if (row) runPaletteItem(parseInt(row.dataset.index, 10));
+        });
+        list.addEventListener('mousemove', (e) => {
+            const row = e.target.closest('.palette-item');
+            if (row && parseInt(row.dataset.index, 10) !== paletteIndex) {
+                paletteIndex = parseInt(row.dataset.index, 10);
+                highlightPalette();
+            }
+        });
+        palette = { modal, input, list };
+    }
+
+    function allCommands() {
+        let cmds = [];
+        commandProviders.forEach(p => {
+            try { cmds = cmds.concat(p() || []); } catch (e) { console.error('command provider failed', e); }
+        });
+        return cmds.concat(globalCommands());
+    }
+
+    /**
+     * Every query word must appear in the text (any order). Score favours
+     * matches early in the text and at word starts; -1 = no match.
+     */
+    function fuzzyScore(text, query) {
+        if (!query) return 0;
+        const t = text.toLowerCase();
+        let score = 0;
+        for (const word of query.split(/\s+/).filter(Boolean)) {
+            const idx = t.indexOf(word);
+            if (idx === -1) return -1;
+            score += 100 - Math.min(idx, 90) + (idx === 0 || /[\s:(/-]/.test(t[idx - 1]) ? 40 : 0);
+        }
+        return score;
+    }
+
+    function renderPalette(query) {
+        const q = String(query || '').toLowerCase().trim();
+        const scored = [];
+        allCommands().forEach((cmd, order) => {
+            const hay = `${cmd.title} ${cmd.subtitle || ''} ${cmd.group || ''} ${cmd.keywords || ''}`;
+            const s = fuzzyScore(hay, q);
+            if (s >= 0) scored.push({ cmd, s, order });
+        });
+        if (q) scored.sort((a, b) => b.s - a.s || a.order - b.order);
+        paletteItems = scored.slice(0, 60).map(x => x.cmd);
+        paletteIndex = 0;
+        clear(palette.list);
+        if (!paletteItems.length) {
+            palette.list.appendChild(h('div.palette-empty', { text: 'No matching actions' }));
+            return;
+        }
+        let lastGroup = null;
+        paletteItems.forEach((cmd, i) => {
+            if (!q && cmd.group !== lastGroup) {
+                palette.list.appendChild(h('div.palette-group', { text: cmd.group || '' }));
+                lastGroup = cmd.group;
+            }
+            palette.list.appendChild(h('div.palette-item', { role: 'option', dataset: { index: String(i) }, class: cmd.danger ? 'is-danger' : '' },
+                h('span.palette-icon', icon(cmd.icon || 'arrow-right')),
+                h('span.palette-text', h('span.palette-title', { text: cmd.title }),
+                    cmd.subtitle ? h('span.palette-sub', { text: cmd.subtitle }) : null),
+                q && cmd.group ? h('span.palette-tag', { text: cmd.group }) : null));
+        });
+        highlightPalette();
+    }
+
+    function highlightPalette() {
+        palette.list.querySelectorAll('.palette-item').forEach(el => {
+            const on = parseInt(el.dataset.index, 10) === paletteIndex;
+            el.classList.toggle('is-active', on);
+            el.setAttribute('aria-selected', on ? 'true' : 'false');
+            if (on) el.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    function movePalette(delta) {
+        if (!paletteItems.length) return;
+        paletteIndex = (paletteIndex + delta + paletteItems.length) % paletteItems.length;
+        highlightPalette();
+    }
+
+    function runPaletteItem(i) {
+        const cmd = paletteItems[i];
+        if (!cmd) return;
+        closeModal(palette.modal);
+        setTimeout(() => {
+            try { cmd.run(); } catch (e) { toast(`Action failed: ${e.message}`, 'error'); }
+        }, 10);
+    }
+
+    function openPalette() {
+        if (!palette) buildPalette();
+        palette.input.value = '';
+        renderPalette('');
+        openModal(palette.modal);
+        setTimeout(() => palette.input.focus(), 20);
+    }
+
+    document.addEventListener('keydown', (e) => {
+        const typing = e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName));
+        if ((e.key === 'k' || e.key === 'K') && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            if (palette && isModalOpen(palette.modal)) closeModal(palette.modal); else openPalette();
+        } else if (e.key === '/' && !typing && !openStack.length) {
+            e.preventDefault();
+            openPalette();
+        }
+    });
 
     // ------------------------------------------------------ legacy globals
     window.showToast = toast;
@@ -816,6 +991,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
+        registerCommands, openPalette,
     };
 
     function boot() {
