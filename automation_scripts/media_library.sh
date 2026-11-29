@@ -2,25 +2,25 @@
 
 set -e
 
-### NOTE: To use this, a sudoers entry is required: /etc/sudoers.d/pi-dashboard-media-library
+### Root access goes through ONE root-owned helper, scripts/root/cockpit-minidlna,
+### installed to /usr/local/sbin/cockpit-minidlna. One-time setup:
 #
-#   # Command alias for minidlna configuration management
-#   Cmnd_Alias MINIDLNA_CMDS = /usr/bin/sed -i * /etc/minidlna.conf, \
-#                               /usr/bin/grep * /etc/minidlna.conf, \
-#                               /usr/bin/tee -a /etc/minidlna.conf, \
-#                               /usr/bin/systemctl restart minidlna, \
-#                               /usr/bin/systemctl is-active minidlna, \
-#                               /usr/sbin/service minidlna force-reload
+#   sudo install -o root -g root -m 0755 scripts/root/cockpit-minidlna /usr/local/sbin/cockpit-minidlna
+#   echo "$USER ALL=(root) NOPASSWD: /usr/local/sbin/cockpit-minidlna" | \
+#       sudo tee /etc/sudoers.d/pi-dashboard-media-library > /dev/null
+#   sudo chmod 0440 /etc/sudoers.d/pi-dashboard-media-library
+#   sudo visudo -c
 #
-#   # Allow nkrueger to manage minidlna without password
-#   nkrueger ALL=(root) NOPASSWD: MINIDLNA_CMDS
+# (The old entry allowed `sed -i * /etc/minidlna.conf` / `grep * ...`, which let
+# this user edit or read any root-owned file. The helper only accepts a fixed
+# verb plus one validated media_dir line, and only touches /etc/minidlna.conf.)
 
+HELPER="${COCKPIT_MINIDLNA:-/usr/local/sbin/cockpit-minidlna}"
 
 # Default media folder line to add/remove from minidlna.conf
 DEFAULT_MEDIA_FOLDER="media_dir=V,/media/nkrueger/Elements6TB/"
 
-# MiniDLNA configuration file (overridable for tests; the sudoers entry above
-# only covers /etc/minidlna.conf, so pointing it elsewhere gains no privilege)
+# Shown in messages only - the helper always edits /etc/minidlna.conf
 MINIDLNA_CONF="${MINIDLNA_CONF:-/etc/minidlna.conf}"
 
 # Function to display help message
@@ -64,7 +64,7 @@ Examples:
 
 Notes:
   - The script automatically restarts the minidlna service after changes
-  - Requires sudo permissions (see sudoers configuration in script header)
+  - Requires the root helper + sudoers line described in the script header
 
 EOF
     exit 0
@@ -132,9 +132,11 @@ if [ -z "$ACTION" ]; then
     exit 1
 fi
 
-# Check if minidlna.conf exists
-if [ ! -f "$MINIDLNA_CONF" ]; then
-    echo "Error: $MINIDLNA_CONF not found"
+if [ ! -x "$HELPER" ]; then
+    echo "Error: root helper $HELPER is not installed."
+    echo "One-time setup (see the top of $0):"
+    echo "  sudo install -o root -g root -m 0755 scripts/root/cockpit-minidlna /usr/local/sbin/cockpit-minidlna"
+    echo "  echo \"\$USER ALL=(root) NOPASSWD: /usr/local/sbin/cockpit-minidlna\" | sudo tee /etc/sudoers.d/pi-dashboard-media-library"
     exit 1
 fi
 
@@ -142,7 +144,7 @@ fi
 if [ "$ACTION" = "query" ]; then
     echo "Media directories configured in $MINIDLNA_CONF:"
     echo ""
-    MEDIA_DIRS=$(sudo grep "^media_dir=" "$MINIDLNA_CONF")
+    MEDIA_DIRS=$(sudo "$HELPER" list)
     if [ -z "$MEDIA_DIRS" ]; then
         echo "  (none found)"
     else
@@ -162,7 +164,7 @@ if [ "$ACTION" = "rescan" ]; then
     fi
 
     echo "Triggering media library rescan..."
-    sudo service minidlna force-reload
+    sudo "$HELPER" rescan
     echo "Library rescan initiated successfully"
     exit 0
 fi
@@ -176,49 +178,42 @@ if [[ ! "$MEDIA_LINE" =~ ^media_dir=[^[:cntrl:]]+$ ]]; then
     exit 1
 fi
 
-# Escape a literal string for use inside a sed /regex/ (BRE metacharacters and
-# the / delimiter), so a line is matched exactly rather than as a pattern - an
-# unescaped '.' or '*' used to let `-d` delete unrelated lines.
-sed_escape() {
-    printf '%s' "$1" | sed 's/[][\/.^$*]/\\&/g'
-}
-
 if [ "$ACTION" = "enable" ]; then
     # Check if the exact line already exists (-x: whole line, not a substring,
     # so /media/a/ isn't "already present" just because /media/a/b/ is)
-    if sudo grep -qxF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
+    if sudo "$HELPER" has "$MEDIA_LINE"; then
         echo "Media line already exists in $MINIDLNA_CONF"
         echo "Line: $MEDIA_LINE"
     else
         # Check if we need to remove the default line first (replace behavior)
         if [ "$MEDIA_LINE" != "$DEFAULT_MEDIA_FOLDER" ]; then
             # Remove default line if it exists
-            sudo sed -i "/^$(sed_escape "$DEFAULT_MEDIA_FOLDER")\$/d" "$MINIDLNA_CONF"
+            sudo "$HELPER" remove "$DEFAULT_MEDIA_FOLDER"
         fi
 
         # Add the new line
-        echo "$MEDIA_LINE" | sudo tee -a "$MINIDLNA_CONF" > /dev/null
+        sudo "$HELPER" add "$MEDIA_LINE"
         echo "Added media line to $MINIDLNA_CONF"
         echo "Line: $MEDIA_LINE"
 
         # Restart minidlna service if it's running
         if systemctl is-active --quiet minidlna; then
             echo "Restarting minidlna service..."
-            sudo systemctl restart minidlna
+            sudo "$HELPER" restart
         fi
     fi
 elif [ "$ACTION" = "disable" ]; then
     # Check if the line exists
-    if sudo grep -qxF "$MEDIA_LINE" "$MINIDLNA_CONF"; then
+    if sudo "$HELPER" has "$MEDIA_LINE"; then
         # Remove exactly that line
-        sudo sed -i "/^$(sed_escape "$MEDIA_LINE")\$/d" "$MINIDLNA_CONF"
+        sudo "$HELPER" remove "$MEDIA_LINE"
         echo "Removed media line from $MINIDLNA_CONF"
         echo "Line: $MEDIA_LINE"
 
         # Restart minidlna service if it's running
         if systemctl is-active --quiet minidlna; then
             echo "Restarting minidlna service..."
-            sudo systemctl restart minidlna
+            sudo "$HELPER" restart
         fi
     else
         echo "Media line not found in $MINIDLNA_CONF"

@@ -201,8 +201,36 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="icon-chip" id="modal-icon"><svg class="icon"><use href="#i-info"/></svg></span>
-                <span class="modal-title" id="modal-title">Details</span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="modal-title">Details</span>
+                    <span class="modal-subtitle" id="modal-subtitle"></span>
+                </div>
+                <div class="segmented details-tabs" id="details-tabs" role="tablist" aria-label="Details view">
+                    <button type="button" role="tab" data-view="status" aria-pressed="true">Status</button>
+                    <button type="button" role="tab" data-view="logs" aria-pressed="false">Logs</button>
+                </div>
                 <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('serviceModal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="logs-toolbar" id="logs-toolbar" hidden>
+                <div class="chip-search">
+                    <svg class="icon"><use href="#i-search"/></svg>
+                    <input type="search" class="input input-sm" id="logs-filter" placeholder="Filter lines…" autocomplete="off" aria-label="Filter log lines">
+                </div>
+                <select class="select select-sm" id="logs-lines" aria-label="Number of lines">
+                    <option value="100">Last 100</option>
+                    <option value="300" selected>Last 300</option>
+                    <option value="1000">Last 1000</option>
+                    <option value="2000">Last 2000</option>
+                </select>
+                <select class="select select-sm" id="logs-priority" aria-label="Minimum level">
+                    <option value="">All levels</option>
+                    <option value="warning">Warnings +</option>
+                    <option value="err">Errors only</option>
+                </select>
+                <label class="toggle-inline" title="Refresh every 5 seconds">
+                    <button type="button" class="switch switch-sm" role="switch" id="logs-follow" aria-checked="false" aria-label="Follow logs"></button>
+                    <span>Follow</span>
+                </label>
             </div>
             <div class="modal-body">
                 <pre class="console tall" id="modal-output">Loading…</pre>

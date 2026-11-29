@@ -1887,6 +1887,15 @@ input[type="range"] {
     margin-top: 1px;
 }
 
+.toast-text {
+    flex: 1;
+    min-width: 0;
+}
+
+.toast-action {
+    margin: -3px -4px -3px 6px;
+}
+
 .toast-visible {
     opacity: 1;
     transform: none;

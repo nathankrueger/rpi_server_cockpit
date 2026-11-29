@@ -10,3 +10,5 @@ config/claude_usage_config.json
 .claude
 *.db-shm
 *.db-wal
+ui_state.json
+ui_state.json.tmp

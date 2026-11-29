@@ -15,6 +15,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import time
 
 import jinja2
 import pytest
@@ -37,7 +38,8 @@ FIXTURES = {
         {'id': 'm3', 'display_name': 'Media Three', 'service_name': 'm3', 'enabled': True, 'group': 'Media'},
     ],
     '/api/status': {
-        'alpha': {'running': True, 'memory_bytes': 1048576}, 'beta': {'running': True, 'memory_bytes': 2097152},
+        'alpha': {'running': True, 'memory_bytes': 1048576, 'since': time.time() - 90000, 'restarts': 2,
+                  'state': 'active', 'substate': 'running'}, 'beta': {'running': True, 'memory_bytes': 2097152},
         'tailscaled': {'running': True, 'memory_bytes': 1}, 'm1': {'running': True}, 'm2': {'running': False},
         'm3': {'running': True}, 'internet': True,
     },
@@ -52,6 +54,9 @@ FIXTURES = {
     '/api/devices': [],
     '/api/devices/status': {},
     '/api/server_config': {'service_status_interval': 5, 'system_stats_interval': 2},
+    '/api/ui_state': {'revision': 0, 'values': {}, 'updated': {}},
+    '/api/service/alpha/logs': {'success': True, 'unit': 'alpha', 'output':
+        '2026-11-28T16:27:11-0700 alpha[1]: started ok\n2026-11-28T16:28:11-0700 alpha[1]: ERROR boom happened\n'},
 }
 
 STUB = """
@@ -88,6 +93,8 @@ const grid = document.getElementById('services-grid');
 const widget = id => grid.querySelector(`:scope > [data-widget-id="${id}"]`);
 const widgetIds = () => Array.from(grid.children).map(e => e.dataset.widgetId);
 const spanOf = el => parseInt(el.style.getPropertyValue('--w'), 10);
+const controlPosts = () => window.__posts.filter(p => p.path.startsWith('/api/control'));
+const syncPosts = () => window.__posts.filter(p => p.path === '/api/ui_state');
 
 for (let i = 0; i < 40 && !widget('svcgroup:media'); i++) await wait(50);
 check('standalone services render as tiles, a group as one card',
@@ -96,6 +103,10 @@ check('standalone services render as tiles, a group as one card',
 check('ALL-CAPS config names are humanized', widget('svc:alpha').querySelector('.row-title').textContent === 'Alpha');
 check('every widget has a drag handle and a resize grip', Array.from(grid.children).every(el =>
   el.querySelector(':scope > .drag-handle') && el.querySelector(':scope > .resize-grip')));
+for (let i = 0; i < 40 && !/Running/.test(document.getElementById('alpha-status').textContent); i++) await wait(50);
+// --- uptime + restarts in the status line
+const alphaSub = document.getElementById('alpha-status').textContent;
+check('status shows uptime and auto-restarts', /up 1d 1h/.test(alphaSub) && /2× restarted/.test(alphaSub), alphaSub);
 check('default tile span is 3 of 12', spanOf(widget('svc:alpha')) === 3, spanOf(widget('svc:alpha')));
 
 // --- resize alpha 2 columns wider by dragging its corner grip horizontally
@@ -113,6 +124,10 @@ check('a horizontal-only drag keeps the height automatic', !widget('svc:alpha').
 let saved = LS('cockpit.layout.dashboard.services');
 check('width persisted', saved && saved.sizes['svc:alpha'] && saved.sizes['svc:alpha'].w === 5, saved);
 check('badge removed after release', !widget('svc:alpha').querySelector('.size-badge'));
+await wait(900);  // sync batches writes for 600ms
+check('layout change is synced to the server', syncPosts().some(p => p.body.set
+  && JSON.parse(p.body.set['cockpit.layout.dashboard.services'] || '{}').sizes['svc:alpha'].w === 5), syncPosts());
+check('appearance is not synced (per device)', !syncPosts().some(p => Object.keys(p.body.set || {}).some(k => k.startsWith('cockpit.theme'))));
 
 // --- vertical resize sets an explicit height
 g = widget('svc:beta').querySelector('.resize-grip');
@@ -188,10 +203,10 @@ const sw = document.getElementById('alpha-toggle');
 check('running service shows an "on" switch', sw.getAttribute('aria-checked') === 'true');
 sw.click();
 await frame();
-check('stopping asks for confirmation first', Cockpit.isModalOpen('confirmModal') && window.__posts.length === 0);
+check('stopping asks for confirmation first', Cockpit.isModalOpen('confirmModal') && controlPosts().length === 0);
 document.getElementById('confirm-cancel').click();
 await frame();
-check('cancel sends nothing and keeps it on', window.__posts.length === 0 && sw.getAttribute('aria-checked') === 'true'
+check('cancel sends nothing and keeps it on', controlPosts().length === 0 && sw.getAttribute('aria-checked') === 'true'
   && !sw.classList.contains('pending'));
 sw.click();
 await frame();
@@ -216,6 +231,20 @@ check('theme switch applies to <html> and persists', document.documentElement.da
   && localStorage.getItem('cockpit.theme') === 'light');
 check('light theme repaints the background', getComputedStyle(document.body).backgroundColor === 'rgb(244, 246, 249)',
   getComputedStyle(document.body).backgroundColor);
+
+
+// --- logs view in the details dialog
+showServiceDetails('alpha', 'logs');
+for (let i = 0; i < 20 && !document.querySelector('#modal-output .log-line'); i++) await wait(50);
+const logLines = () => Array.from(document.querySelectorAll('#modal-output .log-line'));
+check('logs tab shows journal lines', logLines().length === 2 && !document.getElementById('logs-toolbar').hidden, logLines().map(e => e.textContent));
+check('error lines are highlighted', logLines()[1].classList.contains('is-error') && !logLines()[0].classList.contains('is-error'));
+check('subtitle shows unit and uptime', /alpha · up 1d 1h · 2 auto-restarts/.test(document.getElementById('modal-subtitle').textContent),
+  document.getElementById('modal-subtitle').textContent);
+document.getElementById('logs-filter').value = 'boom';
+document.getElementById('logs-filter').dispatchEvent(new Event('input'));
+check('filter narrows the lines', logLines().length === 1 && /boom/.test(logLines()[0].textContent));
+Cockpit.closeModal('serviceModal');
 
 // --- command palette: Ctrl+K opens, words filter, Enter runs
 document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true, bubbles: true}));
@@ -242,7 +271,27 @@ check('health strip counts running services', document.querySelector('#health-se
 """
 
 
-def _render_dashboard(tmp_path, test_js, seed_js=''):
+SYNC_TEST = r"""
+const grid = document.getElementById('services-grid');
+for (let i = 0; i < 40 && !grid.querySelector('[data-widget-id="svc:alpha"]'); i++) await wait(50);
+const alpha = grid.querySelector('[data-widget-id="svc:alpha"]');
+check('server layout is applied before first render', alpha.style.getPropertyValue('--w') === '6', alpha.style.getPropertyValue('--w'));
+check('server order is applied', grid.firstElementChild.dataset.widgetId === 'svc:beta', grid.firstElementChild.dataset.widgetId);
+await wait(300);
+const posts = window.__posts.filter(p => p.path === '/api/ui_state');
+check('never-synced local keys are uploaded', posts.some(p => p.body.set && p.body.set.selectedSensors === '["x"]'), posts);
+check('keys deleted on another device are deleted here', localStorage.getItem('cockpit.history.job1') === null);
+check('server values are not echoed back', !posts.some(p => p.body.set && 'cockpit.layout.dashboard.services' in p.body.set), posts);
+"""
+
+SYNC_SEED = """
+localStorage.setItem('selectedSensors', '["x"]');
+localStorage.setItem('cockpit.history.job1', '["old"]');
+localStorage.setItem('cockpit.sync.known', '["cockpit.history.job1"]');
+"""
+
+
+def _render_dashboard(tmp_path, test_js, seed_js='', fixtures=None):
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / 'templates')))
     html = env.get_template('index.html').render(
         versioned_static=lambda f: (STATIC / f).as_uri(),
@@ -250,9 +299,9 @@ def _render_dashboard(tmp_path, test_js, seed_js=''):
         server_hostname='testhost',
     )
     html = re.sub(r'<script[^>]*socket\.io\.min\.js[^>]*></script>', '', html)
-    stub = STUB % {'fix': json.dumps(FIXTURES)}
+    stub = STUB % {'fix': json.dumps(fixtures or FIXTURES)}
     seed = f'<script>{seed_js}</script>' if seed_js else ''
-    html = html.replace('<head>', '<head>' + stub + seed + HELPERS, 1)
+    html = html.replace('<head>', '<head>' + seed + stub + HELPERS, 1)
     html = html.replace('</body>', f'<script>window.addEventListener("load", () => setTimeout(async () => {{\n'
                                    f'try {{ {test_js} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
                                    f'finish(); }}, 1500));</script></body>', 1)
@@ -273,3 +322,14 @@ def test_layout_unit():
 def test_dashboard_layout(tmp_path):
     page = _render_dashboard(tmp_path, DASHBOARD_TEST)
     _assert_all(_run(page, 1440, 3000))
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_dashboard_pulls_synced_layout(tmp_path):
+    fixtures = dict(FIXTURES)
+    fixtures['/api/ui_state'] = {'revision': 3, 'updated': {}, 'values': {
+        'cockpit.layout.dashboard.services': json.dumps({
+            'order': ['svc:beta', 'svc:alpha'], 'sizes': {'svc:alpha': {'w': 6, 'h': None}}}),
+    }}
+    page = _render_dashboard(tmp_path, SYNC_TEST, SYNC_SEED, fixtures)
+    _assert_all(_run(page, 1440, 2000))

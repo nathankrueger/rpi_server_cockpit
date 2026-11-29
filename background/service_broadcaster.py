@@ -16,6 +16,7 @@ import app_state
 from utils import (
     check_service_status,
     get_service_memory_usage,
+    get_services_info,
     resolve_host,
     check_machine_online,
     read_plug_wattage,
@@ -112,13 +113,21 @@ def service_status_broadcaster():
     while True:
         try:
             status = {}
-            for service in get_all_services():
-                is_running = check_service_status(service['service_name'])
-                memory_bytes = get_service_memory_usage(service['service_name']) if is_running else None
-                status[service['id']] = {
-                    'running': is_running,
-                    'memory_bytes': memory_bytes
-                }
+            services = get_all_services()
+            try:
+                # One `systemctl show` for every unit (plus uptime / restart count)
+                info = get_services_info([s['service_name'] for s in services])
+                for service in services:
+                    status[service['id']] = dict(info[service['service_name']])
+            except Exception as e:
+                print(f"Batched service status failed ({e}); falling back to per-unit checks")
+                for service in services:
+                    is_running = check_service_status(service['service_name'])
+                    memory_bytes = get_service_memory_usage(service['service_name']) if is_running else None
+                    status[service['id']] = {
+                        'running': is_running,
+                        'memory_bytes': memory_bytes
+                    }
 
             # Read latest remote machine statuses (non-blocking)
             with _rm_status_lock:

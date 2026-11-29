@@ -80,6 +80,8 @@ This is a Flask + SocketIO dashboard for monitoring and controlling a Raspberry 
 │                        #   (architecture diagrams, addresses, how to chart) meant to be emailed/opened
 │                        #   offline — no external resources; keep its addresses/button names in sync
 ├── services/            # systemd .service files (installed via scripts/service_mod.sh)
+├── scripts/root/        # Root-owned helpers, installed to /usr/local/sbin (the ONLY things sudo may run
+│                        #   beyond systemctl/reboot): cockpit-minidlna
 ├── templates/           # Jinja pages; all extend base.html
 │   ├── base.html        # App shell: theme boot script, header nav, mobile tab bar, Settings
 │   │                    #   dialog (page tabs + global Appearance tab), confirm dialog, script order
@@ -105,7 +107,8 @@ This is a Flask + SocketIO dashboard for monitoring and controlling a Raspberry 
 │   ├── external_api.py  # Stock/weather API proxies
 │   ├── remote_machines_api.py # Remote machine power control endpoints
 │   ├── devices_api.py   # Device (media player, etc.) status/command/art endpoints
-│   └── claude_api.py    # Claude Code usage-limit endpoint (opt-in monitor tile)
+│   ├── claude_api.py    # Claude Code usage-limit endpoint (opt-in monitor tile)
+│   └── ui_state_api.py  # Cross-device UI state (layouts, charts, sensor picks) — see utils/ui_state.py
 ├── background/          # Daemon threads for monitoring
 │   ├── network_monitor.py
 │   ├── system_broadcaster.py
@@ -124,7 +127,8 @@ This is a Flask + SocketIO dashboard for monitoring and controlling a Raspberry 
 │   ├── system_utils.py  # CPU, RAM, disk stats
 │   ├── data_utils.py    # LTTB downsampling algorithm
 │   ├── remote_machine_utils.py # Remote machine status & power control
-│   └── claude_usage_utils.py # Claude Code usage limits (OAuth token → utilization)
+│   ├── claude_usage_utils.py # Claude Code usage limits (OAuth token → utilization)
+│   └── ui_state.py      # JSON store behind /api/ui_state (ui_state.json, gitignored, atomic writes)
 ├── app_state.py         # Shared state: caches, locks, constants
 ├── config_loader.py     # JSON config merging (base + local overrides)
 └── socketio_handlers.py # WebSocket event handlers
@@ -200,6 +204,7 @@ Hard-won details:
 - **Confirm before destructive actions.** Turning a service off, shutting down a remote machine, restarting a service, deleting a chart and resets all go through `Cockpit.confirm()` (a promise-based dialog; `window.confirm` is suppressed in iOS home-screen apps). Stopping Tailscale while the page itself was loaded over Tailscale gets an explicit lock-out warning. Users can turn stop-confirmations off in Dashboard settings (`cockpit.confirmStops`). Starting never asks.
 - **Command palette.** Ctrl/⌘+K or `/` opens it (`Cockpit.openPalette()`); pages add actions with `Cockpit.registerCommands(() => [{group, title, subtitle, icon, keywords, danger, run}])` — a function, so titles reflect live state ("Stop X" vs "Start X"). Matching requires every query word as a substring.
 - **Connection pill.** Dashboard reflects socket.io state (Live / Reconnecting / Server unreachable; reconnection retries forever with backoff); Monitor and Charts mark it from their HTTP polls (`Cockpit.setConnection('ok'|'offline')`).
+- **Cross-device sync.** Layouts, chart configs, sensor picks, monitor/chart/dashboard settings and automation arg history are mirrored to `/api/ui_state` (whitelist `SYNC_EXACT` / `SYNC_PREFIXES` in `app.js`); **appearance stays per device**. localStorage is still the working copy (reads stay synchronous): `Storage.prototype.setItem/removeItem` are wrapped so every write path is captured without changes, batched and POSTed after 600ms (beacon on `pagehide`, backoff on failure). Page scripts start from `C.ready.then(init)` — the first pull, capped at 2.5s — so **never read synced keys at script top level** (monitor.js used to; it now reads them in `initMonitor()`). Server values win except keys with an unsent local edit; a synced key missing on the server is deleted locally only if this device has seen it there before (`cockpit.sync.known`), otherwise uploaded. Changes from other devices arrive on tab focus (and live on the dashboard via the `ui_state_changed` socket event, ignoring the tab's own `origin`) as a "Reload" toast. "Reset layout" flushes the removal before reloading. Toggle: Appearance → "Sync layout across devices" (`cockpit.sync.enabled`, per device). Server store: `utils/ui_state.py` → `ui_state.json` (gitignored), string values only, key regex + size caps, validate-then-apply, atomic replace, `revision` bumps on change.
 - **Other polish worth keeping:** tile sparklines (service memory, machine watts, CPU/RAM/network history kept client-side in `Cockpit.Series`), per-sensor 40-point sparklines on Monitor (refreshed once a minute, separate from the value poll), automation status chips with live elapsed time (from `started_at`), argument history persisted per automation (`cockpit.history.<name>`, ↑/↓ in the input), copy/expand/"last output" for automation output, `document.title` showing how many services are down, PWA manifest + icons (`static/icons/`, rendered from SVG), Inter self-hosted under `static/vendor/fonts/` (OFL license alongside).
 
 **Backend safety notes** (from the full review):
@@ -208,9 +213,11 @@ Hard-won details:
 - `eventlet.monkey_patch()` must stay the **first statement** in `rpi_dashboard.py` (before any import). Blocking non-subprocess work (SQLite chart reads) goes through `utils.subprocess_helper.call_blocking(fn, …)` (tpool under eventlet); the patch state is checked per call.
 - Automation state carries `started_at` (epoch seconds) alongside the formatted `completed_at`; output is capped at 1,000,000 characters (tail kept). Cancel marks state under the lock before killing, and a run only writes to its own state dict.
 - `automation_scripts/kasa.sh --wattage` exits non-zero with no output on a failed read — **never print 0**: `wait_for_power_idle()` treats <5 W as "PC is off, safe to cut power", so a fake 0 once cut a PC mid-Windows-update. `--on/--off` exit with kasa's status.
-- `automation_scripts/media_library.sh` only accepts a single exact `media_dir=` line (it edits root-owned `/etc/minidlna.conf`).
+- `automation_scripts/media_library.sh` only accepts a single exact `media_dir=` line, and does all root work through **`/usr/local/sbin/cockpit-minidlna`** (source: `scripts/root/cockpit-minidlna`): fixed verbs `list|has|add|remove|restart|rescan`, at most one validated `media_dir=[AVP,]/abs/path` argument, only ever touching `/etc/minidlna.conf` (its `MINIDLNA_CONF` test hook is ignored when running as root). It must be installed **root-owned** — if the dashboard user could edit it, the sudoers line would be a root shell. media_library.sh prints the one-time setup if the helper is missing.
 - `/api/weather` adds `feels_like`, `humidity`, `wind_mph`, `wind_dir`, `weather_code`, `is_day` (usually null: wttr.in's observation time is UTC but sunrise is local), `high`/`low` and a ≤3-day `forecast`.
-- The documented sudoers wildcards for minidlna (`sed -i * /etc/minidlna.conf`, `grep * …`) let the dashboard user edit any root file; prefer a root-owned wrapper script.
+- Never go back to sudoers wildcards over generic tools (the old `sed -i * /etc/minidlna.conf`, `grep * …` entries let the dashboard user edit or read any root file, since sed/grep take extra file arguments). New root needs get their own root-owned helper in `scripts/root/`.
+- **Service status is one subprocess per interval**: `get_services_info()` runs a single `systemctl show --property=… -- unit…` for all services (it used to be `is-active` + `show MainPID` per service) and adds `since` (epoch the unit last became active, from `ActiveEnterTimestampMonotonic` + boot time — no timezone parsing), `restarts` (`NRestarts`), `state`, `substate` to each `service_status` entry. On any parse/exit problem the broadcaster falls back to the old per-unit calls. The UI shows "up 3d 4h" and "2× restarted".
+- `GET /api/service/<id>/logs?lines=N&priority=…` tails `journalctl -u <unit from config>` (`-o short-iso --no-hostname`, lines clamped 10–2000, priority whitelisted). Needs journal read access, which the dashboard user has via the `adm` group. Shown in the details dialog's Logs tab (filter, level, follow every 5s, error/warn highlighting).
 - Tests: `tests/conftest.py` forces `DEBUG_MODE=1` and imports `timeseries` from a scratch dir (so the test run never touches the live `timeseries.db`); the `timeseries_env` fixture gives a temp DB.
 
 ### WebSocket Events
@@ -233,4 +240,11 @@ For service control and reboot functionality:
 ```
 $USER ALL=(ALL) NOPASSWD: /bin/systemctl start *, /bin/systemctl stop *, /bin/systemctl restart *
 $USER ALL=(ALL) NOPASSWD: /sbin/reboot
+```
+
+For the DLNA media-library automation (`automation_scripts/media_library.sh`), install the root-owned helper and allow only it:
+```
+sudo install -o root -g root -m 0755 scripts/root/cockpit-minidlna /usr/local/sbin/cockpit-minidlna
+# /etc/sudoers.d/pi-dashboard-media-library  (mode 0440, edit with: sudo visudo -f ...)
+$USER ALL=(root) NOPASSWD: /usr/local/sbin/cockpit-minidlna
 ```

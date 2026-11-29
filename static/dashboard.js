@@ -339,9 +339,34 @@ function updateServiceUI(service, statusData) {
     }
 
     pushEntitySample(service, isRunning ? Number(memoryBytes) || 0 : 0);
+    serviceInfo[service] = typeof statusData === 'object' ? statusData : { running: isRunning };
     const mem = C.formatBytes(memoryBytes);
-    setEntityState(service, isRunning ? 'ok' : 'bad', isRunning ? (mem ? `Running · ${mem}` : 'Running') : 'Stopped');
+    const up = isRunning ? uptimeText(statusData.since) : '';
+    const restartCount = (typeof statusData === 'object' && statusData.restarts) || 0;
+    const parts = isRunning
+        ? ['Running', mem, up ? `up ${up}` : '', restartCount ? `${restartCount}× restarted` : '']
+        : [statusData.state === 'failed' ? 'Failed' : 'Stopped'];
+    setEntityState(service, isRunning ? 'ok' : 'bad', parts.filter(Boolean).join(' · '));
+    const sub = document.getElementById(`${service}-status`);
+    if (sub) {
+        const restarts = statusData.restarts || 0;
+        sub.title = [
+            statusData.since ? `Running since ${new Date(statusData.since * 1000).toLocaleString()}` : '',
+            restarts ? `Restarted automatically ${restarts} time${restarts === 1 ? '' : 's'} since it was last started` : '',
+            statusData.substate && statusData.state ? `systemd: ${statusData.state} (${statusData.substate})` : '',
+        ].filter(Boolean).join('\n');
+        sub.classList.toggle('has-restarts', restarts > 0);
+    }
     setSwitch(toggle, isRunning);
+    if (detailsContext && detailsContext.kind === 'svc' && detailsContext.id === service) updateDetailsSubtitle();
+}
+
+const serviceInfo = {}; // id -> last status entry (since / restarts / state)
+
+/** "3d 4h" from an epoch `since`, or '' when unknown */
+function uptimeText(since) {
+    if (!since) return '';
+    return C.formatDuration(Math.max(0, Date.now() / 1000 - since));
 }
 
 async function toggleService(service) {
@@ -386,11 +411,30 @@ async function toggleService(service) {
     }
 }
 
-// ---- details modal (services + machines)
-let detailsContext = null; // {kind, id}
+// ---- details modal (services + machines): Status (systemctl status) + Logs (journal)
+let detailsContext = null; // {kind, id, view}
+let logsFollowTimer = null;
+let lastLogText = '';
+
+function updateDetailsSubtitle() {
+    const subtitle = document.getElementById('modal-subtitle');
+    if (!subtitle || !detailsContext) return;
+    if (detailsContext.kind !== 'svc') {
+        setText(subtitle, machineStatus[detailsContext.id] ? 'Online' : 'Offline');
+        return;
+    }
+    const svc = servicesConfig.find(s => s.id === detailsContext.id) || {};
+    const st = serviceInfo[detailsContext.id] || {};
+    const bits = [svc.service_name || detailsContext.id];
+    if (st.running) bits.push(st.since ? `up ${uptimeText(st.since)}` : 'running');
+    else if (st.state) bits.push(st.state);
+    if (st.restarts) bits.push(`${st.restarts} auto-restart${st.restarts === 1 ? '' : 's'}`);
+    setText(subtitle, bits.join(' · '));
+}
 
 async function loadDetails() {
     if (!detailsContext) return;
+    if (detailsContext.view === 'logs') return loadLogs(true);
     const { kind, id } = detailsContext;
     const output = document.getElementById('modal-output');
     output.textContent = 'Loading…';
@@ -403,20 +447,98 @@ async function loadDetails() {
     }
 }
 
-function openDetails(kind, id) {
+const LOG_ERROR_RE = /\b(error|fail(ed|ure)?|fatal|critical|panic|denied|segfault|traceback)\b/i;
+const LOG_WARN_RE = /\b(warn(ing)?|deprecated|timeout|timed out|retry(ing)?)\b/i;
+
+function renderLogs(text) {
+    const output = document.getElementById('modal-output');
+    const filter = (document.getElementById('logs-filter').value || '').toLowerCase().trim();
+    const atBottom = output.scrollHeight - output.scrollTop - output.clientHeight < 12;
+    const lines = (text || '').split('\n').filter(l => l.length && !/^-- (No entries|Logs begin)/.test(l));
+    const shown = filter ? lines.filter(l => l.toLowerCase().includes(filter)) : lines;
+    C.clear(output);
+    if (!shown.length) {
+        output.appendChild(h('span.log-empty', { text: lines.length ? 'No lines match the filter.' : 'No log entries.' }));
+        return;
+    }
+    const frag = document.createDocumentFragment();
+    shown.forEach(line => {
+        // "2026-11-28T16:27:11-0700 smbd[26322]: message"
+        const m = /^(\S+)\s(.*)$/.exec(line);
+        const cls = LOG_ERROR_RE.test(line) ? 'log-line is-error' : LOG_WARN_RE.test(line) ? 'log-line is-warn' : 'log-line';
+        const row = h('span', { class: cls });
+        if (m && /^\d{4}-\d\d-\d\dT/.test(m[1])) {
+            const d = new Date(m[1].replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+            row.append(h('span.log-ts', { text: isNaN(d) ? m[1] : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) }), ' ', m[2]);
+        } else {
+            row.textContent = line;
+        }
+        frag.append(row, '\n');
+    });
+    output.appendChild(frag);
+    if (atBottom || !output.dataset.scrolled) {
+        output.scrollTop = output.scrollHeight;
+        output.dataset.scrolled = '1';
+    }
+}
+
+async function loadLogs(showLoading) {
+    if (!detailsContext || detailsContext.kind !== 'svc') return;
+    const output = document.getElementById('modal-output');
+    if (showLoading) {
+        output.textContent = 'Loading logs…';
+        delete output.dataset.scrolled;
+    }
+    const lines = document.getElementById('logs-lines').value;
+    const priority = document.getElementById('logs-priority').value;
+    const params = new URLSearchParams({ lines });
+    if (priority) params.set('priority', priority);
+    try {
+        const data = await C.fetchJSON(`/api/service/${encodeURIComponent(detailsContext.id)}/logs?${params}`, {}, 20000);
+        if (!detailsContext || detailsContext.view !== 'logs') return;
+        lastLogText = data.output || '';
+        renderLogs(lastLogText);
+    } catch (error) {
+        output.textContent = `Couldn't read the journal: ${error.message}`;
+    }
+}
+
+function setLogsFollow(on) {
+    setSwitch(document.getElementById('logs-follow'), on);
+    clearInterval(logsFollowTimer);
+    logsFollowTimer = on ? setInterval(() => {
+        if (C.isModalOpen('serviceModal') && detailsContext && detailsContext.view === 'logs' && !document.hidden) loadLogs(false);
+    }, 5000) : null;
+}
+
+function setDetailsView(view) {
+    if (!detailsContext) return;
+    detailsContext.view = view;
+    document.querySelectorAll('#details-tabs [data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view ? 'true' : 'false'));
+    document.getElementById('logs-toolbar').hidden = view !== 'logs';
+    if (view !== 'logs') setLogsFollow(false);
+    C.store.set('cockpit.detailsView', view);
+    loadDetails();
+}
+
+function openDetails(kind, id, view) {
     const item = kind === 'rm'
         ? remoteMachinesConfig.find(m => m.id === id)
         : servicesConfig.find(s => s.id === id);
-    detailsContext = { kind, id };
+    const wanted = view || (kind === 'svc' ? (C.store.get('cockpit.detailsView') || 'status') : 'status');
+    detailsContext = { kind, id, view: kind === 'svc' ? wanted : 'status' };
     setText('modal-title', item ? displayName(item) : id);
     const chip = document.getElementById('modal-icon');
     C.clear(chip).appendChild(icon(kind === 'rm' ? 'pc' : serviceIconName(item || { id })));
     document.getElementById('modal-restart').hidden = kind === 'rm';
+    document.getElementById('details-tabs').hidden = kind === 'rm';
+    document.getElementById('logs-filter').value = '';
+    updateDetailsSubtitle();
     C.openModal('serviceModal');
-    loadDetails();
+    setDetailsView(detailsContext.view);
 }
 
-function showServiceDetails(service) { openDetails('svc', service); }
+function showServiceDetails(service, view) { openDetails('svc', service, view); }
 function showRemoteMachineDetails(machineId) { openDetails('rm', machineId); }
 
 async function restartFromDetails() {
@@ -1758,6 +1880,7 @@ socket.on('automation_update', (data) => updateAutomationUI(data.automation, dat
 socket.on('system_stats', (stats) => handleSystemStatsUpdate(stats));
 socket.on('service_status', (status) => handleServiceStatusUpdate(status));
 socket.on('device_status', (status) => handleDeviceStatusUpdate(status));
+socket.on('ui_state_changed', (evt) => C.sync.onRemoteChange(evt));
 socket.on('remote_machine_progress', (data) => {
     setText(`rm-${data.machine_id}-status`, data.message);
 });
@@ -1842,7 +1965,8 @@ C.registerCommands(() => {
                 cmds.push({ group: 'Services', icon: 'external', title: `Open ${displayName(svc)}`, subtitle: link.href, run: () => window.open(link.href, '_blank', 'noopener') });
             }
         }
-        cmds.push({ group: 'Services', icon: 'info', title: `${displayName(svc)} details`, keywords: 'status logs systemctl', run: () => showServiceDetails(svc.id) });
+        cmds.push({ group: 'Services', icon: 'info', title: `${displayName(svc)} status`, keywords: 'details systemctl', run: () => showServiceDetails(svc.id, 'status') });
+        cmds.push({ group: 'Services', icon: 'list', title: `${displayName(svc)} logs`, keywords: 'journal journalctl', run: () => showServiceDetails(svc.id, 'logs') });
     });
     remoteMachinesConfig.forEach(m => {
         const on = !!machineStatus[m.id];
@@ -1880,6 +2004,15 @@ async function init() {
     const confirmToggle = document.getElementById('confirm-stop-toggle');
     confirmToggle.addEventListener('click', () => setSwitch(confirmToggle, confirmToggle.getAttribute('aria-checked') !== 'true'));
     document.getElementById('modal-refresh').addEventListener('click', loadDetails);
+    document.getElementById('details-tabs').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-view]');
+        if (b) setDetailsView(b.dataset.view);
+    });
+    document.getElementById('logs-lines').addEventListener('change', () => loadLogs(true));
+    document.getElementById('logs-priority').addEventListener('change', () => loadLogs(true));
+    document.getElementById('logs-filter').addEventListener('input', () => renderLogs(lastLogText));
+    document.getElementById('logs-follow').addEventListener('click', (e) => setLogsFollow(e.currentTarget.getAttribute('aria-checked') !== 'true'));
+    document.getElementById('serviceModal').addEventListener('modal:close', () => { setLogsFollow(false); detailsContext = null; });
     document.getElementById('modal-restart').addEventListener('click', restartFromDetails);
     document.getElementById('modal-copy').addEventListener('click', () => copyText(document.getElementById('modal-output').textContent));
     document.getElementById('automation-modal-copy').addEventListener('click', () => copyText(automationClientOutput[currentExpandedAutomation] || ''));
@@ -1903,8 +2036,5 @@ async function init() {
     socket.emit('request_all_automation_states');
 }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-} else {
-    init();
-}
+// Start once the first cross-device sync pull has landed (capped at 2.5s; see Cockpit.sync)
+C.ready.then(init);

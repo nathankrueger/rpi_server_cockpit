@@ -52,6 +52,220 @@
         },
     };
 
+    // ------------------------------------------------- cross-device sync
+    /**
+     * Layouts, chart configs, sensor picks and page settings follow you
+     * between devices: localStorage stays the working copy (all reads remain
+     * synchronous), and the keys below are mirrored to /api/ui_state
+     * (utils/ui_state.py). Appearance (theme, accent, background, density)
+     * deliberately stays per device — a phone may want Light while the wall
+     * display runs Matrix.
+     *
+     *  - Writes: Storage.prototype.setItem/removeItem are wrapped, so every
+     *    existing write path (Cockpit.store, layout.js, ...) is captured
+     *    without changes; synced keys are batched and POSTed after 600ms.
+     *  - Reads: Cockpit.ready resolves after the first pull (or 2.5s, so a
+     *    slow server never blocks the page); page scripts init after it.
+     *    Server values win, except keys with an unsent local edit. A synced
+     *    key the server no longer has is deleted locally only if this device
+     *    has seen it on the server before (so a "Reset layout" elsewhere
+     *    propagates), otherwise it's uploaded (first sync of this device).
+     *  - Later changes from other devices arrive on tab focus (and live on the
+     *    dashboard via the `ui_state_changed` socket event) and offer a reload.
+     */
+    const SYNC_EXACT = new Set([
+        'chartConfigs', 'autoRefreshEnabled', 'autoRefreshRate', 'maxDatapoints', 'smoothingEnabled',
+        'downsampleAlgorithm', 'selectedSensors', 'sensorUpdateInterval', 'sensorMinmaxHours',
+        'stockSymbols', 'stockNames', 'stockDateRange', 'stockMaxDataPoints', 'weatherLocation',
+        'automationOutputFontSize', 'cockpit.confirmStops', 'cockpit.clock24h', 'cockpit.clockSeconds',
+        'cockpit.charts.range',
+    ]);
+    const SYNC_PREFIXES = ['cockpit.layout.', 'cockpit.history.'];
+
+    function isSyncedKey(k) {
+        return SYNC_EXACT.has(k) || SYNC_PREFIXES.some(p => k.startsWith(p));
+    }
+
+    const sync = (function () {
+        const ORIGIN = Math.random().toString(36).slice(2, 10);
+        const pending = { set: {}, remove: new Set() };
+        let applying = false;
+        let timer = null;
+        let flushing = null;
+        let retryDelay = 2000;
+        let ls = null;
+        try { ls = window.localStorage; } catch (e) { ls = null; }
+        const ProtoSet = window.Storage && Storage.prototype.setItem;
+        const ProtoRemove = window.Storage && Storage.prototype.removeItem;
+
+        function enabled() {
+            try { return !!ls && ls.getItem('cockpit.sync.enabled') !== 'false'; } catch (e) { return false; }
+        }
+
+        function schedule(ms) {
+            clearTimeout(timer);
+            timer = setTimeout(flush, ms === undefined ? 600 : ms);
+        }
+
+        if (ls && ProtoSet) {
+            Storage.prototype.setItem = function (k, v) {
+                ProtoSet.call(this, k, v);
+                if (this === ls && !applying && isSyncedKey(String(k)) && enabled()) {
+                    pending.set[k] = String(v);
+                    pending.remove.delete(k);
+                    schedule();
+                }
+            };
+            Storage.prototype.removeItem = function (k) {
+                ProtoRemove.call(this, k);
+                if (this === ls && !applying && isSyncedKey(String(k)) && enabled()) {
+                    delete pending.set[k];
+                    pending.remove.add(k);
+                    schedule();
+                }
+            };
+        }
+
+        function known() {
+            try { return new Set(JSON.parse(ls.getItem('cockpit.sync.known') || '[]')); } catch (e) { return new Set(); }
+        }
+
+        function saveKnown(set) {
+            try { ProtoSet.call(ls, 'cockpit.sync.known', JSON.stringify([...set])); } catch (e) { /* ignore */ }
+        }
+
+        function hasPending() {
+            return Object.keys(pending.set).length > 0 || pending.remove.size > 0;
+        }
+
+        function payload() {
+            return { set: Object.assign({}, pending.set), remove: [...pending.remove], origin: ORIGIN };
+        }
+
+        async function flush() {
+            clearTimeout(timer);
+            if (!enabled() || !hasPending()) return;
+            if (flushing) return flushing;
+            const body = payload();
+            pending.set = {};
+            pending.remove = new Set();
+            flushing = (async () => {
+                try {
+                    const resp = await fetch('/api/ui_state', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(body),
+                    });
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    const res = await resp.json();
+                    const k = known();
+                    Object.keys(body.set).forEach(key => k.add(key));
+                    body.remove.forEach(key => k.delete(key));
+                    saveKnown(k);
+                    if (res && typeof res.revision === 'number') ProtoSet.call(ls, 'cockpit.sync.revision', String(res.revision));
+                    retryDelay = 2000;
+                } catch (e) {
+                    // Put the batch back (newer edits win) and retry with backoff
+                    Object.keys(body.set).forEach(key => {
+                        if (!(key in pending.set) && !pending.remove.has(key)) pending.set[key] = body.set[key];
+                    });
+                    body.remove.forEach(key => { if (!(key in pending.set)) pending.remove.add(key); });
+                    retryDelay = Math.min(retryDelay * 2, 60000);
+                    schedule(retryDelay);
+                } finally {
+                    flushing = null;
+                }
+            })();
+            return flushing;
+        }
+
+        /** Pull server state into localStorage; resolves to the list of keys that changed locally. */
+        async function pull() {
+            if (!enabled()) return [];
+            const resp = await fetch('/api/ui_state', { cache: 'no-store' });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const server = await resp.json();
+            const values = (server && server.values) || {};
+            const seen = known();
+            const changed = [];
+            applying = true;
+            try {
+                Object.keys(values).forEach(k => {
+                    if (!isSyncedKey(k) || k in pending.set || pending.remove.has(k)) return;
+                    if (ls.getItem(k) !== values[k]) {
+                        ProtoSet.call(ls, k, values[k]);
+                        changed.push(k);
+                    }
+                });
+                for (let i = 0; i < ls.length; i++) {
+                    const k = ls.key(i);
+                    if (!k || !isSyncedKey(k) || k in values || k in pending.set) continue;
+                    if (seen.has(k)) {
+                        changed.push(k); // removed on another device
+                    } else {
+                        pending.set[k] = ls.getItem(k); // never synced from this device: upload
+                    }
+                }
+                changed.filter(k => !(k in values)).forEach(k => ProtoRemove.call(ls, k));
+            } finally {
+                applying = false;
+            }
+            const now = new Set(Object.keys(values));
+            Object.keys(pending.set).forEach(k => now.add(k));
+            saveKnown(now);
+            if (typeof server.revision === 'number') ProtoSet.call(ls, 'cockpit.sync.revision', String(server.revision));
+            if (hasPending()) schedule(50);
+            return changed;
+        }
+
+        const ready = new Promise(resolve => {
+            if (!ls || !enabled()) { resolve(); return; }
+            const t = setTimeout(resolve, 2500);
+            pull().catch(() => []).then(() => { clearTimeout(t); resolve(); });
+        });
+
+        let readySettled = false;
+        ready.then(() => { readySettled = true; });
+
+        /** Another device changed something: pull and offer a reload if it matters here. */
+        async function refreshFromServer() {
+            if (!readySettled || !enabled()) return;
+            let changed = [];
+            try { changed = await pull(); } catch (e) { return; }
+            if (!changed.length) return;
+            const page = (document.body && document.body.dataset.page) || '';
+            const relevant = changed.some(k => !k.startsWith('cockpit.layout.') || k.startsWith(`cockpit.layout.${page}.`));
+            if (relevant) {
+                toast('Layout or settings changed on another device', 'info', 10000, { label: 'Reload', run: () => location.reload() });
+            }
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') refreshFromServer();
+            else if (hasPending()) flush();
+        });
+        window.addEventListener('pagehide', () => {
+            if (!hasPending() || !enabled() || !navigator.sendBeacon) return;
+            try {
+                navigator.sendBeacon('/api/ui_state', new Blob([JSON.stringify(payload())], { type: 'application/json' }));
+            } catch (e) { /* best effort */ }
+        });
+
+        return {
+            ready, flush, pull, refreshFromServer, enabled, origin: ORIGIN,
+            setEnabled(on) {
+                try { ProtoSet.call(ls, 'cockpit.sync.enabled', on ? 'true' : 'false'); } catch (e) { /* ignore */ }
+                if (on) refreshFromServer();
+            },
+            /** socket `ui_state_changed` handler (dashboard) */
+            onRemoteChange(evt) {
+                if (!evt || evt.origin === ORIGIN) return;
+                refreshFromServer();
+            },
+            isSyncedKey,
+        };
+    })();
+
     // ---------------------------------------------------------------- DOM
     const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -194,14 +408,18 @@
     // -------------------------------------------------------------- toast
     const TOAST_ICONS = { error: 'alert-circle', warning: 'alert-triangle', success: 'check-circle', info: 'info' };
 
-    function toast(message, type = 'error', durationMs = 4000) {
+    function toast(message, type = 'error', durationMs = 4000, action = null) {
         let container = document.getElementById('toast-container');
         if (!container) {
             container = h('div#toast-container', { role: 'status', 'aria-live': 'polite' });
             document.body.appendChild(container);
         }
         const el = h('div', { class: `toast toast-${type}` },
-            icon(TOAST_ICONS[type] || 'info'), h('span', { text: message }));
+            icon(TOAST_ICONS[type] || 'info'), h('span.toast-text', { text: message }),
+            action ? h('button.btn.btn-sm.btn-primary.toast-action', {
+                type: 'button',
+                onclick: (e) => { e.stopPropagation(); action.run(); },
+            }, action.label) : null);
         container.appendChild(el);
         requestAnimationFrame(() => el.classList.add('toast-visible'));
         const remove = () => {
@@ -636,6 +854,8 @@
         const prefix = `cockpit.layout.${pageKey()}.`;
         store.keys().filter(k => k.startsWith(prefix)).forEach(k => store.remove(k));
         document.dispatchEvent(new CustomEvent('cockpit:layout-reset'));
+        // let the reset reach the server first, or the reload would pull the old layout back
+        try { await Promise.race([sync.flush(), new Promise(r => setTimeout(r, 2000))]); } catch (e) { /* ignore */ }
         location.reload();
     }
 
@@ -690,6 +910,12 @@
             // the slider reads "faster to the right": invert the interval
             rate.value = String(330 - Math.min(300, Math.max(30, prefs.matrixRate())));
             rate.style.setProperty('--fill', `${((rate.value - rate.min) / (rate.max - rate.min)) * 100}%`);
+        }
+        const syncToggle = document.getElementById('sync-toggle');
+        if (syncToggle) {
+            const on = sync.enabled();
+            syncToggle.classList.toggle('active', on);
+            syncToggle.setAttribute('aria-checked', on ? 'true' : 'false');
         }
         const speedField = document.getElementById('matrix-speed-field');
         if (speedField) speedField.hidden = bg !== 'matrix';
@@ -781,6 +1007,13 @@
         }
         const custBtn = document.getElementById('settings-customize-btn');
         if (custBtn) custBtn.addEventListener('click', () => { window.closeSettingsModal(); setEditing(true); });
+        const syncToggle = document.getElementById('sync-toggle');
+        if (syncToggle) {
+            syncToggle.addEventListener('click', () => {
+                sync.setEnabled(!sync.enabled());
+                syncAppearancePanel();
+            });
+        }
         const resetBtn = document.getElementById('settings-reset-layout-btn');
         if (resetBtn) resetBtn.addEventListener('click', resetLayout);
     }
@@ -992,6 +1225,7 @@
         setEditing, isEditing, pageKey,
         matrix,
         registerCommands, openPalette,
+        sync, ready: sync.ready,
     };
 
     function boot() {

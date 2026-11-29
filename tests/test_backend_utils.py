@@ -140,7 +140,8 @@ def media_env(tmp_path):
     conf = tmp_path / 'minidlna.conf'
 
     def run(*args):
-        env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', MINIDLNA_CONF=str(conf))
+        env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', MINIDLNA_CONF=str(conf),
+                   COCKPIT_MINIDLNA=str(ROOT / 'scripts' / 'root' / 'cockpit-minidlna'))
         return subprocess.run(['/bin/bash', str(ROOT / 'automation_scripts' / 'media_library.sh'), *args],
                               capture_output=True, text=True, env=env, timeout=10)
 
@@ -172,6 +173,48 @@ def test_media_library_refuses_non_media_dir_lines(media_env, line):
         proc = run(action, line)
         assert proc.returncode != 0
     assert conf.read_text() == original
+
+
+@pytest.mark.parametrize('args', [
+    ['add', 'media_dir=V,/x/', '/etc/shadow'],          # extra file argument
+    ['remove', 'user=root'],                            # other directive
+    ['add', 'media_dir=relative/path'],                 # not absolute
+    ['add', 'media_dir=V,/x/\nuser=root'],              # embedded newline
+    ['sed', '-i', 's/a/b/', '/etc/passwd'],              # unknown verb
+    ['list', 'extra'],
+])
+def test_root_helper_refuses_anything_but_its_verbs(tmp_path, args):
+    conf = tmp_path / 'minidlna.conf'
+    original = 'port=8200\nmedia_dir=V,/media/x/\n'
+    conf.write_text(original)
+    env = dict(os.environ, MINIDLNA_CONF=str(conf))
+    proc = subprocess.run(['/bin/bash', str(ROOT / 'scripts' / 'root' / 'cockpit-minidlna'), *args],
+                          capture_output=True, text=True, env=env, timeout=10)
+    assert proc.returncode != 0
+    assert conf.read_text() == original
+
+
+def test_root_helper_add_remove_list(tmp_path):
+    conf = tmp_path / 'minidlna.conf'
+    conf.write_text('port=8200\nmedia_dir=V,/media/x/')  # no trailing newline
+    helper = ['/bin/bash', str(ROOT / 'scripts' / 'root' / 'cockpit-minidlna')]
+    env = dict(os.environ, MINIDLNA_CONF=str(conf))
+    run = lambda *a: subprocess.run([*helper, *a], capture_output=True, text=True, env=env, timeout=10)
+    assert run('add', 'media_dir=A,/music/').returncode == 0
+    assert run('add', 'media_dir=A,/music/').returncode == 0  # idempotent
+    assert conf.read_text() == 'port=8200\nmedia_dir=V,/media/x/\nmedia_dir=A,/music/\n'
+    assert run('has', 'media_dir=A,/music/').returncode == 0
+    assert run('has', 'media_dir=A,/mus/').returncode != 0
+    assert run('list').stdout.splitlines() == ['media_dir=V,/media/x/', 'media_dir=A,/music/']
+    assert run('remove', 'media_dir=V,/media/x/').returncode == 0
+    assert conf.read_text() == 'port=8200\nmedia_dir=A,/music/\n'
+
+
+def test_media_library_explains_missing_helper(tmp_path):
+    env = dict(os.environ, COCKPIT_MINIDLNA=str(tmp_path / 'missing'))
+    proc = subprocess.run(['/bin/bash', str(ROOT / 'automation_scripts' / 'media_library.sh'), '-q'],
+                          capture_output=True, text=True, env=env, timeout=10)
+    assert proc.returncode == 1 and 'not installed' in proc.stdout
 
 
 # --- Claude usage -----------------------------------------------------------

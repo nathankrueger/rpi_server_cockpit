@@ -735,3 +735,119 @@
         max-height: 34px;
     }
 }
+
+/* ------------------------------------------------------ details dialog */
+.modal-title-stack {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
+.modal-subtitle {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.modal-subtitle:empty {
+    display: none;
+}
+
+.details-tabs {
+    flex: 0 0 auto;
+}
+
+.logs-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--divider);
+    background: var(--surface-2);
+}
+
+.chip-search {
+    position: relative;
+    flex: 1 1 180px;
+    min-width: 140px;
+}
+
+.chip-search .icon {
+    position: absolute;
+    left: 9px;
+    top: 7px;
+    width: 14px;
+    height: 14px;
+    color: var(--text-3);
+    pointer-events: none;
+}
+
+.chip-search .input {
+    padding-left: 29px;
+}
+
+.logs-toolbar .select {
+    width: auto;
+}
+
+.toggle-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--text-2);
+    cursor: pointer;
+    user-select: none;
+}
+
+#serviceModal .modal-content {
+    height: min(86vh, 900px);
+}
+
+#serviceModal .modal-body {
+    display: flex;
+    flex-direction: column;
+}
+
+#serviceModal .console.tall {
+    flex: 1 1 auto;
+    min-height: 200px;
+}
+
+.log-line.is-error {
+    color: var(--bad);
+}
+
+.log-line.is-warn {
+    color: var(--warn);
+}
+
+.log-line .log-ts {
+    color: var(--text-3);
+}
+
+.log-empty {
+    color: var(--text-3);
+    font-style: italic;
+}
+
+@media (max-width: 640px) {
+    #serviceModal .modal-header {
+        flex-wrap: wrap;
+    }
+
+    .details-tabs {
+        order: 3;
+        width: 100%;
+    }
+
+    .details-tabs button {
+        flex: 1;
+    }
+}

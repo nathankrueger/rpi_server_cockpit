@@ -3,7 +3,7 @@ from flask import Blueprint, jsonify, request
 
 from config_loader import get_all_services, get_service_config
 from app_state import service_status_lock, service_status_cache
-from utils import control_service
+from utils import control_service, get_service_logs
 from utils.subprocess_helper import run as subprocess_run
 
 services_bp = Blueprint('services', __name__)
@@ -70,6 +70,26 @@ def get_service_details(service):
             'error': str(e),
             'service': service
         })
+
+
+@services_bp.route('/api/service/<service>/logs')
+def get_logs(service):
+    """Tail a service's journal: ?lines=N (10-2000, default 200) and optional
+    ?priority=err|warning|... The unit comes from config, never the client."""
+    service_config = get_service_config(service)
+    if not service_config:
+        return jsonify({'success': False, 'error': 'Invalid service'}), 404
+    try:
+        lines = int(request.args.get('lines', 200))
+    except ValueError:
+        return jsonify({'success': False, 'error': 'lines must be an integer'}), 400
+    priority = request.args.get('priority') or None
+    try:
+        output = get_service_logs(service_config['service_name'], lines=lines, priority=priority)
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e), 'service': service}), 500
+    return jsonify({'success': True, 'output': output, 'service': service,
+                    'unit': service_config['service_name']})
 
 
 @services_bp.route('/api/control/<service>', methods=['POST'])

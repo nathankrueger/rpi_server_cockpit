@@ -73,9 +73,10 @@ function saveStockSettings(symbols, names, dateRange, maxDataPoints) {
     if (maxDataPoints !== undefined) C.store.set('stockMaxDataPoints', String(maxDataPoints));
 }
 
-let stockSettings = loadStockSettings();
+// Read in initMonitor(), after the cross-device sync pull (C.ready)
+let stockSettings = null;
 let lastStockData = null;
-let weatherLocation = C.store.get('weatherLocation') || null;
+let weatherLocation = null;
 
 // Sensor settings
 let availableTimeseries = [];
@@ -111,6 +112,8 @@ function startSensorUpdates() {
 
 // ============================================================ init
 async function initMonitor() {
+    stockSettings = loadStockSettings();
+    weatherLocation = C.store.get('weatherLocation') || null;
     monitorGrid = Layout.attach(document.getElementById('monitor-grid'), {
         key: 'widgets',
         minH: 120,
@@ -376,7 +379,9 @@ function renderServiceGlance(statusData) {
         const el = existing.get(service.id);
         el.classList.toggle('is-down', !isActive);
         el.querySelector('.dot').className = `dot ${isActive ? 'ok' : 'bad'}`;
-        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}`;
+        const since = s && typeof s === 'object' ? s.since : null;
+        const up = isActive && since ? ` · up ${C.formatDuration(Date.now() / 1000 - since)}` : '';
+        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}${up}`;
     });
     const summary = document.getElementById('services-glance-summary');
     summary.textContent = up === servicesList.length ? `All ${up} running` : `${up}/${servicesList.length} running`;
@@ -1032,8 +1037,5 @@ C.registerCommands(() => {
     return cmds;
 });
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initMonitor);
-} else {
-    initMonitor();
-}
+// Start once the first cross-device sync pull has landed (capped at 2.5s; see Cockpit.sync)
+C.ready.then(initMonitor);

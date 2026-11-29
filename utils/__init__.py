@@ -4,6 +4,8 @@ from .server_config import load_server_config, save_server_config, init_server_c
 from .service_utils import (
     check_service_status,
     get_service_memory_usage,
+    get_services_info,
+    get_service_logs,
     control_service,
 )
 from .system_utils import get_uname, get_top_cpu_processes, get_system_stats

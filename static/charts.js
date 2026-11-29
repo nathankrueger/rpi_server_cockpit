@@ -995,8 +995,5 @@ function boot() {
     initCharts();
 }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
-} else {
-    boot();
-}
+// Start once the first cross-device sync pull has landed (capped at 2.5s; see Cockpit.sync)
+C.ready.then(boot);

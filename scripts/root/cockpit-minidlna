@@ -1,0 +1,83 @@
+#!/bin/bash
+# cockpit-minidlna — the only thing the dashboard runs as root for MiniDLNA.
+#
+# Replaces the old sudoers wildcards (`sed -i * /etc/minidlna.conf`,
+# `grep * /etc/minidlna.conf`, `tee -a ...`), which let the dashboard user
+# rewrite or read ANY root-owned file (sed/grep accept extra file arguments).
+# This helper takes a fixed verb and at most one argument, validates it, and
+# only ever touches /etc/minidlna.conf.
+#
+# Install root-owned so the dashboard user can't edit it (see
+# automation_scripts/media_library.sh for the matching sudoers line):
+#   sudo install -o root -g root -m 0755 scripts/root/cockpit-minidlna /usr/local/sbin/cockpit-minidlna
+#
+# Usage: cockpit-minidlna list
+#        cockpit-minidlna has|add|remove 'media_dir=V,/path/'
+#        cockpit-minidlna restart|rescan
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF=/etc/minidlna.conf
+# Test hook: only honoured when NOT running as root, so it grants nothing via sudo.
+if [[ $EUID -ne 0 && -n "${MINIDLNA_CONF:-}" ]]; then
+    CONF="$MINIDLNA_CONF"
+fi
+
+# One media_dir line: optional media-type prefix (A, V, P or combos), then an absolute path.
+LINE_RE='^media_dir=([AVP]{1,3},)?/[^[:cntrl:]]*$'
+
+die() { echo "cockpit-minidlna: $*" >&2; exit "${2:-1}"; }
+
+usage() {
+    echo "usage: cockpit-minidlna list | has LINE | add LINE | remove LINE | restart | rescan" >&2
+    exit 64
+}
+
+need_line() {
+    [[ $# -eq 1 ]] || usage
+    [[ "$1" =~ $LINE_RE ]] || die "refusing: expected a single 'media_dir=[AVP,]/path' line" 2
+}
+
+[[ -f "$CONF" ]] || die "$CONF not found"
+
+verb="${1:-}"
+[[ $# -gt 0 ]] && shift
+
+case "$verb" in
+    list)
+        [[ $# -eq 0 ]] || usage
+        grep -E '^media_dir=' -- "$CONF" || true
+        ;;
+    has)
+        need_line "$@"
+        grep -qxF -- "$1" "$CONF"
+        ;;
+    add)
+        need_line "$@"
+        grep -qxF -- "$1" "$CONF" && exit 0
+        # keep the file newline-terminated before appending
+        if [[ -s "$CONF" && -n "$(tail -c1 -- "$CONF")" ]]; then
+            printf '\n' >> "$CONF"
+        fi
+        printf '%s\n' "$1" >> "$CONF"
+        ;;
+    remove)
+        need_line "$@"
+        tmp=$(mktemp)
+        trap 'rm -f "$tmp"' EXIT
+        grep -vxF -- "$1" "$CONF" > "$tmp" || true
+        # rewrite in place: keeps the file's owner, mode and inode
+        cat -- "$tmp" > "$CONF"
+        ;;
+    restart)
+        [[ $# -eq 0 ]] || usage
+        systemctl restart minidlna
+        ;;
+    rescan)
+        [[ $# -eq 0 ]] || usage
+        service minidlna force-reload
+        ;;
+    *)
+        usage
+        ;;
+esac
