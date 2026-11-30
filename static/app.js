@@ -727,10 +727,12 @@
      */
     function sparkline(svg, values, opts = {}) {
         if (!svg) return;
+        // Write only what changed: redrawing identical data must not churn the DOM.
+        const set = (el, name, v) => { if (el.getAttribute(name) !== v) el.setAttribute(name, v); };
         const W = 100;
         const H = opts.height || 36;
-        svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-        svg.setAttribute('preserveAspectRatio', 'none');
+        set(svg, 'viewBox', `0 0 ${W} ${H}`);
+        set(svg, 'preserveAspectRatio', 'none');
         let line = svg.querySelector('path.line');
         let area = svg.querySelector('path.area');
         if (!line) {
@@ -742,8 +744,8 @@
         }
         const pts = (values || []).filter(v => typeof v === 'number' && isFinite(v));
         if (pts.length < 2) {
-            line.setAttribute('d', '');
-            area.setAttribute('d', '');
+            set(line, 'd', '');
+            set(area, 'd', '');
             return;
         }
         let min = opts.min !== undefined ? opts.min : Math.min(...pts);
@@ -759,8 +761,8 @@
         pts.forEach((v, i) => {
             d += (i ? 'L' : 'M') + (x0 + i * step).toFixed(2) + ' ' + y(v).toFixed(2);
         });
-        line.setAttribute('d', d);
-        area.setAttribute('d', `${d}L${W} ${H}L${x0.toFixed(2)} ${H}Z`);
+        set(line, 'd', d);
+        set(area, 'd', `${d}L${W} ${H}L${x0.toFixed(2)} ${H}Z`);
     }
 
     /** Fixed-capacity numeric history (for sparklines). */

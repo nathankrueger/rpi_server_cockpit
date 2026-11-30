@@ -224,6 +224,17 @@
     box-sizing: border-box;
 }
 
+/* No scroll anchoring. WebKit (Safari 27, iOS) misfires it: with the page
+   scrolled to the bottom of Monitor, the 5s sensor-tile refresh replacing a
+   few text nodes made it "correct" the scroll by -248px, every time, with
+   nothing resized and no script scrolling (caught by the jump reporter,
+   2026-11-29). Content heights are kept stable on purpose instead, so
+   nothing here relies on anchoring. */
+html,
+body {
+    overflow-anchor: none;
+}
+
 html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;

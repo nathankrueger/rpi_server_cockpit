@@ -710,29 +710,43 @@ function createSensorTile(id) {
 }
 
 /** Write a view's values into an existing tile (text only — names come from config). */
+/** Set a property only if it changed: a refresh that rewrites identical
+ *  content still churns the DOM (and was what tripped WebKit's anchoring). */
+function setIf(el, prop, value) {
+    if (el[prop] !== value) el[prop] = value;
+}
+
+/** Write a view's values into an existing tile (text only — names come from config). */
 function updateSensorTile(item, view) {
     const nameEl = item.querySelector('.sensor-name');
-    nameEl.textContent = view.name;
-    nameEl.title = view.category ? `${view.name} · ${view.category}` : view.name;
+    setIf(nameEl, 'textContent', view.name);
+    setIf(nameEl, 'title', view.category ? `${view.name} · ${view.category}` : view.name);
 
-    item.querySelector('.sensor-value').textContent = view.hasData ? view.value : 'No data';
-    item.querySelector('.sensor-units').textContent = view.hasData ? view.units : '';
+    setIf(item.querySelector('.sensor-value'), 'textContent', view.hasData ? view.value : 'No data');
+    setIf(item.querySelector('.sensor-units'), 'textContent', view.hasData ? view.units : '');
 
     const trendEl = item.querySelector('.sensor-trend');
-    trendEl.className = 'sensor-trend' + (view.trend ? ` trend-${view.trend}` : '');
-    C.clear(trendEl);
-    if (view.trend) trendEl.appendChild(icon(TREND_ICONS[view.trend]));
-    trendEl.hidden = !view.trend;
-    trendEl.title = view.trend ? `Trend over the last ${sensorMinmaxHours}h` : '';
+    setIf(trendEl, 'className', 'sensor-trend' + (view.trend ? ` trend-${view.trend}` : ''));
+    if (trendEl.dataset.trend !== (view.trend || '')) {
+        trendEl.dataset.trend = view.trend || '';
+        C.clear(trendEl);
+        if (view.trend) trendEl.appendChild(icon(TREND_ICONS[view.trend]));
+    }
+    setIf(trendEl, 'hidden', !view.trend);
+    setIf(trendEl, 'title', view.trend ? `Trend over the last ${sensorMinmaxHours}h` : '');
 
     const minmaxEl = item.querySelector('.sensor-minmax');
     // The line keeps its slot when empty (visibility, not display) so a tile's
     // height never depends on whether min/max has loaded.
-    minmaxEl.replaceChildren(...(view.minmax || ['\u00a0']).map(line => h('span', { text: line })));
-    minmaxEl.style.visibility = view.minmax ? '' : 'hidden';
+    const lines = view.minmax || [' '];
+    if (minmaxEl.dataset.text !== lines.join('|')) {
+        minmaxEl.dataset.text = lines.join('|');
+        minmaxEl.replaceChildren(...lines.map(line => h('span', { text: line })));
+    }
+    setIf(minmaxEl.style, 'visibility', view.minmax ? '' : 'hidden');
 
-    item.classList.toggle('sensor-no-data', !view.hasData);
-    item.title = view.timestamp ? `Updated ${C.formatAgo(view.timestamp * 1000)}` : '';
+    if (item.classList.contains('sensor-no-data') === view.hasData) item.classList.toggle('sensor-no-data', !view.hasData);
+    setIf(item, 'title', view.timestamp ? `Updated ${C.formatAgo(view.timestamp * 1000)}` : '');
     drawSensorSpark(item, view.id);
 }
 

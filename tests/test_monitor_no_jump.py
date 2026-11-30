@@ -89,6 +89,24 @@ STUB = r"""
 TEST = r"""
 const maxY = () => document.documentElement.scrollHeight - innerHeight;
 await wait(4000);                                   // init + first round of polls settled
+// WebKit's scroll anchoring misfired on the phone (a -248px jump right after
+// the sensor refresh, nothing resized, no script scrolling): it must be off.
+check('scroll anchoring is off', getComputedStyle(document.documentElement).overflowAnchor === 'none'
+  && getComputedStyle(document.body).overflowAnchor === 'none');
+// ...and a refresh with nothing new must not touch the tiles at all.
+{
+  const sensors = document.getElementById('sensor-data');
+  await updateSensorDisplay();                      // same data as the last poll (round 0)
+  const recs = [];
+  const mo = new MutationObserver(r => recs.push(...r));
+  mo.observe(sensors, {subtree: true, childList: true, attributes: true, characterData: true});
+  await updateSensorDisplay();
+  await wait(50);
+  mo.disconnect();
+  check('an unchanged sensor refresh leaves the DOM alone',
+    recs.filter(r => !(r.type === 'attributes' && r.attributeName === 'title')).length === 0,
+    recs.slice(0, 8).map(r => r.type + ':' + (r.attributeName || '') + ':' + (r.target.className || r.target.nodeName)));
+}
 scrollTo(0, 1e6);
 await wait(200);
 const bottom = scrollY;
