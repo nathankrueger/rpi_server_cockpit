@@ -450,6 +450,18 @@
 .claude-usage-stale {
     color: var(--warn);
     font-size: 12px;
+    white-space: nowrap;
+}
+
+.claude-usage-stale span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Fresh reading: the slot stays, so going stale never resizes the card */
+.claude-usage-stale.is-fresh {
+    visibility: hidden;
 }
 
 .claude-usage-message .icon,

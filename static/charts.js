@@ -275,7 +275,7 @@ async function updateCharts(autoUpdate = false) {
                 const dataBySeriesId = {};
                 body.forEach(ts => { dataBySeriesId[ts.id] = ts; });
                 C.setConnection('ok');
-                renderCharts(chartConfigs, dataBySeriesId);
+                renderCharts(chartConfigs, dataBySeriesId, { keepShown: autoUpdate });
                 updateSubtitle(startTime, endTime);
                 return; // Success
             } catch (error) {
@@ -327,8 +327,11 @@ function showChartError(lastError) {
         // Overlay a banner instead of destroying the (stale) charts
         let banner = document.getElementById('chart-error-banner');
         if (!banner) {
-            banner = h('button.error-banner#chart-error-banner', { type: 'button', style: { '--w': '12' } });
-            container.insertBefore(banner, container.firstChild);
+            // Floats over the page (fixed, appended to <body>): inserting it
+            // above the charts pushed every chart down, and removing it jumped
+            // them back up.
+            banner = h('button.error-banner#chart-error-banner', { type: 'button' });
+            document.body.appendChild(banner);
         }
         C.clear(banner).append(icon('alert-triangle'), h('span', { text: 'Chart update failed — tap to retry.' }), h('span.error-banner-detail', { text: message }));
         banner.onclick = () => { banner.remove(); updateCharts(true); };
@@ -557,8 +560,10 @@ function ensureChartSorter(container) {
     });
 }
 
-// Render charts based on chart configs
-function renderCharts(configs, dataBySeriesId) {
+// Render charts based on chart configs. With keepShown (Live / auto refresh),
+// a chart already on screen stays even if its range has just emptied — it
+// draws empty axes — instead of vanishing and jumping everything below it up.
+function renderCharts(configs, dataBySeriesId, opts = {}) {
     lastDataBySeriesId = dataBySeriesId;
     const container = document.getElementById('charts-container');
     ensureChartSorter(container);
@@ -570,9 +575,8 @@ function renderCharts(configs, dataBySeriesId) {
     const banner = document.getElementById('chart-error-banner');
     if (banner) banner.remove();
 
-    const scrollY = window.scrollY;
-
-    const activeConfigs = configs.filter(config =>
+    const shown = new Set(opts.keepShown ? currentChartIds : []);
+    const activeConfigs = configs.filter(config => shown.has(config.id) ||
         config.seriesIds.some(id => dataBySeriesId[id] && dataBySeriesId[id].data.length > 0));
     const newIds = activeConfigs.map(c => c.id);
 
@@ -597,6 +601,10 @@ function renderCharts(configs, dataBySeriesId) {
         const fullscreenChartId = fullscreenChart ? fullscreenChart.id : null;
         if (fullscreenChart) document.body.classList.remove('chart-fullscreen-active');
 
+        // Hold the grid's height while it's rebuilt: Plotly reads layout while
+        // drawing, and a layout pass over the emptied grid would clamp the
+        // page's scroll position and leave the reader somewhere else.
+        container.style.minHeight = container.offsetHeight + 'px';
         container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
         C.clear(container);
         currentChartIds = newIds;
@@ -604,6 +612,7 @@ function renderCharts(configs, dataBySeriesId) {
         activeConfigs.forEach(config => container.appendChild(createChartElement(config)));
         if (chartLayout) chartLayout.apply();
         activeConfigs.forEach(config => plotChart(config, dataBySeriesId));
+        container.style.minHeight = '';
 
         if (activeConfigs.length === 0) {
             container.appendChild(h('div.card.no-data-message', { style: { '--w': '12' } },
@@ -620,8 +629,6 @@ function renderCharts(configs, dataBySeriesId) {
             }
         }
     }
-
-    requestAnimationFrame(() => window.scrollTo(0, scrollY));
 }
 
 function downloadChartCsv(chartId) {

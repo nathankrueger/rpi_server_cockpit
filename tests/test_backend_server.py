@@ -134,3 +134,31 @@ def test_server_info_route(client, monkeypatch):
     from utils import server_control as sc
     monkeypatch.setattr(sc, 'get_info', lambda: {'service_unit': 'u', 'git': {'branch': 'main'}})
     assert client.get('/api/server/info').get_json()['git']['branch'] == 'main'
+
+
+# ------------------------------------------------- client scroll-jump reports
+
+@pytest.fixture
+def jump_log(monkeypatch):
+    from routes import server_api
+    monkeypatch.setattr(server_api, '_client_log_times', [])
+    return server_api
+
+
+def test_scroll_jump_report_is_logged(client, jump_log, caplog):
+    with caplog.at_level('WARNING', logger='routes.server_api'):
+        r = client.post('/api/client/scroll_jump', json={'page': '/monitor', 'dy': -248, 'resized': [{'el': '#x', 'dh': -248}]})
+    assert r.status_code == 200 and r.get_json()['logged'] is True
+    assert 'scroll-jump' in caplog.text and '"dy":-248' in caplog.text
+
+
+@pytest.mark.parametrize('data,status', [('not json', 400), ('[1, 2]', 400), ('{"x": "' + 'a' * 9000 + '"}', 413)])
+def test_scroll_jump_rejects_bad_reports(client, jump_log, data, status):
+    r = client.post('/api/client/scroll_jump', data=data, content_type='application/json')
+    assert r.status_code == status
+
+
+def test_scroll_jump_reports_are_rate_limited(client, jump_log):
+    logged = [client.post('/api/client/scroll_jump', json={'n': i}).get_json()['logged'] for i in range(25)]
+    assert logged.count(True) == jump_log._CLIENT_LOG_PER_MIN and logged[-1] is False
+

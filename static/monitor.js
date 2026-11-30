@@ -87,6 +87,7 @@ let sensorIntervalId = null;
 let sensorUpdateInProgress = false; // Guard against concurrent requests
 let sensorSorter = null;            // drag-to-reorder controller (static/sortable.js)
 const sensorSparks = {};            // id -> [values] for the tile sparklines
+const lastMinmax = {};              // id -> last good min/max (a failed lookup keeps it)
 let monitorGrid = null;
 
 function loadSensorSettings() {
@@ -426,6 +427,9 @@ async function updateStockChart() {
     } catch (error) {
         if (seq !== stockRequestSeq) return;
         console.error('Error updating stock chart:', error);
+        // A failed refresh keeps the last good chart and legend: swapping them
+        // for an error box changes the card's height and jumps the page.
+        if (lastStockData && chartEl.querySelector('.main-svg')) return;
         if (typeof Plotly !== 'undefined') Plotly.purge(chartEl);
         C.clear(chartEl).appendChild(h('div.empty',
             icon('alert-triangle'), h('div.empty-title', { text: 'Market data unavailable' }), h('div', { text: error.message })));
@@ -605,13 +609,16 @@ async function updateClaudeUsage(force = false) {
 
     // Server fell back to the last good reading (rate limit, network blip, ...). Numbers
     // are real but not current, so say so rather than passing them off as live.
-    if (data.stale) {
-        const asOf = data.fetched_at
-            ? new Date(data.fetched_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-            : null;
-        container.appendChild(h('div.claude-usage-stale', icon('history'),
-            h('span', { text: `${describeClaudeUsageError(data)} · showing ${asOf ? `reading from ${asOf}` : 'last reading'}` })));
-    }
+    // The line is always there (hidden when fresh) and never wraps, so going
+    // stale or recovering doesn't change the card's height and jump the page.
+    const asOf = data.stale && data.fetched_at
+        ? new Date(data.fetched_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        : null;
+    const staleText = data.stale
+        ? `${describeClaudeUsageError(data)} · showing ${asOf ? `reading from ${asOf}` : 'last reading'}`
+        : 'Live';
+    container.appendChild(h('div', { class: `claude-usage-stale${data.stale ? '' : ' is-fresh'}`, title: data.stale ? staleText : '' },
+        icon('history'), h('span', { text: staleText })));
     return true;
 }
 
@@ -719,8 +726,10 @@ function updateSensorTile(item, view) {
     trendEl.title = view.trend ? `Trend over the last ${sensorMinmaxHours}h` : '';
 
     const minmaxEl = item.querySelector('.sensor-minmax');
-    minmaxEl.replaceChildren(...(view.minmax || []).map(line => h('span', { text: line })));
-    minmaxEl.hidden = !view.minmax;
+    // The line keeps its slot when empty (visibility, not display) so a tile's
+    // height never depends on whether min/max has loaded.
+    minmaxEl.replaceChildren(...(view.minmax || ['\u00a0']).map(line => h('span', { text: line })));
+    minmaxEl.style.visibility = view.minmax ? '' : 'hidden';
 
     item.classList.toggle('sensor-no-data', !view.hasData);
     item.title = view.timestamp ? `Updated ${C.formatAgo(view.timestamp * 1000)}` : '';
@@ -812,12 +821,17 @@ async function updateSensorDisplay() {
         const ids = [...selectedSensorIds];
         const [sensorData, minmaxData] = await Promise.all([
             C.postJSON('/api/timeseries/data/batch', { timeseries_ids: ids, limit: 1 }),
-            C.postJSON('/api/timeseries/minmax/batch', { timeseries_ids: ids, start: rangeStart, end: now }).catch(() => ({})),
+            C.postJSON('/api/timeseries/minmax/batch', { timeseries_ids: ids, start: rangeStart, end: now }).catch(() => null),
         ]);
+        // A failed lookup keeps the last min/max on screen: dropping the line
+        // from every tile shrinks the page and jumps it.
+        if (minmaxData) ids.forEach(id => {
+            if (minmaxData[id]) lastMinmax[id] = minmaxData[id]; else delete lastMinmax[id];
+        });
         const rangeLabel = sensorMinmaxHours >= 24 && sensorMinmaxHours % 24 === 0
             ? `${sensorMinmaxHours / 24}d`
             : `${sensorMinmaxHours}h`;
-        const views = sensorData.map(sensor => buildSensorView(sensor, minmaxData[sensor.id], rangeLabel));
+        const views = sensorData.map(sensor => buildSensorView(sensor, lastMinmax[sensor.id], rangeLabel));
         renderSensorTiles(container, views);
     } catch (error) {
         console.error('Error updating sensor display:', error);

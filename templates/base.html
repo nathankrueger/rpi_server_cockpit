@@ -9,6 +9,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Cockpit">
+    <meta name="cockpit-server-started" content="{{ server_started or '' }}">
     <title>{% block title %}Cockpit{% endblock %}{% if server_hostname %} · {{ server_hostname }}{% endif %}</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='raspberry-pi-icon.svg') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">

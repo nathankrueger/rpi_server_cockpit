@@ -1689,6 +1689,155 @@
         }
     });
 
+    // ------------------------------------------------- stale page reload
+    /**
+     * A home-screen web app resumed from the app switcher keeps running the
+     * page it loaded hours ago: restarting the webserver doesn't reload it, so
+     * fixes never reach the phone. Each page carries the start time of the
+     * server process that rendered it (<meta name="cockpit-server-started">).
+     * When the tab comes back and the server has restarted since, the page
+     * reloads itself (a resume is the least disruptive moment), or offers a
+     * Reload toast if a dialog is open / a field has focus / Customize is on.
+     */
+    const freshness = (function () {
+        const meta = document.querySelector('meta[name="cockpit-server-started"]');
+        const started = meta ? parseFloat(meta.content) : NaN;
+        let checking = false;
+        let offered = false;
+
+        function busy() {
+            const el = document.activeElement;
+            const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+            return typing || isEditing() || !!document.querySelector('.modal.open');
+        }
+
+        async function check() {
+            if (!isFinite(started) || checking || document.visibilityState !== 'visible') return false;
+            checking = true;
+            try {
+                const info = await fetchJSON('/api/server/info', { cache: 'no-store' }, 5000);
+                if (!info || !(Math.abs(Number(info.webserver_started) - started) > 1)) return false;
+                if (!busy()) {
+                    location.reload();
+                } else if (!offered) {
+                    offered = true;
+                    toast('The dashboard was updated', 'info', 15000, { label: 'Reload', run: () => location.reload() });
+                }
+                return true;
+            } catch (e) {
+                return false;   // server unreachable: nothing to compare against
+            } finally {
+                checking = false;
+            }
+        }
+
+        function start() {
+            document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+            window.addEventListener('pageshow', (e) => { if (e.persisted) check(); });
+        }
+        return { start, check, started };
+    })();
+
+    // ------------------------------------------------ scroll jump reporter
+    /**
+     * Instrumentation for "the page jumps by itself": when the window scrolls
+     * by MIN_JUMP_PX or more in one step with no touch / wheel / key input in
+     * the last QUIET_MS, report it to the server log (journalctl -u
+     * pi-dashboard | grep scroll-jump) with what resized just before it, the
+     * viewport metrics and the iOS healer's state. A jump on a real phone then
+     * names its own cause instead of being guessed at from a screen recording.
+     */
+    const jumpReporter = (function () {
+        const QUIET_MS = 3000;
+        const MIN_JUMP_PX = 40;
+        const RECENT_MS = 1500;
+        const MAX_REPORTS = 10;          // per page load
+        let touching = false;
+        let lastInput = -Infinity;
+        let lastY = null;
+        let reports = 0;
+        let lastReport = null;
+        const WATCH = '.widget, .section, .page-head, main';
+        const resized = [];
+        const heights = new WeakMap();
+        const now = () => performance.now();
+
+        function describe(el) {
+            if (!el || !el.tagName) return '?';
+            if (el.id) return '#' + el.id;
+            const wid = el.dataset && (el.dataset.widgetId || el.dataset.sectionId || el.dataset.sortId);
+            const cls = (typeof el.className === 'string' ? el.className : '').trim().split(/\s+/).slice(0, 2).join('.');
+            return el.tagName.toLowerCase() + (cls ? '.' + cls : '') + (wid ? `[${wid}]` : '');
+        }
+
+        // Card heights, re-measured after every DOM mutation batch (a microtask,
+        // so it sees each state a paint could show) and just before a report.
+        function snapshot() {
+            const t = now();
+            document.querySelectorAll(WATCH).forEach(el => {
+                const hgt = el.offsetHeight;
+                const prev = heights.get(el);
+                heights.set(el, hgt);
+                if (prev !== undefined && prev !== hgt) resized.push({ t, el: describe(el), dh: hgt - prev });
+            });
+            while (resized.length > 60) resized.shift();
+        }
+
+        function onScroll() {
+            const y = window.scrollY;
+            const dy = lastY === null ? 0 : y - lastY;
+            lastY = y;
+            if (touching || now() - lastInput < QUIET_MS || Math.abs(dy) < MIN_JUMP_PX || reports >= MAX_REPORTS) return;
+            reports++;
+            snapshot();
+            const t = now();
+            const se = document.scrollingElement || document.documentElement;
+            const vv = window.visualViewport;
+            const healer = window.viewportHealer;
+            const report = {
+                page: location.pathname,
+                dy: Math.round(dy), y: Math.round(y), max: se.scrollHeight - se.clientHeight,
+                inner: [window.innerWidth, window.innerHeight],
+                vv: vv ? [Math.round(vv.height), Math.round(vv.offsetTop), vv.scale] : null,
+                standalone: !!window.navigator.standalone,
+                sinceInputMs: isFinite(lastInput) ? Math.round(t - lastInput) : null,
+                resized: resized.filter(r => t - r.t < RECENT_MS).map(r => ({ ago: Math.round(t - r.t), el: r.el, dh: r.dh })),
+                healer: healer && healer.stats ? {
+                    heals: healer.stats.heals, deferred: healer.stats.deferred,
+                    armed: typeof healer.isArmed === 'function' ? healer.isArmed() : 'old',
+                    last: healer.stats.lastAssessment && healer.stats.lastAssessment.reason,
+                } : null,
+                server: freshness.started,
+                ua: navigator.userAgent.slice(0, 160),
+            };
+            lastReport = report;
+            const body = JSON.stringify(report);
+            try {
+                if (!(navigator.sendBeacon && navigator.sendBeacon('/api/client/scroll_jump', new Blob([body], { type: 'application/json' })))) {
+                    fetch('/api/client/scroll_jump', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+                }
+            } catch (e) { /* diagnostics must never break the page */ }
+        }
+
+        function input() { lastInput = now(); }
+
+        function start() {
+            snapshot();
+            new MutationObserver(snapshot).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+            lastY = window.scrollY;
+            const opts = { passive: true, capture: true };
+            window.addEventListener('touchstart', () => { touching = true; input(); }, opts);
+            window.addEventListener('touchend', (e) => { touching = !!(e.touches && e.touches.length); input(); }, opts);
+            window.addEventListener('touchcancel', () => { touching = false; input(); }, opts);
+            ['touchmove', 'wheel', 'keydown', 'pointerdown', 'mousedown'].forEach(type => window.addEventListener(type, input, opts));
+            window.addEventListener('scroll', onScroll, { passive: true });
+        }
+        function state() {
+            return { touching, sinceInputMs: Math.round(now() - lastInput), lastY, reports, last: lastReport };
+        }
+        return { start, state };
+    })();
+
     // ------------------------------------------------------ legacy globals
     window.showToast = toast;
     // Pages override this (function declaration in the page script) to fill in
@@ -1707,7 +1856,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette, server, deviceClass, scrollFades,
+        registerCommands, openPalette, server, deviceClass, scrollFades, freshness, jumpReporter,
         sync,
         // pages start after: the first sync pull, the layout-key migration, and series renames
         ready: sync.ready.then(() => applySeriesRenames()).catch(() => false),
@@ -1718,6 +1867,8 @@
         applyTheme();
         wireShell();
         scrollFades.start();
+        freshness.start();
+        jumpReporter.start();
     }
 
     if (document.readyState === 'loading') {

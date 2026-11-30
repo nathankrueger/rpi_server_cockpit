@@ -1,0 +1,10 @@
+{
+ "stockMaxDataPoints": "10000",
+ "stockNames": "{\"AMD\":\"AMD\",\"INTC\":\"INTC\",\"GOOG\":\"GOOG\",\"^IXIC\":\"NASDAQ\",\"^DJI\":\"Dow Jones\",\"^GSPC\":\"S&P 500\"}",
+ "sensorUpdateInterval": "5",
+ "weatherLocation": "Billings, Montana",
+ "sensorMinmaxHours": "24",
+ "stockSymbols": "[\"AMD\",\"INTC\",\"GOOG\",\"^IXIC\",\"^DJI\",\"^GSPC\"]",
+ "stockDateRange": "1y",
+ "selectedSensors": "[\"camper_interior_bme280temppressurehumidity_temperature\",\"shop_bme280temppressurehumidity_temperature\",\"camper_plumbing_closet_bme280temppressurehumidity_temperature\",\"camper_plumbing_closet_batteryvoltage_voltage\"]"
+}

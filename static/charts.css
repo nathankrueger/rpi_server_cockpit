@@ -253,14 +253,21 @@ button.error-message {
 }
 
 .error-banner {
-    grid-column: 1 / -1;
+    position: fixed;
+    left: 50%;
+    bottom: calc(18px + var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: 61;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    box-shadow: var(--shadow-lg);
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 10px 14px;
     border-radius: var(--radius);
     border: 1px solid rgba(var(--warn-rgb), 0.35);
-    background: rgba(var(--warn-rgb), 0.1);
+    background: linear-gradient(rgba(var(--warn-rgb), 0.12), rgba(var(--warn-rgb), 0.12)), var(--surface-solid);
     color: var(--warn);
     font: inherit;
     font-size: 13px;
