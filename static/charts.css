@@ -606,10 +606,6 @@ button.error-message {
     }
 }
 
-.data-tabs {
-    flex: 0 0 auto;
-}
-
 .data-body {
     display: flex;
     flex-direction: column;

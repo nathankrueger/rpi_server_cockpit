@@ -1602,6 +1602,15 @@ input[type="range"] {
     text-overflow: ellipsis;
 }
 
+/* Dialog chrome (header, tab strip, toolbars, summary, footer) never shrinks:
+   the body is the one region that scrolls vertically. A scroll container's
+   min-height is 0, so an hscroll strip (overflow-x: auto forces overflow-y to
+   auto too) used to get squeezed in a short dialog and turn into a little
+   vertical scroller of its own. */
+.modal-content > :not(.modal-body) {
+    flex-shrink: 0;
+}
+
 .modal-body {
     padding: 18px 20px;
     overflow: auto;
@@ -1679,13 +1688,21 @@ input[type="range"] {
 }
 
 /* Settings forms (inside modals) */
+/* Tab strips scroll sideways only (with edge fades) when the tabs don't fit. */
 .settings-tabs {
     display: flex;
+    flex: 0 0 auto;
     gap: 2px;
     padding: 0 14px;
     border-bottom: 1px solid var(--divider);
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
     scrollbar-width: none;
+}
+
+.settings-tabs::-webkit-scrollbar {
+    display: none;
 }
 
 .settings-tabs button {
