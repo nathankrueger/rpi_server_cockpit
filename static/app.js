@@ -1770,6 +1770,40 @@
             return el.tagName.toLowerCase() + (cls ? '.' + cls : '') + (wid ? `[${wid}]` : '');
         }
 
+        // Every scroll / focus API call, with where it came from: a jump with
+        // one of these just before it was our code; without, it was the engine.
+        const calls = [];
+        const mutated = [];
+        function wrap(obj, name, label) {
+            const orig = obj && obj[name];
+            if (typeof orig !== 'function') return;
+            obj[name] = function () {
+                try {
+                    const stack = String(new Error().stack || '').split('\n').slice(1, 6)
+                        .map(l => l.trim().replace(/https?:\/\/[^/]+/g, '').replace(/\?v=\d+/g, '')).join(' < ');
+                    calls.push({ t: now(), what: label, el: this && this.nodeType === 1 ? describe(this) : null,
+                        args: Array.prototype.slice.call(arguments, 0, 2).map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(','),
+                        stack });
+                    if (calls.length > 40) calls.shift();
+                } catch (e) { /* never break the call */ }
+                return orig.apply(this, arguments);
+            };
+        }
+        function instrument() {
+            wrap(window, 'scrollTo', 'window.scrollTo');
+            wrap(window, 'scrollBy', 'window.scrollBy');
+            wrap(window, 'scroll', 'window.scroll');
+            wrap(Element.prototype, 'scrollIntoView', 'scrollIntoView');
+            wrap(Element.prototype, 'scrollTo', 'el.scrollTo');
+            wrap(Element.prototype, 'scrollBy', 'el.scrollBy');
+            wrap(HTMLElement.prototype, 'focus', 'focus');
+            wrap(SVGElement.prototype, 'focus', 'svg.focus');
+            ['focusin', 'focusout'].forEach(type => document.addEventListener(type, (e) => {
+                calls.push({ t: now(), what: type, el: describe(e.target) });
+                if (calls.length > 40) calls.shift();
+            }, true));
+        }
+
         // Card heights, re-measured after every DOM mutation batch (a microtask,
         // so it sees each state a paint could show) and just before a report.
         function snapshot() {
@@ -1802,6 +1836,11 @@
                 standalone: !!window.navigator.standalone,
                 sinceInputMs: isFinite(lastInput) ? Math.round(t - lastInput) : null,
                 resized: resized.filter(r => t - r.t < RECENT_MS).map(r => ({ ago: Math.round(t - r.t), el: r.el, dh: r.dh })),
+                calls: calls.filter(c => t - c.t < 3000).map(c => Object.assign({}, c, { t: undefined, ago: Math.round(t - c.t) })),
+                mutated: mutated.filter(m => t - m.t < 600).map(m => ({ ago: Math.round(t - m.t), n: m.n, els: m.els })),
+                active: describe(document.activeElement),
+                anchoring: !!(window.CSS && CSS.supports && CSS.supports('overflow-anchor', 'auto')),
+                bodyOverflow: getComputedStyle(document.body).overflow + '/' + getComputedStyle(document.documentElement).overflow,
                 healer: healer && healer.stats ? {
                     heals: healer.stats.heals, deferred: healer.stats.deferred,
                     armed: typeof healer.isArmed === 'function' ? healer.isArmed() : 'old',
@@ -1823,7 +1862,18 @@
 
         function start() {
             snapshot();
-            new MutationObserver(snapshot).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+            instrument();
+            new MutationObserver((records) => {
+                const t = now();
+                const seen = new Set();
+                records.forEach(r => {
+                    const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+                    if (el && seen.size < 6) seen.add(describe(el) + (r.type === 'attributes' ? '@' + r.attributeName : r.type === 'childList' ? '+' : '~'));
+                });
+                mutated.push({ t, n: records.length, els: [...seen] });
+                while (mutated.length > 40) mutated.shift();
+                snapshot();
+            }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
             lastY = window.scrollY;
             const opts = { passive: true, capture: true };
             window.addEventListener('touchstart', () => { touching = true; input(); }, opts);

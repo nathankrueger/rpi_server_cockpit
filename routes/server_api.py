@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 # Client-side diagnostics (static/app.js `jumpReporter`): a page that scrolls
 # with no user input reports what resized just before. Logged, never stored;
 # capped so a misbehaving tab can't flood the journal.
-_CLIENT_LOG_MAX_BYTES = 8192
+_CLIENT_LOG_MAX_BYTES = 32768
 _CLIENT_LOG_PER_MIN = 20
 _client_log_lock = threading.Lock()
 _client_log_times = []

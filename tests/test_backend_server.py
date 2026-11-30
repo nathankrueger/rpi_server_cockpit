@@ -152,7 +152,7 @@ def test_scroll_jump_report_is_logged(client, jump_log, caplog):
     assert 'scroll-jump' in caplog.text and '"dy":-248' in caplog.text
 
 
-@pytest.mark.parametrize('data,status', [('not json', 400), ('[1, 2]', 400), ('{"x": "' + 'a' * 9000 + '"}', 413)])
+@pytest.mark.parametrize('data,status', [('not json', 400), ('[1, 2]', 400), ('{"x": "' + 'a' * 40000 + '"}', 413)])
 def test_scroll_jump_rejects_bad_reports(client, jump_log, data, status):
     r = client.post('/api/client/scroll_jump', data=data, content_type='application/json')
     assert r.status_code == status
