@@ -1814,19 +1814,39 @@ function setHealthValues(id, label, values, sev) {
             if (p.sep) text.append(h('span.hv-sep', { text: p.sep }));
             text.append(h('span.hv', { dataset: { widest: p.widest } }));
         });
-        reserveHealthWidths(text);
+        scheduleReserveHealthWidths();
     }
     text.querySelectorAll('.hv').forEach((el, i) => {
         if (el.textContent !== parts[i].text) el.textContent = parts[i].text;
     });
 }
 
+// Every probe goes in, then one measuring pass, then every write: measuring
+// between writes (probe in, measure, set, probe out, per value) forced a fresh
+// layout for each value of each chip on the first render.
 function reserveHealthWidths(root) {
-    (root || document).querySelectorAll('.health-strip .hv').forEach(el => {
+    const els = Array.from((root || document).querySelectorAll('.health-strip .hv'));
+    const probes = els.map(el => {
         const probe = h('span.hv', { text: el.dataset.widest, style: { position: 'absolute', visibility: 'hidden', minWidth: '0' } });
         el.parentElement.appendChild(probe);
-        el.style.minWidth = `${Math.ceil(probe.getBoundingClientRect().width)}px`;
-        probe.remove();
+        return probe;
+    });
+    const widths = probes.map(probe => Math.ceil(probe.getBoundingClientRect().width));
+    els.forEach((el, i) => {
+        el.style.minWidth = `${widths[i]}px`;
+        probes[i].remove();
+    });
+}
+
+// One measurement for all the chips a stats update rebuilt: a microtask runs
+// after they're all set and before the frame paints, so nothing shifts.
+let reserveQueued = false;
+function scheduleReserveHealthWidths() {
+    if (reserveQueued) return;
+    reserveQueued = true;
+    queueMicrotask(() => {
+        reserveQueued = false;
+        reserveHealthWidths();
     });
 }
 

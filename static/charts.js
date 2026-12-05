@@ -226,6 +226,9 @@ async function updateCharts(autoUpdate = false) {
 
     chartUpdateInProgress = true;
     setRefreshing(true);
+    // Plotly runs while the data is in flight (preloaded by charts.html; see Cockpit.plotly)
+    const plotlyReady = C.plotly();
+    plotlyReady.catch(() => {}); // awaited below
 
     try {
         // Custom ranges are read from the inputs; quick ranges / auto-refresh slide to now
@@ -275,6 +278,7 @@ async function updateCharts(autoUpdate = false) {
                 const dataBySeriesId = {};
                 body.forEach(ts => { dataBySeriesId[ts.id] = ts; });
                 C.setConnection('ok');
+                await plotlyReady;
                 renderCharts(chartConfigs, dataBySeriesId, { keepShown: autoUpdate });
                 updateSubtitle(startTime, endTime);
                 return; // Success
@@ -309,7 +313,7 @@ function updateSubtitle(start, end) {
 
 function renderEmptyState() {
     const container = document.getElementById('charts-container');
-    container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
+    if (window.Plotly) container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
     C.clear(container);
     currentChartIds = [];
     container.appendChild(h('div.card.no-data-message', { style: { '--w': '12' } },
@@ -336,7 +340,7 @@ function showChartError(lastError) {
         C.clear(banner).append(icon('alert-triangle'), h('span', { text: 'Chart update failed — tap to retry.' }), h('span.error-banner-detail', { text: message }));
         banner.onclick = () => { banner.remove(); updateCharts(true); };
     } else {
-        container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
+        if (window.Plotly) container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
         C.clear(container);
         currentChartIds = [];
         const box = h('button.card.error-message', { type: 'button', style: { '--w': '12' } },
@@ -605,7 +609,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
         // drawing, and a layout pass over the emptied grid would clamp the
         // page's scroll position and leave the reader somewhere else.
         container.style.minHeight = container.offsetHeight + 'px';
-        container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
+        if (window.Plotly) container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
         C.clear(container);
         currentChartIds = newIds;
 

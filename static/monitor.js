@@ -419,10 +419,15 @@ async function updateStockChart() {
     try {
         const { symbols, dateRange, maxDataPoints } = stockSettings;
         const rangeDays = DATE_RANGE_OPTIONS[dateRange] ? DATE_RANGE_OPTIONS[dateRange].days : 30;
+        // Plotly loads alongside the quotes (it's only needed here, so the page doesn't wait for it)
+        const plotlyReady = C.plotly();
+        plotlyReady.catch(() => {}); // awaited below; don't report it twice if the quotes fail first
         const data = await C.postJSON('/api/stocks/daily-change', { symbols, days: rangeDays, max_points: maxDataPoints }, 60000);
         if (seq !== stockRequestSeq) return; // a newer range was picked meanwhile
         if (!data.success) throw new Error(data.error || 'Failed to fetch stock data');
         lastStockData = data.data;
+        await plotlyReady;
+        if (seq !== stockRequestSeq) return;
         drawStockChart();
     } catch (error) {
         if (seq !== stockRequestSeq) return;

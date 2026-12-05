@@ -88,6 +88,20 @@ def test_batch_and_minmax_queries(timeseries_env):
     assert [p['timestamp'] for p in single['data']] == [20.0, 30.0]
 
 
+def test_batch_sends_timestamps_to_the_millisecond(timeseries_env):
+    """Sub-millisecond digits are noise that only costs bytes: they're rounded off."""
+    client, db = timeseries_env
+    db.insert_datapoints_batch([
+        {'timeseries_id': 'q', 'value': 48.799999, 'timestamp': 1795879523.5705674},
+        {'timeseries_id': 'q', 'value': 2.5, 'timestamp': 1795880005.8371203},
+    ])
+    db.register_external_timeseries('q', 'Q', 'u')
+    for body in ({'start': 0, 'end': 2e9}, {'limit': 10}):
+        data = client.post('/api/timeseries/data/batch', json={'timeseries_ids': ['q'], **body}).get_json()
+        assert data[0]['data'] == [{'timestamp': 1795879523.571, 'value': 48.799999},
+                                   {'timestamp': 1795880005.837, 'value': 2.5}]
+
+
 @pytest.mark.parametrize('path', ['/api/timeseries/data/batch', '/api/timeseries/minmax/batch'])
 def test_query_routes_reject_missing_body_with_400(timeseries_env, path):
     client, _ = timeseries_env

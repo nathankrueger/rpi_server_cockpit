@@ -10,6 +10,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Cockpit">
     <meta name="cockpit-server-started" content="{{ server_started or '' }}">
+    <meta name="cockpit-plotly" content="{{ versioned_static('vendor/plotly-basic.min.js') }}">
     <title>{% block title %}Cockpit{% endblock %}{% if server_hostname %} · {{ server_hostname }}{% endif %}</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='raspberry-pi-icon.svg') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}">
@@ -269,6 +270,8 @@
         </div>
     </div>
 
+    {# The page's first GETs, answered by the server (routes/boot.py; read by Cockpit.fetchJSON) #}
+    {% if boot %}<script type="application/json" id="cockpit-boot">{{ boot|tojson }}</script>{% endif %}
     <script defer src="{{ versioned_static('viewport-heal.js') }}"></script>
     {% block vendor_scripts %}{% endblock %}
     <script defer src="{{ versioned_static('service-links.js') }}"></script>

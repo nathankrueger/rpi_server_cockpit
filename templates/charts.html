@@ -4,6 +4,11 @@
 
 {% block styles %}
     <link rel="stylesheet" href="{{ versioned_static('charts.css') }}">
+    {# Every chart needs plotly: start the download with the HTML, but don't make
+       the page's scripts wait for it (Cockpit.plotly() runs it when a chart draws).
+       Low priority: a preload is otherwise fetched ahead of the deferred scripts,
+       and on a slow link they (and so the chart-data request) would queue behind it. #}
+    <link rel="preload" as="script" fetchpriority="low" href="{{ versioned_static('vendor/plotly-basic.min.js') }}">
 {% endblock %}
 
 {% block content %}
@@ -133,10 +138,6 @@
 
 {% block settings_save %}
     <button type="button" class="btn btn-primary" data-page-settings-only onclick="saveSettings()">Save</button>
-{% endblock %}
-
-{% block vendor_scripts %}
-    <script defer src="{{ versioned_static('vendor/plotly.min.js') }}"></script>
 {% endblock %}
 
 {% block scripts %}

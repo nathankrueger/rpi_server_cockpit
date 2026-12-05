@@ -68,9 +68,11 @@ STUB = """
       json: () => Promise.resolve(body), text: () => Promise.resolve(JSON.stringify(body))});
   }
   window.__posts = [];
+  window.__gets = [];
   window.fetch = function (url, opts) {
     url = String(url);
     const path = url.replace(/^[a-z]+:\\/\\/[^/]*/, '').split('?')[0];
+    if (!opts || !opts.method || opts.method === 'GET') window.__gets.push(path);
     if (opts && opts.method === 'POST') {
       window.__posts.push({path: path, body: opts.body ? JSON.parse(opts.body) : null});
       return ok({success: true});
@@ -376,12 +378,13 @@ localStorage.setItem('cockpit.sync.known', '["cockpit.history.job1"]');
 """
 
 
-def _render_dashboard(tmp_path, test_js, seed_js='', fixtures=None):
+def _render_dashboard(tmp_path, test_js, seed_js='', fixtures=None, boot=None):
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / 'templates')))
     html = env.get_template('index.html').render(
         versioned_static=lambda f: (STATIC / f).as_uri(),
         url_for=lambda *a, **k: (STATIC / k.get('filename', '')).as_uri(),
         server_hostname='testhost',
+        boot=boot,  # the page's embedded first GETs (routes/boot.py); None = fetch everything
     )
     html = re.sub(r'<script[^>]*socket\.io\.min\.js[^>]*></script>', '', html)
     stub = STUB % {'fix': json.dumps(fixtures or FIXTURES)}

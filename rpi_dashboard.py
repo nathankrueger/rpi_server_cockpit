@@ -94,6 +94,10 @@ register_socketio_handlers(socketio)
 # Start all background monitoring threads
 start_all_background_threads()
 
+# gzip every static file once now, so no page load waits on compressing one
+from utils.http_compression import warm_static_cache  # noqa: E402
+socketio.start_background_task(warm_static_cache, app.static_folder)
+
 # Start timeseries data collector
 from timeseries import start_collector
 start_collector()

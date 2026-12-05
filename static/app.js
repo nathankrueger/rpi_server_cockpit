@@ -52,6 +52,48 @@
         },
     };
 
+    // ------------------------------------------------------ boot responses
+    /**
+     * The page's first GETs, answered by the server inside the HTML
+     * (<script id="cockpit-boot">, routes/boot.py): {url: JSON body}. Each body
+     * is handed to the FIRST request for its URL (fetchJSON, the sync pull,
+     * the renames check), so the first render needs no round trip; it's then
+     * forgotten, and later requests (refreshes, polls) go to the network.
+     * Answers expire BOOT_TTL_MS after the HTML arrived: they're a snapshot,
+     * and a first request made later (say, sync switched on an hour in) must
+     * not get hour-old state. Without the element (tests' static pages, an old
+     * server) every request just goes to the network as before.
+     */
+    const BOOT_TTL_MS = 30000;
+    const bootResponses = (function () {
+        try {
+            const el = document.getElementById('cockpit-boot');
+            return el ? JSON.parse(el.textContent) || {} : {};
+        } catch (e) {
+            return {};
+        }
+    })();
+
+    function bootAge() {
+        try {
+            const nav = performance.getEntriesByType('navigation')[0];
+            return performance.now() - ((nav && nav.responseEnd) || 0);
+        } catch (e) {
+            return 0;
+        }
+    }
+
+    function takeBoot(url) {
+        if (!Object.prototype.hasOwnProperty.call(bootResponses, url)) return undefined;
+        if (bootAge() > BOOT_TTL_MS) {
+            Object.keys(bootResponses).forEach(k => delete bootResponses[k]);
+            return undefined;
+        }
+        const body = bootResponses[url];
+        delete bootResponses[url];
+        return body;
+    }
+
     // ----------------------------------------------------- device class
     /**
      * 'compact' (phones) or 'full' (everything else) — picks which layout a
@@ -151,8 +193,11 @@
     async function applySeriesRenames() {
         const since = parseInt(store.get('cockpit.renames.seq'), 10) || 0;
         let renames;
+        const booted = takeBoot('/api/timeseries/renames'); // the whole log (it's small): keep what's newer
         try {
-            renames = (await fetchJSON(`/api/timeseries/renames?since=${since}`, { cache: 'no-store' }, 3000)).renames || [];
+            renames = booted
+                ? (booted.renames || []).filter(r => r.seq > since)
+                : (await fetchJSON(`/api/timeseries/renames?since=${since}`, { cache: 'no-store' }, 3000)).renames || [];
         } catch (e) {
             return false; // offline: try again next load
         }
@@ -297,9 +342,12 @@
         /** Pull server state into localStorage; resolves to the list of keys that changed locally. */
         async function pull() {
             if (!enabled()) return [];
-            const resp = await fetch('/api/ui_state', { cache: 'no-store' });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const server = await resp.json();
+            let server = takeBoot('/api/ui_state'); // the first pull: answered in the page
+            if (server === undefined) {
+                const resp = await fetch('/api/ui_state', { cache: 'no-store' });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                server = await resp.json();
+            }
             const values = (server && server.values) || {};
             const seen = known();
             const changed = [];
@@ -693,6 +741,10 @@
     // ------------------------------------------------------- fetch helper
     /** fetch() + JSON with a timeout covering the body read. Throws on !ok. */
     async function fetchJSON(url, options = {}, timeoutMs = 15000) {
+        if (!options.method || options.method.toUpperCase() === 'GET') {
+            const booted = takeBoot(url);
+            if (booted !== undefined) return booted;
+        }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -710,6 +762,33 @@
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    /**
+     * Plotly, loaded on first use: resolves to window.Plotly. Pages don't load
+     * it with a <script> tag, so a page never waits for 1 MB of charting
+     * library before its own script runs (Monitor only needs it for the stocks
+     * tile). Charts preloads the file in its <head>, so the download starts
+     * with the HTML; this then just runs it. A failed load rejects, and the
+     * next call tries again.
+     */
+    let plotlyLoading = null;
+    function plotly() {
+        if (window.Plotly) return Promise.resolve(window.Plotly);
+        if (!plotlyLoading) {
+            plotlyLoading = new Promise((resolve, reject) => {
+                const meta = document.querySelector('meta[name="cockpit-plotly"]');
+                const s = document.createElement('script');
+                s.src = (meta && meta.content) || '/static/vendor/plotly-basic.min.js';
+                s.onload = () => (window.Plotly ? resolve(window.Plotly) : reject(new Error('Plotly did not load')));
+                s.onerror = () => reject(new Error('Plotly did not load'));
+                document.head.appendChild(s);
+            }).catch(err => {
+                plotlyLoading = null;
+                throw err;
+            });
+        }
+        return plotlyLoading;
     }
 
     function postJSON(url, payload, timeoutMs) {
@@ -1194,8 +1273,12 @@
         const pending = new Set();
         let frame = null;
 
-        function update(el) {
-            if (!el.isConnected) return;
+        // Read every pending element first, then write: measuring one element
+        // after writing another's fade forces a fresh layout per element (on a
+        // page's first render, dozens of them). Writes that change nothing are
+        // skipped, so a steady page never invalidates its own layout.
+        function measure(el) {
+            if (!el.isConnected) return null;
             const cs = getComputedStyle(el);
             const scrollsY = /(auto|scroll)/.test(cs.overflowY);
             const scrollsX = /(auto|scroll)/.test(cs.overflowX);
@@ -1206,22 +1289,42 @@
             const b = scrollsY && maxY > 1 && el.scrollTop < maxY - 1;
             const l = scrollsX && maxX > 1 && el.scrollLeft > 1;
             const r = scrollsX && maxX > 1 && el.scrollLeft < maxX - 1;
-            el.classList.toggle('has-scroll-fade', t || b || l || r);
-            el.style.setProperty('--fade-t', t ? size : '0px');
-            el.style.setProperty('--fade-b', b ? size : '0px');
-            el.style.setProperty('--fade-l', l ? size : '0px');
-            el.style.setProperty('--fade-r', r ? size : '0px');
+            return { el, on: t || b || l || r, fades: { t: t ? size : '0px', b: b ? size : '0px', l: l ? size : '0px', r: r ? size : '0px' } };
+        }
+
+        function apply(m) {
+            if (!m) return;
+            const { el, on, fades } = m;
+            if (el.classList.contains('has-scroll-fade') !== on) el.classList.toggle('has-scroll-fade', on);
+            Object.keys(fades).forEach(side => {
+                const prop = `--fade-${side}`;
+                if (el.style.getPropertyValue(prop) !== fades[side]) el.style.setProperty(prop, fades[side]);
+            });
+        }
+
+        let rescan = false;
+        function flush() {
+            frame = null;
+            if (rescan) {
+                rescan = false;
+                document.querySelectorAll('.has-scroll-fade, ' + SCROLL_FADE_SELECTOR).forEach(el => pending.add(el));
+            }
+            const els = [...pending];
+            pending.clear();
+            els.map(measure).forEach(apply);
         }
 
         function schedule(el) {
             pending.add(el);
-            if (frame) return;
-            frame = setTimeout(() => {
-                frame = null;
-                const els = [...pending];
-                pending.clear();
-                els.forEach(update);
-            }, 16);
+            if (!frame) frame = setTimeout(flush, 16);
+        }
+
+        // Re-check every fade region, once per batch: layout.js announces each
+        // widget it sizes, and querying the whole document per announcement
+        // added up on a page's first render.
+        function scheduleAll() {
+            rescan = true;
+            if (!frame) frame = setTimeout(flush, 16);
         }
 
         const resizeObs = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => entries.forEach(e => schedule(e.target))) : null;
@@ -1248,11 +1351,11 @@
                 records.forEach(rec => rec.addedNodes.forEach(n => { if (n.nodeType === 1) scan(n); }));
             }).observe(document.body, { childList: true, subtree: true });
             // a card switching to a fixed height (Customize) or a modal opening changes overflow
-            document.addEventListener('cockpit:layout-change', () => document.querySelectorAll('.has-scroll-fade, ' + SCROLL_FADE_SELECTOR).forEach(schedule));
-            window.addEventListener('resize', () => document.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(schedule));
+            document.addEventListener('cockpit:layout-change', scheduleAll);
+            window.addEventListener('resize', scheduleAll);
         }
 
-        return { start, refresh: (el) => (el ? schedule(el) : document.querySelectorAll(SCROLL_FADE_SELECTOR).forEach(schedule)) };
+        return { start, refresh: (el) => (el ? schedule(el) : scheduleAll()) };
     })();
 
     // ------------------------------------------------------ server controls
@@ -1806,12 +1909,50 @@
             }, true));
         }
 
-        // Card heights, re-measured after every DOM mutation batch (a microtask,
-        // so it sees each state a paint could show) and just before a report.
+        // Card heights, from a ResizeObserver: it reports every size change after
+        // layout and before paint (so it sees each state a paint could show)
+        // without forcing a layout of its own. This used to read every card's
+        // offsetHeight after every DOM mutation batch, which forced a synchronous
+        // layout per batch: dozens during a page's first render, and one on every
+        // live update (each socket push, each clock tick) for as long as the page
+        // stayed open. snapshot() still measures once just before a report, which
+        // also covers browsers without ResizeObserver and headless runs, where
+        // rendering steps (and so its callbacks) never happen.
         function snapshot() {
             const t = now();
             document.querySelectorAll(WATCH).forEach(el => {
                 const hgt = el.offsetHeight;
+                const prev = heights.get(el);
+                heights.set(el, hgt);
+                if (prev !== undefined && prev !== hgt) resized.push({ t, el: describe(el), dh: hgt - prev });
+            });
+            while (resized.length > 60) resized.shift();
+        }
+        const observed = new WeakSet();
+        let sizes = null;
+        function watch(el) {
+            if (sizes && el.nodeType === 1 && !observed.has(el)) {
+                observed.add(el);
+                sizes.observe(el);
+            }
+        }
+        function watchAdded(node) {
+            if (node.nodeType !== 1) return;
+            if (node.matches(WATCH)) watch(node);
+            node.querySelectorAll(WATCH).forEach(watch);
+        }
+        function onResize(entries) {
+            const t = now();
+            entries.forEach(e => {
+                const el = e.target;
+                if (!el.isConnected) {  // removed from the page: not a resize
+                    sizes.unobserve(el);
+                    observed.delete(el);
+                    heights.delete(el);
+                    return;
+                }
+                const box = e.borderBoxSize && e.borderBoxSize[0];
+                const hgt = Math.round(box ? box.blockSize : el.offsetHeight);
                 const prev = heights.get(el);
                 heights.set(el, hgt);
                 if (prev !== undefined && prev !== hgt) resized.push({ t, el: describe(el), dh: hgt - prev });
@@ -1863,7 +2004,10 @@
         function input() { lastInput = now(); }
 
         function start() {
-            snapshot();
+            if (window.ResizeObserver) {
+                sizes = new ResizeObserver(onResize);
+                document.querySelectorAll(WATCH).forEach(watch);
+            }
             instrument();
             new MutationObserver((records) => {
                 const t = now();
@@ -1871,10 +2015,10 @@
                 records.forEach(r => {
                     const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
                     if (el && seen.size < 6) seen.add(describe(el) + (r.type === 'attributes' ? '@' + r.attributeName : r.type === 'childList' ? '+' : '~'));
+                    if (r.type === 'childList') r.addedNodes.forEach(watchAdded);
                 });
                 mutated.push({ t, n: records.length, els: [...seen] });
                 while (mutated.length > 40) mutated.shift();
-                snapshot();
             }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
             lastY = window.scrollY;
             const opts = { passive: true, capture: true };
@@ -1902,7 +2046,7 @@
         store, h, icon, clear,
         formatBytes, formatDuration, formatAgo, formatClock, humanizeName, severity,
         toast, openModal, closeModal, isModalOpen, confirm: confirmDialog,
-        setConnection, fetchJSON, postJSON,
+        setConnection, fetchJSON, postJSON, plotly,
         sparkline, Series,
         prefs, applyTheme, cssVar, hexToRgb, seriesColors, plotlyTheme,
         openSettings, selectSettingsTab,

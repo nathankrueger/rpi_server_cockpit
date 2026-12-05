@@ -1,6 +1,8 @@
 """Blueprint registration for all routes."""
 from flask import jsonify, request
 
+from utils import http_compression
+
 from .pages import pages_bp
 from .services_api import services_bp
 from .system_api import system_bp
@@ -41,6 +43,8 @@ def register_blueprints(app):
     # App-level, so it also covers blueprints registered outside this function
     # (the timeseries blueprint).
     app.before_request(reject_cross_site_writes)
+    # gzip for /static and every text response (utils/http_compression.py)
+    http_compression.init_app(app)
 
     app.register_blueprint(pages_bp)
     app.register_blueprint(services_bp)

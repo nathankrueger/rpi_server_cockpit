@@ -8,7 +8,7 @@ and charting functionality.
 import math
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request, render_template
+from flask import Blueprint, jsonify, request
 
 from utils.subprocess_helper import call_blocking
 from .config import get_all_timeseries, get_timeseries, get_timeseries_info
@@ -55,8 +55,11 @@ def _parse_timestamp(value):
 
 @timeseries_bp.route('/charts')
 def charts_page():
-    """Serve the timeseries charts page."""
-    return render_template('charts.html')
+    """Serve the timeseries charts page (with its boot data: routes/boot.py)."""
+    # Imported here, not at the top: importing the routes package loads every
+    # blueprint, and tests import timeseries on its own (tests/conftest.py).
+    from routes.boot import render_page
+    return render_page('charts.html')
 
 
 @timeseries_bp.route('/api/timeseries/list')
@@ -181,6 +184,13 @@ def get_timeseries_data_batch():
                                         max_points=max_datapoints, algorithm=algorithm)
             else:
                 ts_data = call_blocking(timeseries_db.query_latest, ts_id, limit)
+
+            # Stored timestamps are time.time() floats, 17 digits of which the
+            # last 4 are sub-millisecond noise no chart or CSV can show. Sent
+            # to the millisecond, a 7-day, 9-series chart payload is 111 KB
+            # gzipped instead of 146 KB (random digits don't compress).
+            for point in ts_data:
+                point['timestamp'] = round(point['timestamp'], 3)
 
             results.append({
                 'id': ts_id,
