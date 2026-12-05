@@ -61,7 +61,14 @@
     </div>
 
     <div id="charts-container" class="widget-grid charts-grid">
-        <!-- Charts are generated from the saved chart configs -->
+        <!-- Charts are generated from the saved chart configs. Until the first
+             draw, this card stands in for them (markup kept in step with
+             showLoading() in charts.js), so it's on screen from the first paint. -->
+        <div class="card charts-loading" role="status" aria-live="polite">
+            <div class="charts-loading-spinner" aria-hidden="true"><span class="charts-loading-ring"></span><svg class="icon"><use href="#i-chart"/></svg></div>
+            <div class="charts-loading-title">Loading charts</div>
+            <div class="charts-loading-detail">Fetching data</div>
+        </div>
     </div>
 {% endblock %}
 
@@ -126,12 +133,12 @@
             <div class="hint">How often charts refresh while Live is on.</div>
         </div>
         <div class="field">
-            <label for="max-datapoints-input">Max data points per chart</label>
+            <label for="max-datapoints-input">Max data points per series</label>
             <div class="field-inline">
                 <input type="range" class="range" id="max-datapoints" min="100" max="100000" step="100" value="2000">
                 <input type="number" class="input" id="max-datapoints-input" min="100" max="100000" step="100" value="2000" style="width: 110px">
             </div>
-            <div class="hint">Data is downsampled on the server (min/max buckets + LTTB) so spikes survive. ~2× the chart's pixel width is plenty.</div>
+            <div class="hint">A cap: charts fetch one point per screen pixel of their width, up to this many per series, and fetch again if they grow wider. The server downsamples with min/max buckets + LTTB, so spikes survive.</div>
         </div>
     </div>
 {% endblock %}

@@ -237,6 +237,128 @@ body.chart-fullscreen-active .app-header {
     padding: 24px;
 }
 
+/* Loading card (charts.html until the first draw; showLoading() in charts.js).
+   The ring is a conic gradient masked to a 3px band, its bright head capped
+   with a dot, turned by a transform animation: the compositor runs those on
+   its own, so it keeps spinning while Plotly blocks the main thread drawing
+   the charts. */
+.charts-loading {
+    grid-column: 1 / -1;
+    position: relative;
+    overflow: hidden;
+    min-height: 320px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 32px 16px;
+    text-align: center;
+    animation: charts-fade-in 400ms var(--ease-out) 200ms both; /* a fast load never shows it */
+}
+
+.charts-loading::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(260px 170px at 50% 42%, rgba(var(--accent-rgb), 0.12), transparent 72%);
+    pointer-events: none;
+}
+
+.charts-loading-spinner {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 14px;
+}
+
+.charts-loading-spinner::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 3px solid rgba(var(--accent-rgb), 0.14);
+}
+
+.charts-loading-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(rgba(var(--accent-rgb), 0) 0deg, rgba(var(--accent-rgb), 0.25) 140deg, var(--accent) 360deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+    filter: drop-shadow(0 0 6px rgba(var(--accent-rgb), 0.55));
+    animation: spin 1s linear infinite;
+    will-change: transform;
+}
+
+.charts-loading-ring::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: calc(50% - 1.5px);
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.charts-loading-spinner .icon {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    color: var(--accent);
+}
+
+.charts-loading-title {
+    position: relative;
+    color: var(--text);
+    font-weight: 600;
+    font-size: 14px;
+}
+
+.charts-loading-detail {
+    position: relative;
+    min-height: 1.45em;
+    color: var(--text-3);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The charts that replace it appear together, after every one is drawn. */
+.charts-grid.is-revealing > .chart-wrapper {
+    animation: charts-fade-in 280ms var(--ease-out) both;
+}
+
+.charts-grid.is-revealing > .chart-wrapper:nth-child(2) { animation-delay: 40ms; }
+.charts-grid.is-revealing > .chart-wrapper:nth-child(3) { animation-delay: 80ms; }
+.charts-grid.is-revealing > .chart-wrapper:nth-child(n + 4) { animation-delay: 120ms; }
+
+@keyframes charts-fade-in {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes charts-loading-breathe {
+    50% {
+        opacity: 0.35;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .charts-loading,
+    .charts-grid.is-revealing > .chart-wrapper {
+        animation: none;
+    }
+
+    .charts-loading-ring {
+        animation: charts-loading-breathe 1.8s ease-in-out infinite;
+    }
+}
+
 button.error-message {
     font: inherit;
     color: inherit;

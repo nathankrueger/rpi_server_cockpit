@@ -19,10 +19,11 @@ let autoRefreshEnabled = false;
 let autoRefreshInterval = null;
 let autoRefreshRate = 30000; // milliseconds
 let smoothingEnabled = false;
-let maxDatapoints = 2000; // maximum datapoints per chart (~2x the pixel width of a typical chart)
+let maxDatapoints = 2000; // cap on points per series (Settings); requests ask for min(cap, pixels), see pointsOnScreen()
+let fetchedPoints = 0;    // points per series the charts on screen were fetched with (0 = nothing drawn yet)
 let downsampleAlgorithm = 'lttb'; // 'lttb' or 'average'
 let chartUpdateInProgress = false; // Guard against concurrent requests
-let chartUpdateQueued = null;      // an update requested mid-flight runs right after (null | {autoUpdate})
+let chartUpdateQueued = null;      // an update requested mid-flight runs right after (null | {autoUpdate, quiet})
 let activeRangeSeconds = null;     // quick range in effect (null = custom range)
 let chartLayout = null;            // widget sizes (static/layout.js)
 
@@ -83,10 +84,73 @@ async function initCharts() {
         autoRefreshEnabled = savedAutoRefresh === 'true';
     }
     setSwitch(document.getElementById('auto-refresh-toggle'), autoRefreshEnabled);
-    if (autoRefreshEnabled) autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
+    if (autoRefreshEnabled) autoRefreshInterval = setInterval(liveTick, autoRefreshRate);
+
+    watchResolution(container);
 
     // Initial chart update (autoUpdate=true to set end time to now)
     await updateCharts(true);
+}
+
+// A Live refresh: slides the range to now, quietly (no loading card even when
+// no chart is on screen, so "No data in this time range" doesn't flash it
+// every interval).
+function liveTick() {
+    updateCharts(true, { quiet: true });
+}
+
+// ------------------------------------------------------------ resolution
+// Each request asks for min(the Settings cap, the screen pixels a chart can
+// span): more points than pixels are invisible, and on a phone they were ~40%
+// of the chart data on the wire. (Drawing barely changes: Plotly's cost per
+// chart is mostly axes, text and SVG, not points.) Measured on the grid, not on each chart: the
+// grid exists before any chart does (the first request goes out before
+// anything is drawn) and no chart in it is wider. A fullscreen chart can be
+// wider than the grid, so it counts too. Device pixels, so a retina screen gets
+// the detail it can show (and browser zoom, which changes both factors, nets out).
+function pointsOnScreen() {
+    const grid = document.getElementById('charts-container');
+    const full = document.querySelector('.chart-fullscreen .chart-plot');
+    const width = Math.max(grid ? grid.clientWidth : 0, full ? full.clientWidth : 0) || window.innerWidth;
+    return Math.ceil(width * (window.devicePixelRatio || 1));
+}
+
+function requestedPoints() {
+    return Math.max(100, Math.min(maxDatapoints, pointsOnScreen()));
+}
+
+// Charts that got wider than their data was fetched for (window resize, phone
+// rotation, fullscreen, a move to a sharper screen) fetch again at the new
+// width once the resizing settles; until then Plotly stretches what it has,
+// which is only slightly coarse. Getting narrower needs nothing: the extra
+// points just aren't visible. The 15% slack keeps a scrollbar appearing, or a
+// window nudged a few pixels, from costing a request; a refetch sets
+// fetchedPoints to what the screen needs, so it can't repeat on its own.
+const RESOLUTION_SLACK = 1.15;
+const RESOLUTION_SETTLE_MS = 400;
+let resolutionTimer = null;
+
+function checkResolution() {
+    clearTimeout(resolutionTimer);
+    resolutionTimer = setTimeout(() => {
+        resolutionTimer = null;
+        if (!fetchedPoints || fetchedPoints >= maxDatapoints) return; // nothing drawn yet, or already at the cap
+        if (requestedPoints() > fetchedPoints * RESOLUTION_SLACK) updateCharts(false, { quiet: true });
+    }, RESOLUTION_SETTLE_MS);
+}
+
+function watchResolution(grid) {
+    if (window.ResizeObserver) new ResizeObserver(checkResolution).observe(grid);
+    window.addEventListener('resize', checkResolution);
+    // A window dragged to a screen of a different density changes the pixel
+    // ratio without necessarily resizing anything.
+    const watchDpr = () => {
+        if (!window.matchMedia) return;
+        const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        const onChange = () => { mq.removeEventListener('change', onChange); checkResolution(); watchDpr(); };
+        mq.addEventListener('change', onChange);
+    };
+    watchDpr();
 }
 
 // Load list of available timeseries
@@ -207,10 +271,46 @@ function setRefreshing(on) {
     if (btn) btn.classList.toggle('spinning', !!on);
 }
 
+// The loading card stands in for the charts while none are on screen: from
+// the first paint (charts.html carries it) until the first draw, and again
+// when the user asks for data while the grid shows only a message (no data,
+// an error). Its ring turns on the compositor (CSS transform animation), so
+// it keeps spinning while Plotly holds the main thread drawing every chart;
+// they then appear together (renderCharts fades them in).
+function showLoading(detail) {
+    const container = document.getElementById('charts-container');
+    let card = container.querySelector('.charts-loading');
+    if (!card) {
+        C.clear(container); // only messages here: callers check there's no chart
+        currentChartIds = [];
+        card = h('div.card.charts-loading', { role: 'status', 'aria-live': 'polite' },
+            h('div.charts-loading-spinner', { 'aria-hidden': 'true' }, h('span.charts-loading-ring'), icon('chart')),
+            h('div.charts-loading-title', { text: 'Loading charts' }),
+            h('div.charts-loading-detail'));
+        container.appendChild(card);
+    }
+    card.querySelector('.charts-loading-detail').textContent = detail;
+}
+
+// Resolves after the next paint (or 100 ms, should frames be stalled: a
+// hidden tab, headless virtual time), so a status line shows before a long
+// synchronous draw.
+function afterPaint() {
+    return new Promise(resolve => {
+        const timer = setTimeout(resolve, 100);
+        requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); resolve(); }, 0));
+    });
+}
+
+function plural(n, word) {
+    return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
 // Update all charts. A call that arrives while one is in flight is not
 // dropped: it runs once the current one finishes (so toggling Smooth or a
-// series mid-refresh still applies).
-async function updateCharts(autoUpdate = false) {
+// series mid-refresh still applies). `quiet` (Live ticks, resolution
+// refetches) never shows the loading card.
+async function updateCharts(autoUpdate = false, { quiet = false } = {}) {
     const allSeriesIds = new Set();
     chartConfigs.forEach(cc => cc.seriesIds.forEach(id => allSeriesIds.add(id)));
 
@@ -220,7 +320,28 @@ async function updateCharts(autoUpdate = false) {
     }
 
     if (chartUpdateInProgress) {
-        chartUpdateQueued = { autoUpdate: !!(autoUpdate || (chartUpdateQueued && chartUpdateQueued.autoUpdate)) };
+        const prev = chartUpdateQueued;
+        chartUpdateQueued = {
+            autoUpdate: !!(autoUpdate || (prev && prev.autoUpdate)),
+            quiet: quiet && (!prev || prev.quiet), // a user's request keeps its loading card
+        };
+        return;
+    }
+
+    // Custom ranges are read from the inputs; quick ranges / auto-refresh slide to now
+    let startTime = parseDatetimeLocal(document.getElementById('start-time').value);
+    let endTime = parseDatetimeLocal(document.getElementById('end-time').value);
+    if (autoUpdate) {
+        const now = new Date();
+        document.getElementById('end-time').value = formatDatetimeLocal(now);
+        endTime = Date.now() / 1000;
+        if (activeRangeSeconds) {
+            startTime = endTime - activeRangeSeconds;
+            document.getElementById('start-time').value = formatDatetimeLocal(new Date(startTime * 1000));
+        }
+    }
+    if (!(endTime > startTime)) {
+        C.toast('The start time must be before the end time', 'warning');
         return;
     }
 
@@ -229,30 +350,17 @@ async function updateCharts(autoUpdate = false) {
     // Plotly runs while the data is in flight (preloaded by charts.html; see Cockpit.plotly)
     const plotlyReady = C.plotly();
     plotlyReady.catch(() => {}); // awaited below
+    const container = document.getElementById('charts-container');
+    const loading = !container.querySelector('.chart-wrapper') && (!quiet || container.querySelector('.charts-loading'));
+    if (loading) showLoading(`Fetching ${allSeriesIds.size} series`);
 
     try {
-        // Custom ranges are read from the inputs; quick ranges / auto-refresh slide to now
-        let startTime = parseDatetimeLocal(document.getElementById('start-time').value);
-        let endTime = parseDatetimeLocal(document.getElementById('end-time').value);
-        if (autoUpdate) {
-            const now = new Date();
-            document.getElementById('end-time').value = formatDatetimeLocal(now);
-            endTime = Date.now() / 1000;
-            if (activeRangeSeconds) {
-                startTime = endTime - activeRangeSeconds;
-                document.getElementById('start-time').value = formatDatetimeLocal(new Date(startTime * 1000));
-            }
-        }
-        if (!(endTime > startTime)) {
-            C.toast('The start time must be before the end time', 'warning');
-            return;
-        }
-
+        const points = requestedPoints();
         const requestBody = JSON.stringify({
             timeseries_ids: Array.from(allSeriesIds),
             start: startTime,
             end: endTime,
-            max_datapoints: maxDatapoints,
+            max_datapoints: points,
             downsample_algorithm: downsampleAlgorithm
         });
 
@@ -279,7 +387,14 @@ async function updateCharts(autoUpdate = false) {
                 body.forEach(ts => { dataBySeriesId[ts.id] = ts; });
                 C.setConnection('ok');
                 await plotlyReady;
+                const drawing = chartConfigs.filter(cc => !cc.collapsed &&
+                    cc.seriesIds.some(id => dataBySeriesId[id] && dataBySeriesId[id].data.length)).length;
+                if (loading && drawing && container.querySelector('.charts-loading')) {
+                    showLoading(`Drawing ${plural(drawing, 'chart')}`);
+                    await afterPaint();
+                }
                 renderCharts(chartConfigs, dataBySeriesId, { keepShown: autoUpdate });
+                fetchedPoints = points;
                 updateSubtitle(startTime, endTime);
                 return; // Success
             } catch (error) {
@@ -298,7 +413,7 @@ async function updateCharts(autoUpdate = false) {
         if (chartUpdateQueued) {
             const next = chartUpdateQueued;
             chartUpdateQueued = null;
-            updateCharts(next.autoUpdate);
+            updateCharts(next.autoUpdate, { quiet: next.quiet });
         }
     }
 }
@@ -609,6 +724,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
         // drawing, and a layout pass over the emptied grid would clamp the
         // page's scroll position and leave the reader somewhere else.
         container.style.minHeight = container.offsetHeight + 'px';
+        const revealing = !!container.querySelector('.charts-loading') && activeConfigs.length > 0;
         if (window.Plotly) container.querySelectorAll('.chart-plot').forEach(div => Plotly.purge(div));
         C.clear(container);
         currentChartIds = newIds;
@@ -617,6 +733,12 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
         if (chartLayout) chartLayout.apply();
         activeConfigs.forEach(config => plotChart(config, dataBySeriesId));
         container.style.minHeight = '';
+        if (revealing) {
+            // Replacing the loading card: every chart is drawn by now, so they
+            // fade in together (charts.css). Opacity only, so nothing moves.
+            container.classList.add('is-revealing');
+            setTimeout(() => container.classList.remove('is-revealing'), 900);
+        }
 
         if (activeConfigs.length === 0) {
             container.appendChild(h('div.card.no-data-message', { style: { '--w': '12' } },
@@ -663,7 +785,7 @@ function toggleAutoRefresh() {
         autoRefreshInterval = null;
     }
     if (autoRefreshEnabled) {
-        autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
+        autoRefreshInterval = setInterval(liveTick, autoRefreshRate);
         updateCharts(true);
     }
 }
@@ -716,7 +838,7 @@ function saveSettings() {
     maxDatapoints = maxDatapointsValue;
     if (autoRefreshEnabled) {
         clearInterval(autoRefreshInterval);
-        autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
+        autoRefreshInterval = setInterval(liveTick, autoRefreshRate);
     }
     closeSettingsModal();
     updateCharts();
@@ -1031,6 +1153,7 @@ function toggleFullscreen(chartDiv) {
     if (on && chartDiv.classList.contains('collapsed')) toggleChartCollapsed(chartDiv.dataset.sortId);
     Plotly.Plots.resize(plotDiv);
     setTimeout(() => Plotly.Plots.resize(plotDiv), 350);
+    checkResolution(); // fullscreen is usually wider than the grid
 }
 
 document.addEventListener('keydown', (e) => {
@@ -1065,8 +1188,8 @@ document.addEventListener('visibilitychange', () => {
         if (banner) banner.remove();
         visibilityResumeTimer = setTimeout(() => {
             visibilityResumeTimer = null;
-            updateCharts(true);
-            autoRefreshInterval = setInterval(() => updateCharts(true), autoRefreshRate);
+            liveTick();
+            autoRefreshInterval = setInterval(liveTick, autoRefreshRate);
         }, VISIBILITY_RESUME_DELAY_MS);
     }
 });
