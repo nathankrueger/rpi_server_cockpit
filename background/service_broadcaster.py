@@ -21,6 +21,13 @@ from utils import (
     check_machine_online,
     read_plug_wattage,
 )
+from utils.service_health import HEALTH_POLL_INTERVAL_S, evaluate as evaluate_health
+
+# Latest application-level health of services with a `health_url`, keyed by
+# service id (see utils/service_health.py). Written by the health poller,
+# attached to running services' status entries by the broadcaster.
+_svc_health = {}
+_svc_health_lock = threading.Lock()
 
 # Latest remote machine statuses, written by the poller thread, read by broadcaster
 _rm_status = {}
@@ -106,6 +113,33 @@ def start_remote_machine_poller():
     t.start()
 
 
+def _service_health_poller():
+    """Poll the health_url of every running service that has one. Its own
+    thread so a slow or hung health endpoint (3 s timeout each) never delays
+    the systemd status broadcast."""
+    first_failure = {}
+    while True:
+        try:
+            services = [s for s in get_all_services() if s.get('health_url')]
+            if services:
+                with service_status_lock:
+                    units = {s['id']: dict(service_status_cache[s['id']])
+                             for s in services if isinstance(service_status_cache.get(s['id']), dict)}
+                results = evaluate_health(services, units, time.time(), first_failure)
+                with _svc_health_lock:
+                    _svc_health.clear()
+                    _svc_health.update(results)
+        except Exception as e:
+            print(f"Error in service health poller: {e}")
+        time.sleep(HEALTH_POLL_INTERVAL_S)
+
+
+def start_service_health_poller():
+    """Start the service health poller daemon thread."""
+    t = threading.Thread(target=_service_health_poller, daemon=True, name='Service Health Poller')
+    t.start()
+
+
 def service_status_broadcaster():
     """Background thread that checks service status and broadcasts to all clients."""
     print("Service status broadcaster started")
@@ -128,6 +162,14 @@ def service_status_broadcaster():
                         'running': is_running,
                         'memory_bytes': memory_bytes
                     }
+
+            # Application health (non-blocking: the poller thread fetched it).
+            # Only on running units: a stopped one already reads as stopped.
+            with _svc_health_lock:
+                health_snapshot = dict(_svc_health)
+            for sid, health in health_snapshot.items():
+                if status.get(sid, {}).get('running'):
+                    status[sid]['health'] = health
 
             # Read latest remote machine statuses (non-blocking)
             with _rm_status_lock:

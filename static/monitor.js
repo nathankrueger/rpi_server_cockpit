@@ -374,21 +374,30 @@ function renderServiceGlance(statusData) {
         });
     }
     let up = 0;
+    let degraded = 0;
     servicesList.forEach(service => {
         const s = statusData[service.id];
         // Handle both old format (boolean) and new format (object)
         const isActive = typeof s === 'boolean' ? s : !!(s && s.running);
+        // Running, but its own health check reports a problem (health_url)
+        const health = isActive && s.health && s.health.ok === false ? s.health : null;
         if (isActive) up++;
+        if (health) degraded++;
         const el = existing.get(service.id);
         el.classList.toggle('is-down', !isActive);
-        el.querySelector('.dot').className = `dot ${isActive ? 'ok' : 'bad'}`;
+        el.classList.toggle('is-warn', !!health);
+        setIf(el.querySelector('.dot'), 'className', `dot ${health ? 'warn' : isActive ? 'ok' : 'bad'}`);
         const since = s && typeof s === 'object' ? s.since : null;
         const uptime = isActive && since ? ` · up ${C.formatDuration(Date.now() / 1000 - since)}` : '';
-        el.title = `${el.textContent}: ${isActive ? 'running' : 'stopped'}${uptime}`;
+        const problem = health
+            ? ` · ${health.summary || 'unhealthy'}${health.since ? ` for ${C.formatDuration(Date.now() / 1000 - health.since)}` : ''}`
+            : '';
+        setIf(el, 'title', `${el.textContent}: ${isActive ? 'running' : 'stopped'}${problem}${uptime}`);
     });
     const summary = document.getElementById('services-glance-summary');
-    summary.textContent = up === servicesList.length ? `All ${up} running` : `${up}/${servicesList.length} running`;
-    summary.classList.toggle('is-warn', up !== servicesList.length);
+    const running = up === servicesList.length ? `All ${up} running` : `${up}/${servicesList.length} running`;
+    setIf(summary, 'textContent', degraded ? `${running} · ${degraded} degraded` : running);
+    summary.classList.toggle('is-warn', up !== servicesList.length || degraded > 0);
 }
 
 // ============================================================ stocks

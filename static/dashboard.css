@@ -157,6 +157,16 @@
     background: rgba(var(--ok-rgb), 0.12);
 }
 
+/* Running, but the service's own health check reports a problem */
+.entity-row .row-icon.warn {
+    color: var(--warn);
+    background: rgba(var(--warn-rgb), 0.12);
+}
+
+.row-sub.is-warn {
+    color: var(--warn);
+}
+
 .entity-row .row-icon .icon {
     width: 15px;
     height: 15px;

@@ -42,6 +42,7 @@ let currentExpandedAutomation = null; // name shown in the output modal
 const pendingServiceOps = {};         // serviceId -> 'start' | 'stop'
 const pendingRemoteMachineOps = {};   // machineId -> 'start' | 'stop'
 const serviceStatus = {};             // id -> running bool (for summaries)
+const serviceDegraded = {};           // id -> health {summary, since, ...} while running but unhealthy
 const machineStatus = {};
 let internetUp = null;
 let lastStats = null;
@@ -305,12 +306,13 @@ function pushEntitySample(domId, value) {
 }
 
 function setEntityState(domId, state, subText) {
-    // state: 'ok' | 'bad' | 'idle'
+    // state: 'ok' | 'warn' (running but unhealthy) | 'bad' | 'idle'
     const dot = document.getElementById(`${domId}-indicator`);
     const chip = document.getElementById(`${domId}-chip`);
-    if (dot) dot.className = 'dot ' + (state === 'ok' ? 'ok' : state === 'bad' ? 'bad' : '');
+    if (dot) dot.className = 'dot ' + (['ok', 'warn', 'bad'].includes(state) ? state : '');
     if (chip) {
         chip.classList.toggle('ok', state === 'ok');
+        chip.classList.toggle('warn', state === 'warn');
         chip.classList.toggle('is-off', state === 'bad');
     }
     if (subText !== undefined) setText(`${domId}-status`, subText);
@@ -329,6 +331,10 @@ function updateServiceUI(service, statusData) {
     const isRunning = typeof statusData === 'boolean' ? statusData : !!statusData.running;
     const memoryBytes = typeof statusData === 'object' ? statusData.memory_bytes : null;
     serviceStatus[service] = isRunning;
+    // Running but its own health check says it isn't doing its job (health_url)
+    const health = isRunning && statusData.health && statusData.health.ok === false ? statusData.health : null;
+    if (health) serviceDegraded[service] = health;
+    else delete serviceDegraded[service];
 
     const restartBtn = document.getElementById(`${service}-restart`);
     if (restartBtn && pendingServiceOps[service] !== 'restart') restartBtn.disabled = !isRunning || !!pendingServiceOps[service];
@@ -356,18 +362,21 @@ function updateServiceUI(service, statusData) {
     const up = isRunning ? uptimeText(statusData.since) : '';
     const restartCount = (typeof statusData === 'object' && statusData.restarts) || 0;
     const parts = isRunning
-        ? ['Running', mem, up ? `up ${up}` : '', restartCount ? `${restartCount}× restarted` : '']
+        ? [health ? healthText(health) : 'Running', mem, up ? `up ${up}` : '', restartCount ? `${restartCount}× restarted` : '']
         : [statusData.state === 'failed' ? 'Failed' : 'Stopped'];
-    setEntityState(service, isRunning ? 'ok' : 'bad', parts.filter(Boolean).join(' · '));
+    setEntityState(service, health ? 'warn' : isRunning ? 'ok' : 'bad', parts.filter(Boolean).join(' · '));
     const sub = document.getElementById(`${service}-status`);
     if (sub) {
         const restarts = statusData.restarts || 0;
         sub.title = [
+            health ? `${health.summary || 'Unhealthy'}${health.since ? ` since ${new Date(health.since * 1000).toLocaleString()}` : ''}` : '',
+            health && health.detail ? health.detail : '',
             statusData.since ? `Running since ${new Date(statusData.since * 1000).toLocaleString()}` : '',
             restarts ? `Restarted automatically ${restarts} time${restarts === 1 ? '' : 's'} since it was last started` : '',
             statusData.substate && statusData.state ? `systemd: ${statusData.state} (${statusData.substate})` : '',
         ].filter(Boolean).join('\n');
         sub.classList.toggle('has-restarts', restarts > 0);
+        sub.classList.toggle('is-warn', !!health);
     }
     setSwitch(toggle, isRunning);
     if (detailsContext && detailsContext.kind === 'svc' && detailsContext.id === service) updateDetailsSubtitle();
@@ -379,6 +388,18 @@ const serviceInfo = {}; // id -> last status entry (since / restarts / state)
 function uptimeText(since) {
     if (!since) return '';
     return C.formatDuration(Math.max(0, Date.now() / 1000 - since));
+}
+
+/** "Radio disconnected for 3d 4h" from a service's health problem */
+function healthText(health) {
+    const summary = health.summary || 'Unhealthy';
+    const forHow = uptimeText(health.since);
+    return forHow ? `${summary} for ${forHow}` : summary;
+}
+
+/** Enabled services that are running but report a health problem */
+function degradedServices(visible) {
+    return visible.filter(s => serviceStatus[s.id] && serviceDegraded[s.id]);
 }
 
 async function toggleService(service) {
@@ -438,6 +459,7 @@ function updateDetailsSubtitle() {
     const svc = servicesConfig.find(s => s.id === detailsContext.id) || {};
     const st = serviceInfo[detailsContext.id] || {};
     const bits = [svc.service_name || detailsContext.id];
+    if (serviceDegraded[detailsContext.id]) bits.push(healthText(serviceDegraded[detailsContext.id]));
     if (st.running) bits.push(st.since ? `up ${uptimeText(st.since)}` : 'running');
     else if (st.state) bits.push(st.state);
     if (st.restarts) bits.push(`${st.restarts} auto-restart${st.restarts === 1 ? '' : 's'}`);
@@ -1754,9 +1776,11 @@ function updateGroupSummaries() {
         const ids = card._ids || [];
         const src = card.dataset.groupKind === 'machines' ? machineStatus : serviceStatus;
         const up = ids.filter(id => src[id]).length;
-        const label = card.dataset.groupKind === 'machines' ? 'online' : 'running';
-        setText(card._summary, `${up}/${ids.length} ${label}`);
-        card.classList.toggle('has-down', up < ids.length && card.dataset.groupKind === 'services');
+        const isServices = card.dataset.groupKind === 'services';
+        const degraded = isServices ? ids.filter(id => src[id] && serviceDegraded[id]).length : 0;
+        const label = isServices ? 'running' : 'online';
+        setText(card._summary, `${up}/${ids.length} ${label}${degraded ? ` · ${degraded} degraded` : ''}`);
+        card.classList.toggle('has-down', isServices && (up < ids.length || degraded > 0));
     });
 }
 
@@ -1766,12 +1790,20 @@ function updateServicesSummary() {
     if (!known.length) return;
     const up = visible.filter(s => serviceStatus[s.id]).length;
     const down = visible.length - up;
-    setText('services-summary', down ? `${up} of ${visible.length} running · ${down} stopped` : `All ${visible.length} running`);
+    const degraded = degradedServices(visible);
+    const summary = down ? `${up} of ${visible.length} running · ${down} stopped` : `All ${visible.length} running`;
+    setText('services-summary', degraded.length ? `${summary} · ${degraded.length} degraded` : summary);
     const chip = document.getElementById('health-services');
     if (chip) {
-        chip.className = `chip chip-lg ${down ? 'warn' : 'ok'}`;
-        chip.querySelector('.dot').className = `dot ${down ? 'warn' : 'ok'}`;
-        setText(chip.querySelector('.health-text'), `${up}/${visible.length} services`);
+        const sev = down || degraded.length ? 'warn' : 'ok';
+        chip.className = `chip chip-lg ${sev}`;
+        chip.querySelector('.dot').className = `dot ${sev}`;
+        // All running but something unhealthy: "9/9 services" in amber would read as a contradiction
+        setText(chip.querySelector('.health-text'), !down && degraded.length
+            ? `${degraded.length} service${degraded.length === 1 ? '' : 's'} degraded`
+            : `${up}/${visible.length} services`);
+        chip.title = ['Services running',
+            ...degraded.map(s => `${displayName(s)}: ${healthText(serviceDegraded[s.id])}`)].join('\n');
     }
     updateDocumentTitle();
 }
@@ -1857,7 +1889,9 @@ function updateDocumentTitle() {
     const host = (lastStats && lastStats.hostname) || document.getElementById('hostname-title').textContent;
     const visible = servicesConfig.filter(s => s.enabled !== false);
     const down = visible.filter(s => serviceStatus[s.id] === false).length;
-    document.title = `${down ? `⚠ ${down} down · ` : ''}Dashboard · ${host}`;
+    const degraded = degradedServices(visible).length;
+    const problems = [down ? `${down} down` : '', degraded ? `${degraded} degraded` : ''].filter(Boolean).join(', ');
+    document.title = `${problems ? `⚠ ${problems} · ` : ''}Dashboard · ${host}`;
 }
 
 // Fetch status over HTTP (page load, tab focus, after a toggle)

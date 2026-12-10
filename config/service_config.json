@@ -11,6 +11,7 @@
       "display_name": "Gateway",
       "service_name": "gateway",
       "link_url": "http://{hostname}.local:5001",
+      "health_url": "http://localhost:5001/api/health",
       "enabled": true
     },
     {
