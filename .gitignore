@@ -14,3 +14,8 @@ ui_state.json
 ui_state.json.tmp
 timeseries.journal.jsonl
 timeseries.journal.jsonl.tmp
+config/notifications.json
+notify_state.json
+notify_state.json.*
+host_state.json
+host_state.json.*

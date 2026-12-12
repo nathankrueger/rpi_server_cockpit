@@ -18,6 +18,7 @@
             <p class="page-subtitle" id="charts-subtitle">Time-series history from the server and remote sensors</p>
         </div>
         <div class="page-head-actions">
+            <button type="button" class="btn alerts-btn" id="alerts-btn" onclick="Alerts.open()" title="Threshold alerts, reboot alerts and where notifications go"><svg class="icon"><use href="#i-bell"/></svg>Alerts<span class="chip bad alerts-firing tnum" id="alerts-firing" hidden></span></button>
             <button type="button" class="btn" id="data-manager-btn" onclick="DataManager.open()"><svg class="icon"><use href="#i-database"/></svg>Data</button>
             <button type="button" class="btn manage-charts-btn" onclick="openManageChartsModal()"><svg class="icon"><use href="#i-pencil"/></svg>Manage charts</button>
             <button type="button" class="btn btn-primary" onclick="openManageChartsModal(true)"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
@@ -97,6 +98,30 @@
         </div>
     </div>
 
+    <!-- Alerts & notifications (static/alerts.js) -->
+    <div id="alertsModal" class="modal modal-wide alerts-modal" role="dialog" aria-modal="true" aria-labelledby="alerts-title">
+        <div class="modal-content alerts-panel">
+            <div class="modal-header">
+                <span class="icon-chip accent"><svg class="icon"><use href="#i-bell"/></svg></span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="alerts-title">Alerts &amp; notifications</span>
+                    <span class="modal-subtitle" id="alerts-subtitle">Threshold alerts on chart data, reboot alerts, and where they're sent</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-icon btn-sm" id="alerts-refresh" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('alertsModal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="settings-tabs alerts-tabs" role="tablist" id="alerts-tabs">
+                <button type="button" role="tab" data-tab="rules">Alerts</button>
+                <button type="button" role="tab" data-tab="channels">Channels</button>
+                <button type="button" role="tab" data-tab="system">System</button>
+                <button type="button" role="tab" data-tab="history">History</button>
+            </div>
+            <div class="alerts-banner" id="alerts-banner" hidden></div>
+            <div class="modal-body alerts-body" id="alerts-body"></div>
+            <div class="modal-footer alerts-footer" id="alerts-footer" hidden></div>
+        </div>
+    </div>
+
     <!-- Manage Charts Modal -->
     <div id="manage-charts-modal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="manage-charts-title">
         <div class="modal-content manage-charts-modal-content">
@@ -148,6 +173,8 @@
 {% endblock %}
 
 {% block scripts %}
+    {# alerts.js before charts.js: charts.js draws threshold lines from window.Alerts as soon as it boots #}
+    <script defer src="{{ versioned_static('alerts.js') }}"></script>
     <script defer src="{{ versioned_static('charts.js') }}"></script>
     <script defer src="{{ versioned_static('data-manager.js') }}"></script>
 {% endblock %}

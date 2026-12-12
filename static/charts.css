@@ -1627,3 +1627,571 @@ button.error-message {
     width: 12px;
     height: 12px;
 }
+
+/* ==========================================================================
+   Alerts & notifications dialog (static/alerts.js)
+   ========================================================================== */
+.alerts-modal .modal-content.alerts-panel {
+    max-width: 1040px;
+    height: min(88vh, 940px);
+}
+
+.alerts-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.alerts-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 20px 0;
+}
+
+.alerts-banner .callout,
+.alerts-body .callout {
+    align-items: center;
+}
+
+.alerts-banner .callout > span,
+.alerts-body .callout > span {
+    flex: 1;
+    min-width: 0;
+}
+
+.alerts-loading {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.alerts-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.alerts-toolbar .spacer,
+.alerts-footer .spacer {
+    flex: 1;
+}
+
+.alerts-intro {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 13px;
+    max-width: 640px;
+}
+
+.alert-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.alert-rule {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    padding: 14px 14px 14px 16px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+}
+
+.alert-rule[data-state="firing"] {
+    border-color: rgba(var(--bad-rgb), 0.45);
+    background: linear-gradient(90deg, rgba(var(--bad-rgb), 0.08), transparent 60%), var(--surface-2);
+}
+
+.alert-rule[data-state="disabled"] .alert-rule-main {
+    opacity: 0.6;
+}
+
+.alert-dot {
+    width: 10px;
+    height: 10px;
+    margin-top: 6px;
+    border-radius: 50%;
+    background: var(--text-3);
+}
+
+.alert-dot.ok { background: var(--ok); }
+.alert-dot.pending,
+.alert-dot.clearing { background: var(--warn); }
+.alert-dot.firing,
+.alert-dot.missing,
+.alert-dot.error {
+    background: var(--bad);
+    box-shadow: 0 0 0 4px rgba(var(--bad-rgb), 0.18);
+}
+.alert-dot.disabled { background: transparent; border: 2px solid var(--text-3); }
+
+.alert-dot.firing {
+    animation: alert-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes alert-pulse {
+    50% { box-shadow: 0 0 0 7px rgba(var(--bad-rgb), 0.05); }
+}
+
+.alert-rule-main {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.alert-rule-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.alert-rule-name {
+    font-weight: 640;
+    font-size: 14px;
+    letter-spacing: -0.005em;
+}
+
+.alert-rule-title .chip {
+    height: 20px;
+    font-size: 11px;
+}
+
+.alert-rule-sub {
+    color: var(--text-2);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+}
+
+.alert-series-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.alert-series {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12.5px;
+}
+
+.alert-series-name {
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.alert-series-val {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.alert-series .chip {
+    height: 18px;
+    font-size: 10.5px;
+}
+
+.alert-rule-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.channel-test-result:empty {
+    display: none;
+}
+
+.channel-test-result .callout {
+    margin-top: 2px;
+}
+
+@media (max-width: 600px) {
+    .alert-rule {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .alert-rule-actions {
+        grid-column: 2;
+        flex-wrap: wrap;
+    }
+}
+
+/* --- editor */
+.alert-back {
+    align-self: flex-start;
+}
+
+.icon.flip {
+    transform: scaleX(-1);
+}
+
+.alert-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 380px);
+    gap: 16px;
+    align-items: start;
+}
+
+.alert-editor-form {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+
+.alert-editor-side {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    position: sticky;
+    top: 0;
+    min-width: 0;
+}
+
+/* Phones: the plain-words sentence, then the form, then the backtest */
+@media (max-width: 860px) {
+    .alert-editor {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .alert-editor-side {
+        display: contents;
+    }
+
+    .alert-editor-side > :first-child {
+        order: -1;
+    }
+
+    .alert-editor-side > :last-child {
+        order: 1;
+    }
+}
+
+.alert-editor .field > .select,
+.alert-editor .field > .input {
+    max-width: 340px;
+}
+
+.alerts-body .field-row > .select {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 130px;
+}
+
+.alerts-body .ret-head .subtle {
+    font-size: 12.5px;
+    line-height: 1.45;
+    margin-top: 2px;
+}
+
+.alerts-body .delivery-section .field-inline > .input[type="url"] {
+    flex: 1 1 240px;
+    min-width: 0;
+    max-width: 420px;
+}
+
+.alert-side-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    background: var(--surface-sunken);
+}
+
+.alert-side-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-3);
+}
+
+.alert-sentence {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.55;
+}
+
+.alert-condition {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.alert-value {
+    width: 110px;
+}
+
+.alert-hysteresis {
+    width: 90px;
+}
+
+.alert-series-pick {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.alert-series-add {
+    max-width: 260px;
+}
+
+.alert-channel-pick {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.alert-channel-opt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+}
+
+/* --- preview + backtest */
+.alert-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: opacity 160ms;
+}
+
+.alert-preview.is-loading {
+    opacity: 0.55;
+}
+
+.preview-now {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.preview-now-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.preview-now-label {
+    color: var(--text-2);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.preview-now-row .chip {
+    height: 20px;
+    font-size: 11px;
+}
+
+.preview-verdict {
+    font-size: 13.5px;
+    line-height: 1.45;
+}
+
+.preview-verdict.is-noisy b {
+    color: var(--warn);
+}
+
+.preview-verdict.is-quiet b {
+    color: var(--ok);
+}
+
+.bt-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.bt-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.bt-label {
+    font-size: 11.5px;
+    color: var(--text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bt-track {
+    position: relative;
+    height: 14px;
+    border-radius: 4px;
+    background: rgba(var(--ok-rgb), 0.14);
+    overflow: hidden;
+}
+
+.bt-seg {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--bad);
+    border-radius: 2px;
+}
+
+.bt-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+}
+
+.preview-events {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+}
+
+.preview-events li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.preview-events .chip {
+    height: 18px;
+    font-size: 10.5px;
+    min-width: 62px;
+    justify-content: center;
+}
+
+/* --- channels */
+.channel-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.channel-help {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 13px;
+}
+
+.channel-steps {
+    margin: 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: var(--text-2);
+    line-height: 1.45;
+}
+
+.channel-subscribe {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.channel-subscribe code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--surface-3);
+    overflow-wrap: anywhere;
+}
+
+.alerts-body .field-inline > .subtle,
+.alerts-body .alert-condition .subtle {
+    font-size: 13px;
+}
+
+/* --- history */
+.alert-history .subtle {
+    font-size: 12px;
+}
+
+.alert-history-msg {
+    white-space: pre-line;
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+/* --- header button + chart bells */
+.alerts-btn .alerts-firing {
+    height: 18px;
+    min-width: 18px;
+    padding: 0 5px;
+    font-size: 11px;
+    margin-left: 2px;
+}
+
+.alerts-btn.is-firing > .icon {
+    color: var(--bad);
+}
+
+.chart-bell {
+    position: relative;
+}
+
+.chart-bell.has-rules > .icon {
+    color: var(--accent);
+}
+
+.chart-bell.is-firing > .icon {
+    color: var(--bad);
+    animation: bell-ring 2.4s ease-in-out infinite;
+    transform-origin: 50% 10%;
+}
+
+.chart-bell-count {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--bad);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+    pointer-events: none;
+}
+
+@keyframes bell-ring {
+    0%, 70%, 100% { transform: rotate(0); }
+    75% { transform: rotate(14deg); }
+    80% { transform: rotate(-12deg); }
+    85% { transform: rotate(8deg); }
+    90% { transform: rotate(-5deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chart-bell.is-firing > .icon,
+    .alert-dot.firing {
+        animation: none;
+    }
+}

@@ -1,0 +1,86 @@
+{
+  "_doc": [
+    "Notifications & alerts (notify/). Copy to config/notifications.json, which is gitignored because it holds",
+    "the ntfy topic and token. Usually you don't edit it by hand: Charts -> Alerts writes it. Hand edits apply",
+    "without a restart (the file is re-read when it changes). A broken item is kept, marked invalid in the UI",
+    "and skipped; a file that isn't valid JSON is reported and never overwritten.",
+    "",
+    "Durations are strings: \"90s\", \"10m\", \"1h\", \"1h30m\", \"1d\", or \"0\". A bare number counts as seconds.",
+    "",
+    "channels[]: where notifications go. type 'ntfy': server (default https://ntfy.sh), topic, token (optional,",
+    "  for a protected topic). Every notification goes to every enabled channel unless a rule names its own.",
+    "",
+    "rules[]: threshold alerts on chart data, one state per (rule, series).",
+    "  series            series ids (as on the Charts page); a rule on several series alerts per series",
+    "  condition         {op: above|below, value} (strictly greater / less), or {op: stale, after} = no data for that long",
+    "  smooth            {reduce: latest|avg|median|min|max, window}: compare a statistic over the window, not each",
+    "                    reading (latest must be at most 15 min old). Not used with stale.",
+    "  hold              how long the condition must last before notifying (rides out brief spikes)",
+    "  repeat            remind this often while it lasts; \"0\" = notify once",
+    "  notify_resolved   also notify when it clears",
+    "  clear_hold        how long it must stay clear before it counts as resolved (a relapse continues the alert)",
+    "  hysteresis        clear threshold margin: a 'below 34' rule with 1 clears above 35, so it can't flap",
+    "  priority          min|low|default|high|urgent",
+    "  channels          channel ids; [] = every enabled channel",
+    "",
+    "system: reboot_alert (an unexpected reboot: crash, power loss, or a reboot not from the dashboard's Restart",
+    "  host button), notify_dashboard_reboot (a quiet 'back online' after Restart host), crash_priority,",
+    "  reboot_priority.",
+    "settings: link_base (address a notification's tap opens; filled in from the browser when the first channel",
+    "  is saved), max_per_hour (flood guard), eval_interval (how often rules are checked, 10s..10m).",
+    "",
+    "Kill switch: COCKPIT_NOTIFICATIONS=0 in the environment evaluates and records everything but sends nothing."
+  ],
+  "channels": [
+    {
+      "id": "phone",
+      "type": "ntfy",
+      "name": "My phone",
+      "enabled": true,
+      "server": "https://ntfy.sh",
+      "topic": "cockpit-myhost-change-me",
+      "token": ""
+    }
+  ],
+  "rules": [
+    {
+      "id": "garage-freeze",
+      "name": "Garage freezing",
+      "enabled": true,
+      "series": ["garage_bme_temperature"],
+      "condition": {"op": "below", "value": 34},
+      "smooth": {"reduce": "avg", "window": "5m"},
+      "hold": "10m",
+      "repeat": "1h",
+      "notify_resolved": true,
+      "hysteresis": 1,
+      "clear_hold": "5m",
+      "priority": "high",
+      "channels": []
+    },
+    {
+      "id": "gateway-silent",
+      "name": "Gateway silent",
+      "enabled": true,
+      "series": ["garage_bme_temperature"],
+      "condition": {"op": "stale", "after": "30m"},
+      "hold": "0",
+      "repeat": "6h",
+      "notify_resolved": true,
+      "clear_hold": "0",
+      "priority": "default",
+      "channels": []
+    }
+  ],
+  "system": {
+    "reboot_alert": true,
+    "notify_dashboard_reboot": false,
+    "crash_priority": "high",
+    "reboot_priority": "default"
+  },
+  "settings": {
+    "link_base": "",
+    "max_per_hour": 30,
+    "eval_interval": "30s"
+  }
+}

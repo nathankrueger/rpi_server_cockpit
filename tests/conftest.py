@@ -75,3 +75,44 @@ def timeseries_env(timeseries_pkg, tmp_path, monkeypatch):
     app.before_request(reject_cross_site_writes)
     app.register_blueprint(ts_routes.timeseries_bp)
     return app.test_client(), db
+
+
+@pytest.fixture
+def notify_env(timeseries_pkg, tmp_path, monkeypatch):
+    """A NotifyService on temp files and a temp TimeseriesDB, installed as the
+    process-wide service (so the /api/notify/* routes use it), with a `fake`
+    channel type that records what it's asked to send. Nothing is started."""
+    from types import SimpleNamespace
+
+    from notify import channels as ch
+    from notify.core import NotifyService, set_service
+    from timeseries.db import TimeseriesDB
+
+    class FakeChannel(ch.Channel):
+        type = 'fake'
+        label = 'Fake'
+        fields = [ch.Field('target', 'Target', 'text', required=True),
+                  ch.Field('secret', 'Secret', 'secret')]
+        sent = []
+        fail = None   # set to a ChannelError to make sends fail
+
+        def summary(self):
+            return f"fake:{self.cfg.get('target')}"
+
+        def send(self, n, link=None):
+            if FakeChannel.fail:
+                raise FakeChannel.fail
+            FakeChannel.sent.append((dict(self.cfg), n, link))
+
+    monkeypatch.setitem(ch.CHANNEL_TYPES, 'fake', FakeChannel)
+    db = TimeseriesDB(str(tmp_path / 'ts.db'))
+    builtin = [{'id': 'cpu_temp', 'name': 'CPU Temperature', 'units': '°F'}]
+    renames = []
+    svc = NotifyService(str(tmp_path / 'notifications.json'), str(tmp_path / 'notify_state.json'),
+                        str(tmp_path / 'host_state.json'), db=lambda: db, builtin_meta=lambda: builtin,
+                        renames=lambda seq: [r for r in renames if r['seq'] > seq], sending_enabled=True)
+    set_service(svc)
+    try:
+        yield SimpleNamespace(svc=svc, db=db, renames=renames, builtin=builtin, path=tmp_path, fake=FakeChannel)
+    finally:
+        set_service(None)

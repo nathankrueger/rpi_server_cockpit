@@ -561,6 +561,21 @@ class TimeseriesDB:
         finally:
             conn.close()
 
+    def query_before(self, timeseries_id: str, before: float) -> Optional[Dict[str, Any]]:
+        """The last datapoint strictly before `before`, or None (one index probe).
+        The alert backtest starts from it: a series silent since before the
+        replayed range is already stale at its first tick."""
+        conn = self._get_connection()
+        try:
+            row = conn.execute('''
+                SELECT timestamp, value FROM timeseries_data
+                WHERE timeseries_id = ? AND timestamp < ?
+                ORDER BY timestamp DESC LIMIT 1
+            ''', (timeseries_id, before)).fetchone()
+            return {'timestamp': row['timestamp'], 'value': row['value']} if row else None
+        finally:
+            conn.close()
+
     def delete_old_data(self, timeseries_id: str, older_than: float):
         """
         Delete datapoints older than a given timestamp.

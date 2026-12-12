@@ -196,6 +196,8 @@
                     <span class="modal-title" id="server-title">{{ server_hostname or 'Server' }}</span>
                     <span class="modal-subtitle" id="server-subtitle">Server controls</span>
                 </div>
+                {# Reboot alerts live in Charts → Alerts → System; a header button so the dialog's height never changes #}
+                <button type="button" class="btn btn-ghost btn-icon btn-sm" id="srv-alerts-btn" title="Reboot alerts &amp; notifications" aria-label="Reboot alerts and notifications"><svg class="icon"><use href="#i-bell"/></svg></button>
                 <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('serverModal')"><svg class="icon"><use href="#i-x"/></svg></button>
             </div>
             <div class="modal-body">

@@ -26,6 +26,7 @@ let chartUpdateInProgress = false; // Guard against concurrent requests
 let chartUpdateQueued = null;      // an update requested mid-flight runs right after (null | {autoUpdate, quiet})
 let activeRangeSeconds = null;     // quick range in effect (null = custom range)
 let chartLayout = null;            // widget sizes (static/layout.js)
+let alertRules = [];               // alert rules + live state (Alerts.onChange): threshold lines, bells
 
 const DEFAULT_CHART_HEIGHT = 400;
 
@@ -88,6 +89,18 @@ async function initCharts() {
 
     watchResolution(container);
 
+    // Alert rules draw threshold lines and bells. They arrive as boot data, so
+    // this is normally instant; it's optional, so a slow or failed fetch only
+    // means the lines appear a moment later (or not at all). charts.html loads
+    // alerts.js before this script: with boot data every fetch above resolves
+    // at once, so this can run before a later deferred script has.
+    if (window.Alerts) {
+        await Promise.race([Alerts.refreshSummary(), new Promise(resolve => setTimeout(resolve, 300))]);
+        Alerts.onChange(onAlertsSummary);
+        openAlertsFromHash();
+        window.addEventListener('hashchange', openAlertsFromHash);
+    }
+
     // Initial chart update (autoUpdate=true to set end time to now)
     await updateCharts(true);
 }
@@ -97,6 +110,7 @@ async function initCharts() {
 // every interval).
 function liveTick() {
     updateCharts(true, { quiet: true });
+    if (window.Alerts) Alerts.refreshSummary();
 }
 
 // ------------------------------------------------------------ resolution
@@ -525,7 +539,123 @@ function buildChartConfig(chartConfig, seriesDataList) {
     layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false, showspikes: true, spikemode: 'across', spikecolor: C.cssVar('--border-strong'), spikethickness: 1, spikedash: 'solid' });
     layout.yaxis = Object.assign(theme.yaxis, { title: { text: yAxisTitle, font: theme.yaxis.title.font }, fixedrange: false });
     layout.legend = Object.assign(theme.legend, { orientation: 'h', x: 0, y: -0.14, xanchor: 'left', yanchor: 'top' });
-    return { traces, layout };
+    const overlay = thresholdOverlay(chartConfig, seriesDataList);
+    layout.shapes = overlay.shapes;
+    layout.annotations = overlay.annotations;
+    return { traces, layout, alertSig: overlay.sig };
+}
+
+// ------------------------------------------------------------ alerts
+function isFiringState(state) {
+    return state === 'firing' || state === 'clearing';
+}
+
+/** Rules watching any of this chart's series (enabled or not, valid only). */
+function rulesForChart(config) {
+    const ids = new Set(config.seriesIds);
+    return alertRules.filter(r => !r.error && (r.series || []).some(id => ids.has(id)));
+}
+
+/**
+ * Dashed threshold lines for the above/below rules on this chart's series, in
+ * the series' color, red while firing. A line far outside the data isn't
+ * drawn: shapes count toward the y autorange, and a freezer chart squashed
+ * flat to show a line at 90 reads worse than no line (the bell still shows the
+ * rule). `sig` lets a rules refresh skip charts whose lines didn't change.
+ */
+function thresholdOverlay(config, seriesDataList) {
+    const shapes = [];
+    const annotations = [];
+    let lo = Infinity;
+    let hi = -Infinity;
+    seriesDataList.forEach(ts => ts.data.forEach(p => {
+        if (typeof p.value === 'number') {
+            if (p.value < lo) lo = p.value;
+            if (p.value > hi) hi = p.value;
+        }
+    }));
+    if (!(hi >= lo)) return { shapes, annotations, sig: '' };
+    const slack = Math.max((hi - lo) * 0.25, Math.abs(hi) * 0.02, 0.5);
+    const shown = new Set(seriesDataList.map(ts => ts.id));
+    const lines = new Map(); // "op:value" -> {op, value, color, firing}
+    rulesForChart(config).forEach(r => {
+        const c = r.condition || {};
+        if (r.enabled === false || (c.op !== 'above' && c.op !== 'below') || typeof c.value !== 'number') return;
+        if (c.value < lo - slack || c.value > hi + slack) return;
+        (r.series || []).filter(id => shown.has(id)).forEach(id => {
+            const key = `${c.op}:${c.value}`;
+            const firing = isFiringState(((r.status || {})[id] || {}).state);
+            const line = lines.get(key);
+            if (!line) lines.set(key, { op: c.op, value: c.value, color: seriesColor(config, id), firing });
+            else if (firing) line.firing = true;
+        });
+    });
+    const bad = C.cssVar('--bad');
+    lines.forEach(line => {
+        const color = line.firing ? bad : line.color;
+        shapes.push({
+            type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: line.value, y1: line.value,
+            line: { color, width: line.firing ? 2 : 1.5, dash: 'dash' }, layer: 'below',
+        });
+        annotations.push({
+            xref: 'paper', x: 1, xanchor: 'right', yref: 'y', y: line.value,
+            yanchor: line.op === 'below' ? 'top' : 'bottom', showarrow: false,
+            text: `${line.op === 'below' ? '&lt;' : '&gt;'} ${+line.value.toFixed(4)}`,
+            font: { size: 10.5, color }, bgcolor: 'rgba(0,0,0,0)',
+        });
+    });
+    const sig = [...lines.values()].map(l => `${l.op}${l.value}${l.firing ? '!' : ''}${l.color}`).sort().join('|');
+    return { shapes, annotations, sig };
+}
+
+/** The chart header's bell: accent when the chart has alerts, red + count while any fires. */
+function updateChartBell(config) {
+    const wrapper = chartWrapperFor(config.id);
+    const bell = wrapper && wrapper.querySelector('.chart-bell');
+    if (!bell) return;
+    const ids = new Set(config.seriesIds);
+    const rules = rulesForChart(config).filter(r => r.enabled !== false);
+    const firing = rules.filter(r => Object.keys(r.status || {}).some(id => ids.has(id) && isFiringState(r.status[id].state)));
+    bell.classList.toggle('has-rules', rules.length > 0);
+    bell.classList.toggle('is-firing', firing.length > 0);
+    const count = bell.querySelector('.chart-bell-count');
+    count.hidden = !firing.length;
+    count.textContent = firing.length ? String(firing.length) : '';
+    bell.title = firing.length ? `Firing: ${firing.map(r => r.name || r.id).join(', ')}`
+        : rules.length ? `${plural(rules.length, 'alert')} on this chart` : 'Add an alert for this chart';
+    bell.setAttribute('aria-label', bell.title);
+}
+
+function openChartAlerts(chartId) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    if (!config || !window.Alerts) return;
+    const latest = {};
+    config.seriesIds.forEach(id => {
+        const ts = lastDataBySeriesId[id];
+        if (ts && ts.data.length) latest[id] = ts.data[ts.data.length - 1].value;
+    });
+    Alerts.openForChart({ name: config.name, seriesIds: config.seriesIds.slice(), latest });
+}
+
+// Rules changed (dialog edit, Live tick): repaint bells, and redraw only the
+// charts whose threshold lines changed.
+function onAlertsSummary(summary) {
+    alertRules = (summary && summary.rules) || [];
+    chartConfigs.forEach(config => {
+        updateChartBell(config);
+        const plotDiv = chartPlotFor(config.id);
+        if (!plotDiv || plotDiv.dataset.plotted !== '1' || config.collapsed) return;
+        if (chartSorter && chartSorter.isDragging()) return; // the drop re-renders
+        const sig = thresholdOverlay(config, seriesDataFor(config, lastDataBySeriesId)).sig;
+        if (sig !== (plotDiv.dataset.alertSig || '')) plotChart(config, lastDataBySeriesId);
+    });
+}
+
+// /charts#alerts (palette or Server dialog on another page, a notification's
+// link) opens the dialog; #alerts/channels etc. picks the tab.
+function openAlertsFromHash() {
+    const m = /^#alerts(?:\/(rules|channels|system|history))?$/.exec(location.hash);
+    if (m && window.Alerts) Alerts.open(m[1] || 'rules');
 }
 
 // Track current chart IDs (in DOM order) for detecting structure changes
@@ -571,7 +701,8 @@ function plotChart(config, dataBySeriesId) {
         return;
     }
     const series = seriesDataFor(config, dataBySeriesId);
-    const { traces, layout } = buildChartConfig(config, series);
+    const { traces, layout, alertSig } = buildChartConfig(config, series);
+    plotDiv.dataset.alertSig = alertSig;
     if (plotDiv.dataset.plotted === '1') {
         Plotly.react(plotDiv, traces, layout);
     } else {
@@ -635,6 +766,8 @@ function createChartElement(config) {
 
     const actions = h('div.chart-actions',
         h('span.chart-meta.tnum'),
+        window.Alerts ? h('button.btn.btn-ghost.btn-icon.btn-sm.chart-bell', { type: 'button', title: 'Add an alert for this chart', 'aria-label': 'Add an alert for this chart', onclick: () => openChartAlerts(config.id) },
+            icon('bell'), h('span.chart-bell-count.tnum', { hidden: true })) : null,
         h('button.btn.btn-ghost.btn-icon.btn-sm.edit-chart-btn', { type: 'button', title: 'Edit chart: name, series, colors', 'aria-label': 'Edit chart', onclick: () => openManageChartsModal(false, config.id) }, icon('pencil')),
         h('button.btn.btn-ghost.btn-icon.btn-sm', { type: 'button', title: 'Download CSV', 'aria-label': 'Download CSV', onclick: () => downloadChartCsv(config.id) }, icon('download')),
         h('button.btn.btn-ghost.btn-icon.btn-sm.fullscreen-btn', { type: 'button', title: 'Fullscreen', 'aria-label': 'Fullscreen', onclick: () => toggleFullscreen(wrapper) }, icon('maximize')));
@@ -712,6 +845,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
             const title = wrapper.querySelector('.chart-title');
             if (title && title.textContent !== config.name) title.textContent = config.name;
             setCollapsedClass(wrapper, config.collapsed);
+            updateChartBell(config);
             plotChart(config, dataBySeriesId);
         });
     } else {
@@ -730,6 +864,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
         currentChartIds = newIds;
 
         activeConfigs.forEach(config => container.appendChild(createChartElement(config)));
+        activeConfigs.forEach(updateChartBell);
         if (chartLayout) chartLayout.apply();
         activeConfigs.forEach(config => plotChart(config, dataBySeriesId));
         container.style.minHeight = '';

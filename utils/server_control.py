@@ -130,5 +130,12 @@ def schedule_restart():
 
 
 def schedule_reboot():
+    # Note that this reboot was asked for, so the next boot doesn't report it
+    # as unexpected (notify/host_state.py). Never blocks the reboot.
+    try:
+        from notify import host_state
+        host_state.mark_reboot_requested()
+    except Exception as e:
+        print(f'Could not record the reboot request: {e}')
     # /sbin/reboot exactly: it's the path the documented sudoers rule allows
     _spawn_later(['sudo', '-n', '/sbin/reboot'])

@@ -1612,6 +1612,8 @@
             if (u) u.addEventListener('click', () => restart(true));
             const b = $('srv-reboot-btn');
             if (b) b.addEventListener('click', reboot);
+            const a = $('srv-alerts-btn');
+            if (a) a.addEventListener('click', () => openAlerts('system'));
         }
 
         return { open, restart, reboot, wire, loadInfo };
@@ -1656,7 +1658,31 @@
             { group: 'Server', title: 'Update & restart webserver', icon: 'download', keywords: 'git pull upgrade', run: () => server.restart(true) },
             { group: 'Server', title: 'Restart host…', icon: 'power', danger: true, keywords: 'reboot pi', run: () => server.reboot() },
             { group: 'Server', title: 'Server info & updates', icon: 'server', keywords: 'version commit uptime', run: () => server.open() },
+            // The Charts page registers the full Alerts set (static/alerts.js); elsewhere these lead there
+            ...(window.Alerts ? [] : [
+                { group: 'Alerts', title: 'Alerts & notifications', icon: 'bell', keywords: 'threshold ntfy notify reboot', run: go('/charts#alerts') },
+                { group: 'Alerts', title: 'Pause notifications for 1 hour', icon: 'bell-off', keywords: 'mute silence maintenance', run: pauseNotifications },
+            ]),
         ];
+    }
+
+    /** Alerts & notifications (static/alerts.js) live on Charts; other pages link there. */
+    function openAlerts(tab) {
+        if (window.Alerts) {
+            closeModal('serverModal');
+            window.Alerts.open(tab);
+        } else {
+            location.href = `/charts#alerts${tab ? '/' + tab : ''}`;
+        }
+    }
+
+    async function pauseNotifications() {
+        try {
+            const res = await postJSON('/api/notify/mute', { minutes: 60 }, 10000);
+            toast(`Notifications paused until ${formatClock(res.muted_until * 1000)}`, 'success');
+        } catch (e) {
+            toast(`Couldn’t pause notifications: ${e.message}`, 'error', 8000);
+        }
     }
 
     function buildPalette() {
