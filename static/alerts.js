@@ -1039,9 +1039,25 @@
     }
 
     // ------------------------------------------------------------ history
+    // Delivered is the normal case, so its chip stays neutral: color is kept for
+    // the message's level (the dot and label) and for delivery problems.
     const RESULT = {
-        delivered: ['ok', 'delivered'], queued: ['', 'queued'], retrying: ['warn', 'retrying'], failed: ['bad', 'failed'],
+        delivered: ['', 'delivered'], queued: ['', 'queued'], retrying: ['warn', 'retrying'], failed: ['bad', 'failed'],
     };
+    // Each level its own color and icon, so a timeline of mostly tests and
+    // resolves still shows the one critical alert at a glance
+    const LEVEL = {
+        critical: ['Critical', 'alert-circle'],
+        warning: ['Warning', 'alert-triangle'],
+        ok: ['Resolved', 'check-circle'],
+        info: ['Info', 'info'],
+        test: ['Test', 'bell'],
+    };
+
+    function levelOf(e) {
+        if (e.source === 'test') return 'test';
+        return LEVEL[e.severity] ? e.severity : 'info';
+    }
     const OVERALL = {
         muted: ['', 'paused'], rate_limited: ['warn', 'held: too many'], disabled: ['', 'sending off'], no_channels: ['warn', 'no channel'],
     };
@@ -1058,10 +1074,13 @@
         const list = h('ol.timeline.alert-history');
         hist.forEach(e => {
             const failed = Object.values(e.results || {}).filter(r => r.error && r.status !== 'delivered');
-            const dotIcon = e.severity === 'ok' ? 'check-circle' : e.severity === 'critical' ? 'alert-circle' : e.source === 'test' ? 'bell' : e.source === 'system' ? 'power' : 'alert-triangle';
-            const tone = e.status === 'delivered' ? 'done' : (e.status === 'failed' || e.status === 'partial') ? 'failed' : '';
-            list.appendChild(h('li.timeline-item',
-                h('span', { class: `timeline-dot ${tone}` }, icon(dotIcon)),
+            const level = levelOf(e);
+            const [levelLabel, levelIcon] = LEVEL[level];
+            const label = level === 'ok' && e.source !== 'alert' ? 'OK' : levelLabel;
+            const meta = [fmtWhen(e.at), level === 'test' ? '' : e.source === 'alert' ? 'alert' : 'system',
+                e.priority !== 'default' ? `${e.priority} priority` : ''].filter(Boolean).join(' · ');
+            list.appendChild(h('li', { class: `timeline-item hist-item lvl-${level}`, dataset: { level } },
+                h('span', { class: `timeline-dot lvl-${level}`, title: label }, icon(levelIcon)),
                 h('div.timeline-body',
                     h('div.timeline-title', h('span', { text: e.title }),
                         OVERALL[e.status] ? h('span', { class: `chip ${OVERALL[e.status][0]}` }, OVERALL[e.status][1]) : null,
@@ -1070,7 +1089,7 @@
                             return h('span', { class: `chip ${tone2}`, title: e.results[cid].error || '' }, `${names[cid] || cid}: ${label}`);
                         })),
                     h('div.alert-history-msg', { text: e.message }),
-                    h('div.subtle.tnum', { text: [fmtWhen(e.at), e.source === 'alert' ? 'alert' : e.source === 'test' ? 'test' : 'system', e.priority !== 'default' ? `${e.priority} priority` : ''].filter(Boolean).join(' · ') }),
+                    h('div.hist-meta.tnum', h('span', { class: `hist-level lvl-${level}`, text: label }), h('span.subtle', { text: ` · ${meta}` })),
                     failed.map(r => h('div.timeline-error', { text: r.error })))));
         });
         body.appendChild(list);

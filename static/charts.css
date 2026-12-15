@@ -2126,9 +2126,42 @@ button.error-message {
     font-size: 13px;
 }
 
-/* --- history */
+/* --- history: one color per message level (dot, icon and label) */
 .alert-history .subtle {
     font-size: 12px;
+}
+
+.hist-meta {
+    font-size: 12px;
+}
+
+.hist-level {
+    font-weight: 650;
+    color: var(--lvl);
+}
+
+.timeline-dot[class*="lvl-"] {
+    color: var(--lvl);
+    background: rgba(var(--lvl-rgb), 0.12);
+    border-color: rgba(var(--lvl-rgb), 0.4);
+}
+
+.lvl-critical { --lvl: var(--bad); --lvl-rgb: var(--bad-rgb); }
+.lvl-warning { --lvl: var(--warn); --lvl-rgb: var(--warn-rgb); }
+.lvl-ok { --lvl: var(--ok); --lvl-rgb: var(--ok-rgb); }
+.lvl-info { --lvl: var(--info); --lvl-rgb: var(--info-rgb); }
+.lvl-test { --lvl: var(--text-3); --lvl-rgb: 128, 128, 128; }
+
+/* Critical alerts also tint their row, so they stand out in a long list */
+.hist-item > .timeline-body {
+    flex: 1 1 auto;
+}
+
+.hist-item.lvl-critical > .timeline-body {
+    margin: -4px 0 0 -6px;
+    padding: 8px 10px 8px 6px;
+    border-radius: var(--radius-sm);
+    background: rgba(var(--bad-rgb), 0.06);
 }
 
 .alert-history-msg {

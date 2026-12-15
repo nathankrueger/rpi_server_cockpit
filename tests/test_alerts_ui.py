@@ -63,7 +63,15 @@ STUB = """
     settings: {link_base: '', max_per_hour: 30, eval_interval: '30s'},
     history: [{id: 'h1', at: now() - 3600, title: 'Garage freezing', message: 'Garage Temperature below 34 °F\\ntesthost',
       priority: 'high', severity: 'critical', source: 'alert', status: 'partial',
-      results: {phone: {status: 'delivered'}, mail: {status: 'failed', error: 'ntfy: unauthorized (HTTP 401)'}}}],
+      results: {phone: {status: 'delivered'}, mail: {status: 'failed', error: 'ntfy: unauthorized (HTTP 401)'}}},
+      {id: 'h2', at: now() - 3500, title: 'Resolved: Garage freezing', message: 'Back to normal\\ntesthost', priority: 'low',
+        severity: 'ok', source: 'alert', status: 'delivered', results: {phone: {status: 'delivered'}}},
+      {id: 'h3', at: now() - 3400, title: 'Gateway silent', message: 'no data\\ntesthost', priority: 'default',
+        severity: 'warning', source: 'alert', status: 'delivered', results: {phone: {status: 'delivered'}}},
+      {id: 'h4', at: now() - 3300, title: 'testhost rebooted', message: 'Clean shutdown\\ntesthost', priority: 'low',
+        severity: 'info', source: 'system', status: 'delivered', results: {phone: {status: 'delivered'}}},
+      {id: 'h5', at: now() - 3200, title: 'Test from testhost', message: 'If you can read this', priority: 'default',
+        severity: 'info', source: 'test', status: 'delivered', results: {phone: {status: 'delivered'}}}],
   };
   window.__req = [];
   window.fetch = function (url, opts) {
@@ -321,6 +329,18 @@ check('resume', $('#alerts-banner').hidden);
 $('#alerts-tabs [data-tab="history"]').click();
 const item = $('.alert-history .timeline-item');
 check('history lists each channel’s result', /phone: delivered/.test(item.textContent) && /unauthorized \(HTTP 401\)/.test(item.textContent));
+const items = $$('.alert-history .timeline-item');
+check('each level is labelled', items.map(i => i.querySelector('.hist-level').textContent).join() === 'Critical,Resolved,Warning,Info,Test',
+  items.map(i => i.querySelector('.hist-level').textContent));
+const dotColors = items.map(i => getComputedStyle(i.querySelector('.timeline-dot')).color);
+check('each level has its own color', new Set(dotColors).size === 5, dotColors);
+check('critical is red, resolved green', dotColors[0] === getComputedStyle($('.hist-level.lvl-critical')).color
+  && /248, 113, 113|rgb\(2[0-9]{2}, 1[0-9]{2}, 1[0-9]{2}\)/.test(dotColors[0]) && dotColors[1] !== dotColors[0], dotColors);
+const chipOf = (i, re) => Array.from(i.querySelectorAll('.chip')).find(c => re.test(c.textContent));
+check('a delivered chip stays neutral; a failure is red', !chipOf(items[0], /phone: delivered/).classList.contains('ok')
+  && chipOf(items[0], /mail: failed/).classList.contains('bad'));
+check('a test isn’t labelled with its source twice', !/· test/.test(items[4].querySelector('.hist-meta').textContent),
+  items[4].querySelector('.hist-meta').textContent);
 check('no stray null/undefined anywhere in the dialog', !/\bnull\b|undefined/.test($('#alertsModal').textContent));
 
 // --- the #alerts hash opens the dialog (palette / Server dialog on other pages, notification links)
