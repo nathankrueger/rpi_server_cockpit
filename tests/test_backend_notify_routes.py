@@ -86,6 +86,8 @@ def test_test_send_draft_or_saved(api):
     assert r.get_json() == {'success': True, 'ok': True}
     (cfg, n, link), = env.fake.sent
     assert n.source == 'test' and n.title.startswith('Test from ') and '“F” works' in n.message
+    # High: ntfy.sh only wakes a locked Android phone for priority >= 4
+    assert n.priority == 'high'
     # a saved channel's secret is used when the draft leaves it blank
     saved = client.post('/api/notify/channels', json={'type': 'fake', 'name': 'G', 'target': 'y', 'secret': 's3'}).get_json()['channel']
     client.post('/api/notify/channels/test', json={'channel': {'id': saved['id'], 'type': 'fake', 'name': 'G', 'target': 'z', 'secret': ''}})

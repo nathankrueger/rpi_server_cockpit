@@ -149,6 +149,9 @@ class NtfyChannel(Channel):
         'Install the ntfy app (App Store or Google Play).',
         'In the app, tap + and subscribe to the topic below. For a server other than ntfy.sh, turn on "Use another server" and enter it.',
         'On ntfy.sh anyone who knows a topic can read it, so keep the topic unguessable (or protect it with an access token).',
+        'Android: open the topic, tap ⋮ → "Enable instant delivery", and let ntfy run without battery optimization '
+        '(the app offers "Fix now"). Without that, Android holds Normal and Low messages until the phone is next '
+        'used; only High and Urgent wake a locked phone.',
     ]
     fields = [
         Field('server', 'Server', 'url', required=True, default='https://ntfy.sh',

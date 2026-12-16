@@ -247,6 +247,13 @@ check('stale previews send no smoothing', !('smooth' in last('/api/notify/rules/
   && last('/api/notify/rules/preview').body.rule.condition.after === '30m');
 $('.alert-condition .segmented button[data-value="above"]').click();
 
+const prioSeg = $('.segmented[aria-label="Priority"]');
+const prioHint = () => $('.priority-hint').textContent;
+check('Normal warns that Android may hold it', /Android/.test(prioHint()), prioHint());
+prioSeg.querySelector('button[data-value="high"]').click();
+check('High says it wakes the phone', /Wakes a locked phone/.test(prioHint()), prioHint());
+prioSeg.querySelector('button[data-value="default"]').click();
+
 check('a blank name suggests one', $('input[aria-label="Alert name"]').placeholder === 'CPU Usage above 28%', $('input[aria-label="Alert name"]').placeholder);
 btn(/Create alert/, $('#alerts-footer')).click();
 await until(() => req('/api/notify/rules', 'POST').length);
@@ -308,7 +315,8 @@ check('the form comes from the type schema', $('.channel-form input[data-field="
   && $('.channel-form input[data-field="token"]').type === 'password');
 check('a random, unguessable topic is suggested', /^cockpit-testhost-[a-z0-9]{8}$/.test(topic.value), topic.value);
 check('setup help says where to subscribe', $('.channel-subscribe code').textContent === topic.value
-  && $('.channel-subscribe a').href === 'https://ntfy.sh/' + topic.value && $$('.channel-steps li').length === 3);
+  && $('.channel-subscribe a').href === 'https://ntfy.sh/' + topic.value && $$('.channel-steps li').length === 4);
+check('setup help tells Android to turn on instant delivery', /Enable instant delivery/.test($$('.channel-steps li')[3].textContent));
 const nm = $('.channel-form input[aria-label="Name"]');
 nm.value = 'My phone';
 nm.dispatchEvent(new Event('input'));
@@ -330,6 +338,8 @@ check('the subtitle names the channel', /sending to My phone/.test($('#alerts-su
 
 // --- system: reboot switch, pause
 $('#alerts-tabs [data-tab="system"]').click();
+check('reboot and service priorities say what wakes Android', $$('.reboot-section .priority-note, .services-section .priority-note').length === 2
+  && /High and Urgent wake a locked Android phone/.test($('.reboot-section .priority-note').textContent));
 check('last reboot is explained', /no clean shutdown/.test($('.reboot-section').textContent));
 $('.reboot-section .switch').click();
 await until(() => req('/api/notify/system', 'PUT').length);

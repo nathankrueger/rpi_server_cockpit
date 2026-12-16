@@ -221,9 +221,13 @@ def test_channel():
     except (ConfigError, StoreError) as e:
         return _err(e)
     host = socket.gethostname()
+    # High, not default: ntfy.sh asks Firebase to wake an Android phone only for
+    # priority >= 4, and holds anything lower until the phone is next used. A
+    # test at default "worked" on iOS and in the Android app but never reached a
+    # locked Android phone, which is the case a test is for.
     n = Notification(title=f'Test from {host}',
                      message=f'If you can read this, “{cfg["name"]}” works. Alerts from {host} will arrive here.',
-                     priority='default', severity='info', source='test', key='test', click_path='/charts#alerts')
+                     priority='high', severity='info', source='test', key='test', click_path='/charts#alerts')
     result = service().dispatcher.send_now(cfg, n)
     return jsonify({'success': result['ok'], **result})
 

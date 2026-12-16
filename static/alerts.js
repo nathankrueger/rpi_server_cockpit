@@ -34,12 +34,17 @@
     const CLEAR = [['0', 'Immediately'], ['1m', '1 minute'], ['5m', '5 minutes'], ['15m', '15 minutes'], ['30m', '30 minutes'], ['1h', '1 hour']];
     const REDUCE = [['latest', 'Latest reading'], ['avg', 'Average'], ['median', 'Median'], ['min', 'Lowest'], ['max', 'Highest']];
     const PRIORITY = [['low', 'Low'], ['default', 'Normal'], ['high', 'High'], ['urgent', 'Urgent']];
+    // ntfy.sh asks Firebase to wake an Android phone only at High and above;
+    // lower levels wait until the phone is next used (unless the ntfy app has
+    // instant delivery on). iOS delivers every level at once.
+    const ANDROID_WAITS = 'A locked Android phone may not see it until it’s next used.';
     const PRIORITY_HINT = {
-        low: 'Delivered quietly, no sound.',
-        default: 'A normal notification.',
-        high: 'Long vibration; stands out on the lock screen.',
+        low: `Delivered quietly, no sound. ${ANDROID_WAITS}`,
+        default: `A normal notification. ${ANDROID_WAITS}`,
+        high: 'Wakes a locked phone; long vibration, stands out on the lock screen.',
         urgent: 'The most insistent: breaks through on Android; marked time-sensitive on iOS.',
     };
+    const PRIORITY_NOTE = 'High and Urgent wake a locked Android phone; Normal and Low can wait until it’s next used.';
     const STATE = {
         firing: ['Firing', 'bad'], clearing: ['Clearing', 'warn'], pending: ['Pending', 'warn'], ok: ['OK', 'ok'],
         no_data: ['No recent data', ''], missing: ['Series not found', 'bad'], disabled: ['Off', ''], error: ['Invalid', 'bad'],
@@ -640,7 +645,7 @@
         });
 
         // --- delivery
-        const prioHint = h('div.hint', { text: PRIORITY_HINT[f.priority] || '' });
+        const prioHint = h('div.hint.priority-hint', { text: PRIORITY_HINT[f.priority] || '' });
         const prioSeg = segmented(PRIORITY, f.priority, (v) => { f.priority = v; prioHint.textContent = PRIORITY_HINT[v]; }, 'Priority');
         const enabledChannels = ov.channels.filter(c => !c.error);
         let channelsCtl;
@@ -1006,6 +1011,7 @@
                 s.reboot_alert, (on, sw) => putSystem({ reboot_alert: on }, sw)),
             prioSel('crash_priority', 'Crash or power loss'),
             prioSel('reboot_priority', 'Clean reboot, not from the dashboard'),
+            h('div.hint.priority-note', { text: PRIORITY_NOTE }),
             switchRow('Also after Restart host from the dashboard', 'A low-priority “back online” once it’s up again.',
                 s.notify_dashboard_reboot, (on, sw) => putSystem({ notify_dashboard_reboot: on }, sw))));
 
@@ -1121,7 +1127,8 @@
                 switchRow('Notify when it’s running again', 'After an outage that was reported.', s.notify_recovered,
                     (on, sw) => putServices({ notify_recovered: on }, sw)),
                 prio('priority', 'Down'),
-                prio('crash_priority', 'Restarted on its own')),
+                prio('crash_priority', 'Restarted on its own'),
+                h('div.hint.priority-note', { text: PRIORITY_NOTE })),
             watched || s.dashboard ? null : h('div.hint', { text: 'Nothing is watched.' }));
     }
 
