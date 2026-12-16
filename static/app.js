@@ -1661,6 +1661,7 @@
             // The Charts page registers the full Alerts set (static/alerts.js); elsewhere these lead there
             ...(window.Alerts ? [] : [
                 { group: 'Alerts', title: 'Alerts & notifications', icon: 'bell', keywords: 'threshold ntfy notify reboot', run: go('/charts#alerts') },
+                { group: 'Alerts', title: 'Service alerts', icon: 'server', keywords: 'down crash restart systemd watch dashboard', run: go('/charts#alerts/system') },
                 { group: 'Alerts', title: 'Pause notifications for 1 hour', icon: 'bell-off', keywords: 'mute silence maintenance', run: pauseNotifications },
             ]),
         ];

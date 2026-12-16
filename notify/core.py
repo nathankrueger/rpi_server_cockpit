@@ -4,7 +4,8 @@
     state   StateStore    notify_state.json           (what the server remembers)
     dispatcher            outbox → channels            (notify/dispatcher.py)
     engine                threshold rules              (notify/alerts.py)
-    system                reboot detection + heartbeat (notify/system.py)
+    services              service down / restart alerts (notify/services.py)
+    system                reboot detection, dashboard restarts, heartbeat (notify/system.py)
 
 Data access goes through injectable callables (db / meta / renames), so tests
 run the whole thing against a temp TimeseriesDB, and importing this module
@@ -19,6 +20,7 @@ from . import host_state
 from .alerts import STATE_RANK, AlertEngine, RuleError, backtest, compile_rule, compute_reading, enters
 from .channels import channel_types, redact
 from .dispatcher import Dispatcher
+from .services import ServiceWatcher
 from .store import ConfigStore, StateStore
 from .system import SystemMonitor
 
@@ -48,11 +50,12 @@ def _default_renames(seq):
 
 class NotifyService:
     def __init__(self, config_path=None, state_path=None, host_state_path=None, *,
-                 db=None, builtin_meta=None, renames=None, sending_enabled=None):
+                 db=None, builtin_meta=None, renames=None, sending_enabled=None, watcher=None):
         self.config = ConfigStore(config_path)
         self.state = StateStore(state_path)
         self.dispatcher = Dispatcher(self, enabled=sending_enabled)
         self.engine = AlertEngine(self)
+        self.services = ServiceWatcher(self, **(watcher or {}))
         self.system = SystemMonitor(self, host_state_path)
         self.host_state_path = host_state_path
         self._db = db or _default_db
@@ -138,6 +141,7 @@ class NotifyService:
             'channels': self.channels_view(),
             'channel_types': channel_types(),
             'system': cfg['system'],
+            'services': self.services.view(),
             'settings': {k: v for k, v in cfg['settings'].items() if k != 'eval_interval_s'},
             'errors': cfg['errors'],
             'muted_until': self.muted_until(),
@@ -182,7 +186,10 @@ class NotifyService:
         if self._started:
             return
         self._started = True
-        atexit.register(host_state.mark_clean_stop, self.host_state_path)
+        # Under gunicorn only the master marks a clean stop (gunicorn.conf.py
+        # on_exit): a worker gunicorn kills for hanging also runs atexit.
+        if not host_state.is_gunicorn_worker():
+            atexit.register(host_state.mark_clean_stop, self.host_state_path)
 
         def delayed(fn):
             def run():
@@ -192,6 +199,7 @@ class NotifyService:
 
         for name, target in (('Notification Dispatcher', self.dispatcher.run_forever),
                              ('Alert Engine', delayed(self.engine.run_forever)),
+                             ('Service Watcher', self.services.run_forever),
                              ('Host State Monitor', self.system.run_forever)):
             threading.Thread(target=target, daemon=True, name=name).start()
             print(f'Started background thread: {name}')

@@ -126,6 +126,13 @@ def _spawn_later(command):
 
 
 def schedule_restart():
+    # Recorded so a restart that doesn't stop cleanly still isn't reported as
+    # an unexpected one (notify/host_state.py). Never blocks the restart.
+    try:
+        from notify import host_state
+        host_state.mark_restart_requested()
+    except Exception as e:
+        print(f'Could not record the restart request: {e}')
     _spawn_later(['sudo', '-n', 'systemctl', 'restart', SERVICE_UNIT])
 
 

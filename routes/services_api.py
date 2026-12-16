@@ -2,6 +2,7 @@
 from flask import Blueprint, jsonify, request
 
 from config_loader import get_all_services, get_service_config
+from notify import note_service_request
 from app_state import service_status_lock, service_status_cache
 from utils import control_service, get_service_logs
 from utils.subprocess_helper import run as subprocess_run
@@ -106,6 +107,8 @@ def control(service):
     if not service_config:
         return jsonify({'success': False, 'error': 'Invalid service'}), 400
 
+    # Asked for: a watched service stopping now isn't news (notify/services.py)
+    note_service_request(service, action)
     success, error = control_service(
         service_config['service_name'],
         action,

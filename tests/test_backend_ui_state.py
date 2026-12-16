@@ -93,6 +93,7 @@ SubState=running
 MainPID=0
 NRestarts=2
 ActiveEnterTimestampMonotonic=5000000
+Result=success
 
 Id=b.service
 LoadState=loaded
@@ -101,6 +102,7 @@ SubState=dead
 MainPID=0
 NRestarts=0
 ActiveEnterTimestampMonotonic=0
+Result=exit-code
 """
 
 
@@ -117,8 +119,8 @@ def test_get_services_info_parses_one_call(monkeypatch):
     info = service_utils.get_services_info(['a', 'b'])
     assert len(calls) == 1 and calls[0][:2] == ['systemctl', 'show'] and calls[0][-2:] == ['a', 'b']
     assert info['a'] == {'running': True, 'memory_bytes': None, 'state': 'active', 'substate': 'running',
-                         'restarts': 2, 'since': 1005.0}
-    assert info['b']['running'] is False and info['b']['since'] is None
+                         'restarts': 2, 'since': 1005.0, 'result': 'success'}
+    assert info['b']['running'] is False and info['b']['since'] is None and info['b']['result'] == 'exit-code'
 
 
 def test_get_services_info_raises_on_block_mismatch(monkeypatch):

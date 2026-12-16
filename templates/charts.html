@@ -18,7 +18,7 @@
             <p class="page-subtitle" id="charts-subtitle">Time-series history from the server and remote sensors</p>
         </div>
         <div class="page-head-actions">
-            <button type="button" class="btn alerts-btn" id="alerts-btn" onclick="Alerts.open()" title="Threshold alerts, reboot alerts and where notifications go"><svg class="icon"><use href="#i-bell"/></svg>Alerts<span class="chip bad alerts-firing tnum" id="alerts-firing" hidden></span></button>
+            <button type="button" class="btn alerts-btn" id="alerts-btn" onclick="Alerts.open()" title="Threshold, service and reboot alerts, and where notifications go"><svg class="icon"><use href="#i-bell"/></svg>Alerts<span class="chip bad alerts-firing tnum" id="alerts-firing" hidden></span></button>
             <button type="button" class="btn" id="data-manager-btn" onclick="DataManager.open()"><svg class="icon"><use href="#i-database"/></svg>Data</button>
             <button type="button" class="btn manage-charts-btn" onclick="openManageChartsModal()"><svg class="icon"><use href="#i-pencil"/></svg>Manage charts</button>
             <button type="button" class="btn btn-primary" onclick="openManageChartsModal(true)"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
@@ -105,7 +105,7 @@
                 <span class="icon-chip accent"><svg class="icon"><use href="#i-bell"/></svg></span>
                 <div class="modal-title-stack">
                     <span class="modal-title" id="alerts-title">Alerts &amp; notifications</span>
-                    <span class="modal-subtitle" id="alerts-subtitle">Threshold alerts on chart data, reboot alerts, and where they're sent</span>
+                    <span class="modal-subtitle" id="alerts-subtitle">Threshold alerts on chart data, service and reboot alerts, and where they're sent</span>
                 </div>
                 <button type="button" class="btn btn-ghost btn-icon btn-sm" id="alerts-refresh" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
                 <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('alertsModal')"><svg class="icon"><use href="#i-x"/></svg></button>

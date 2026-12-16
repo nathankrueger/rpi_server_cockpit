@@ -1,4 +1,6 @@
 """Service status checking and control utilities."""
+import json
+
 import psutil
 
 from utils.subprocess_helper import run as _run
@@ -21,7 +23,7 @@ def check_service_status(service_name):
 
 # Properties read for every monitored unit in one `systemctl show` call.
 _SHOW_PROPS = ('Id', 'LoadState', 'ActiveState', 'SubState', 'MainPID', 'NRestarts',
-               'ActiveEnterTimestampMonotonic')
+               'ActiveEnterTimestampMonotonic', 'Result')
 
 
 def _parse_show_blocks(stdout):
@@ -64,9 +66,10 @@ def get_services_info(unit_names):
     """Status of many systemd units with ONE subprocess call.
 
     Returns {unit_name: {running, memory_bytes, state, substate, restarts,
-    since}} where `since` is the epoch time the unit last became active (None
-    when it isn't running) and `restarts` is systemd's NRestarts (automatic
-    restarts since the unit was last started by hand). Replaces the two
+    since, result}} where `since` is the epoch time the unit last became active
+    (None when it isn't running), `restarts` is systemd's NRestarts (how many
+    times systemd restarted it on its own; a manual restart doesn't count) and
+    `result` how its last run ended ('success', 'exit-code', ...). Replaces the two
     subprocess calls per service (`is-active` + `show MainPID`) the status
     broadcaster used to make every interval. Raises on a failed call so the
     caller can fall back to the per-unit path.
@@ -110,8 +113,73 @@ def get_services_info(unit_names):
             'substate': props.get('SubState') or None,
             'restarts': restarts,
             'since': since,
+            'result': props.get('Result') or None,
         }
     return info
+
+
+# systemd's own journal messages about a unit (PID 1, field UNIT=), by
+# MESSAGE_ID (catalog: `journalctl --list-catalog`). Stable since systemd 2xx.
+UNIT_MESSAGES = {
+    'de5b426a63be47a7b6ac3eaac82e2f6f': 'stopping',           # "Stopping X..." (a stop job: someone asked)
+    '9d1aaa27d60140bd96365438aad20286': 'stopped',            # "Stopped X." (JOB_TYPE stop or restart)
+    '7d4958e842da4a758f6c1cdc7b36dcc5': 'starting',
+    '39f53479d3a045ac8e11786248231fbf': 'started',
+    'be02cf6855d2428ba40df7e9d022f03d': 'start_failed',       # "Failed to start X."
+    '98e322203f7a4ed290d09fe03c09fe15': 'exited',             # a process of the unit exited (EXIT_CODE/STATUS)
+    'd9b373ed55a64feb8242e02dbe79a49c': 'failed',             # "Failed with result 'R'." (UNIT_RESULT)
+    '5eb03494b6584870a536b337290809b3': 'restart_scheduled',  # systemd restarting it on its own (N_RESTARTS)
+    '7ad2d189f7e94e70a38c781354912448': 'deactivated',        # "Deactivated successfully."
+}
+_JOURNAL_FIELDS = 'MESSAGE_ID,UNIT,USER_UNIT,JOB_TYPE,UNIT_RESULT,EXIT_CODE,EXIT_STATUS,COMMAND,N_RESTARTS'
+
+
+def parse_unit_events(stdout, unit=None):
+    """`journalctl -o json` lines → [{at, kind, job, result, exit_code,
+    exit_status, n_restarts}] for the messages in UNIT_MESSAGES, oldest first."""
+    events = []
+    for line in stdout.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        kind = UNIT_MESSAGES.get(d.get('MESSAGE_ID'))
+        if not kind or (unit and unit not in (d.get('UNIT'), d.get('USER_UNIT'))):
+            continue
+        try:
+            at = int(d.get('__REALTIME_TIMESTAMP')) / 1e6
+        except (TypeError, ValueError):
+            continue
+        n = d.get('N_RESTARTS')
+        events.append({
+            'at': at, 'kind': kind, 'job': d.get('JOB_TYPE'), 'result': d.get('UNIT_RESULT'),
+            'exit_code': d.get('EXIT_CODE'), 'exit_status': d.get('EXIT_STATUS'),
+            'n_restarts': int(n) if isinstance(n, str) and n.isdigit() else None,
+        })
+    events.sort(key=lambda e: e['at'])
+    return events
+
+
+def get_unit_events(unit_name, since=None, this_boot=False):
+    """What systemd itself logged about a unit since `since` (epoch seconds),
+    or in the current boot. None when the journal can't be read (the user
+    isn't in the adm / systemd-journal group): callers must treat that as
+    "unknown", not "nothing happened"."""
+    cmd = ['journalctl', '-o', 'json', '--no-pager', f'--output-fields={_JOURNAL_FIELDS}']
+    if this_boot:
+        cmd.append('-b')
+    if since is not None:
+        cmd.append(f'--since=@{int(since)}')
+    cmd += ['_PID=1', f'UNIT={unit_name}']
+    try:
+        result = _run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception as e:
+        print(f'Reading the journal for {unit_name} failed: {e}')
+        return None
+    err = result.stderr or ''
+    if result.returncode != 0 or 'not seeing messages' in err or 'insufficient permissions' in err:
+        return None
+    return parse_unit_events(result.stdout, unit_name)
 
 
 def get_service_logs(unit_name, lines=200, priority=None):

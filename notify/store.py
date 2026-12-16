@@ -1,7 +1,7 @@
 """The two files behind notifications.
 
 config/notifications.json (gitignored: it holds the ntfy topic and token).
-What you declare: channels, rules, system alerts, settings. Written by the
+What you declare: channels, rules, system (reboot) alerts, service alerts, settings. Written by the
 Alerts dialog and fine to edit by hand: it is re-read whenever its mtime
 changes. A rule or channel that fails validation is kept and reported (the
 API shows its error), never silently dropped; a file that isn't valid JSON
@@ -9,8 +9,8 @@ is reported and left alone (the UI refuses to save over it). With no file at
 all, defaults apply and nothing is sent. Schema: config/notifications.json.example.
 
 notify_state.json (repo root, gitignored). What the server remembers:
-per-rule state, the series-rename log position, the pause, and the
-notification history. Written on state transitions and sends, not on every
+per-rule state, per-service state (notify/services.py), the series-rename log
+position, the pause, and the notification history. Written on state transitions and sends, not on every
 evaluation.
 
 Both are replaced atomically (tmp + fsync + rename), like utils/ui_state.py.
@@ -34,6 +34,15 @@ DEFAULT_SYSTEM = {
     'notify_dashboard_reboot': False,   # ...and also after a reboot from the dashboard ("back online")
     'crash_priority': 'high',           # no clean shutdown: crash, hang, power loss
     'reboot_priority': 'default',       # clean shutdown, but not from the dashboard
+}
+DEFAULT_SERVICES = {
+    'watch': [],                 # service ids (from the dashboard's services config) to watch
+    'dashboard': True,           # the dashboard itself: report when it restarted without being asked
+    'hold': '30s',               # how long a service must stay down before notifying
+    'repeat': '0',               # remind while it stays down ("0" = notify once)
+    'notify_recovered': True,    # notify when a service that was reported down runs again
+    'priority': 'high',          # it's down
+    'crash_priority': 'default', # it stopped on its own and was started again (by systemd, or gunicorn)
 }
 DEFAULT_SETTINGS = {
     'link_base': '',          # e.g. http://manserv:5000 — where tapping a notification goes
@@ -74,6 +83,43 @@ def validate_system(raw) -> dict:
             if raw[k] not in PRIORITIES:
                 raise StoreError(f'system.{k} must be one of {", ".join(PRIORITIES)}')
             out[k] = raw[k]
+    return out
+
+
+def validate_services(raw) -> dict:
+    """The services section, with every default filled in, plus `hold_s` and
+    `repeat_s` in seconds."""
+    if not isinstance(raw, dict):
+        raise StoreError('services must be an object')
+    out = dict(DEFAULT_SERVICES)
+    if 'watch' in raw:
+        w = raw['watch']
+        if not isinstance(w, list) or not all(isinstance(x, str) and 0 < len(x) <= 128 for x in w):
+            raise StoreError('services.watch must be a list of service ids')
+        out['watch'] = list(dict.fromkeys(w))
+    for k in ('dashboard', 'notify_recovered'):
+        if k in raw:
+            if not isinstance(raw[k], bool):
+                raise StoreError(f'services.{k} must be true or false')
+            out[k] = raw[k]
+    for k in ('priority', 'crash_priority'):
+        if k in raw:
+            if raw[k] not in PRIORITIES:
+                raise StoreError(f'services.{k} must be one of {", ".join(PRIORITIES)}')
+            out[k] = raw[k]
+    for k, hi in (('hold', 3600), ('repeat', 7 * 86400)):
+        if k in raw:
+            try:
+                secs = parse_duration(raw[k], field_name=f'services.{k}')
+            except DurationError as e:
+                raise StoreError(str(e)) from None
+            if secs > hi:
+                raise StoreError(f'services.{k} must be at most {"1h" if hi == 3600 else "7d"}')
+            if k == 'repeat' and 0 < secs < 300:
+                raise StoreError('services.repeat must be "0" (once) or at least 5m')
+            out[k] = raw[k]
+    out['hold_s'] = parse_duration(out['hold'])
+    out['repeat_s'] = parse_duration(out['repeat'])
     return out
 
 
@@ -147,12 +193,18 @@ def compile_config(raw: dict) -> dict:
         errors.append(str(e))
         system = dict(DEFAULT_SYSTEM)
     try:
+        services = validate_services(raw.get('services') or {})
+    except StoreError as e:
+        errors.append(str(e))
+        services = validate_services({})
+    try:
         settings = validate_settings(raw.get('settings') or {})
     except StoreError as e:
         errors.append(str(e))
         settings = dict(DEFAULT_SETTINGS)
     settings['eval_interval_s'] = parse_duration(settings['eval_interval'])
-    return {'channels': channels, 'rules': rules, 'system': system, 'settings': settings, 'errors': errors}
+    return {'channels': channels, 'rules': rules, 'system': system, 'services': services,
+            'settings': settings, 'errors': errors}
 
 
 class ConfigStore:
@@ -246,6 +298,7 @@ class StateStore:
         data.setdefault('rename_seq', None)
         data.setdefault('muted_until', None)
         data.setdefault('history', [])
+        data.setdefault('services', {})
         self._data = data
         return data
 
@@ -292,6 +345,16 @@ class StateStore:
                         changed = True
             if changed:
                 self._save()
+
+    # ------------------------------------------------------------ services
+    def service_states(self) -> dict:
+        with self._lock:
+            return copy.deepcopy(self._load()['services'])
+
+    def set_service_states(self, states: dict):
+        with self._lock:
+            self._load()['services'] = copy.deepcopy(states)
+            self._save()
 
     # ------------------------------------------------------------ pause
     def muted_until(self):

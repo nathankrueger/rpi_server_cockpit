@@ -1892,6 +1892,82 @@ button.error-message {
     margin-top: 2px;
 }
 
+/* System → Services: one row per service, the dashboard itself first */
+.svc-watch-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.svc-watch-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px;
+    padding: 10px 12px;
+}
+
+.svc-watch-row + .svc-watch-row {
+    border-top: 1px solid var(--border);
+}
+
+.svc-watch-row > .alert-dot {
+    margin-top: 5px;
+}
+
+.svc-watch-row > .switch {
+    align-self: center;
+}
+
+.svc-watch-row:not(.is-watched) .svc-watch-text {
+    opacity: 0.62;
+}
+
+.svc-watch-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.svc-watch-name {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 8px;
+    font-weight: 600;
+}
+
+.svc-watch-unit {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+}
+
+.svc-watch-status,
+.svc-watch-last {
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--text-2);
+}
+
+.svc-watch-status.bad { color: var(--bad); }
+.svc-watch-status.warn { color: var(--warn); }
+
+.svc-watch-last {
+    color: var(--text-3);
+}
+
+.svc-watch-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
 .alerts-body .delivery-section .field-inline > .input[type="url"] {
     flex: 1 1 240px;
     min-width: 0;

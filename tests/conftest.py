@@ -81,7 +81,8 @@ def timeseries_env(timeseries_pkg, tmp_path, monkeypatch):
 def notify_env(timeseries_pkg, tmp_path, monkeypatch):
     """A NotifyService on temp files and a temp TimeseriesDB, installed as the
     process-wide service (so the /api/notify/* routes use it), with a `fake`
-    channel type that records what it's asked to send. Nothing is started."""
+    channel type that records what it's asked to send and a fake systemd for
+    the service watcher (`watch`). Nothing is started."""
     from types import SimpleNamespace
 
     from notify import channels as ch
@@ -108,11 +109,25 @@ def notify_env(timeseries_pkg, tmp_path, monkeypatch):
     db = TimeseriesDB(str(tmp_path / 'ts.db'))
     builtin = [{'id': 'cpu_temp', 'name': 'CPU Temperature', 'units': '°F'}]
     renames = []
+    # A fake systemd for the service watcher: the services config, the status
+    # the broadcaster would have cached, the journal (None = unreadable), the boot
+    watch = SimpleNamespace(services=[], status={}, events={}, journal=True, boot_id='boot-a', uptime=86400.0)
+
+    def unit_events(unit, since=None, this_boot=False):
+        if not watch.journal:
+            return None
+        return [dict(e) for e in watch.events.get(unit, []) if since is None or e['at'] >= since]
+
     svc = NotifyService(str(tmp_path / 'notifications.json'), str(tmp_path / 'notify_state.json'),
                         str(tmp_path / 'host_state.json'), db=lambda: db, builtin_meta=lambda: builtin,
-                        renames=lambda seq: [r for r in renames if r['seq'] > seq], sending_enabled=True)
+                        renames=lambda seq: [r for r in renames if r['seq'] > seq], sending_enabled=True,
+                        watcher={'services': lambda: watch.services,
+                                 'status': lambda: {k: dict(v) for k, v in watch.status.items()},
+                                 'unit_events': unit_events, 'boot_id': lambda: watch.boot_id,
+                                 'uptime': lambda: watch.uptime, 'own_unit': 'pi-dashboard.service'})
     set_service(svc)
     try:
-        yield SimpleNamespace(svc=svc, db=db, renames=renames, builtin=builtin, path=tmp_path, fake=FakeChannel)
+        yield SimpleNamespace(svc=svc, db=db, renames=renames, builtin=builtin, path=tmp_path, fake=FakeChannel,
+                              watch=watch)
     finally:
         set_service(None)

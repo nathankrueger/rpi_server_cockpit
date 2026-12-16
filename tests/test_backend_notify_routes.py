@@ -174,10 +174,48 @@ def test_overview_shape(api):
     client, env = api
     client.post('/api/notify/channels', json=CH)
     ov = client.get('/api/notify/overview').get_json()
-    assert set(ov) >= {'rules', 'channels', 'channel_types', 'system', 'settings', 'errors', 'muted_until',
+    assert set(ov) >= {'rules', 'channels', 'channel_types', 'system', 'services', 'settings', 'errors', 'muted_until',
                        'sending_enabled', 'history', 'host', 'evaluated_at'}
+    assert ov['services']['services'][0]['id'] == '_dashboard' and ov['services']['settings']['dashboard'] is True
     assert 'eval_interval_s' not in ov['settings']
     assert {t['type'] for t in ov['channel_types']} >= {'ntfy'}
+
+
+def test_services_watch_and_settings(api):
+    client, env = api
+    env.watch.services = [{'id': 'gateway', 'service_name': 'gateway', 'display_name': 'Gateway'}]
+    env.watch.status = {'gateway': {'running': True, 'state': 'active', 'substate': 'running', 'restarts': 0}}
+    r = client.put('/api/notify/services', json={'watch': ['gateway'], 'hold': '2m'})
+    assert r.status_code == 200
+    v = r.get_json()['services']
+    assert v['settings'] == {'watch': ['gateway'], 'dashboard': True, 'hold': '2m', 'repeat': '0',
+                             'notify_recovered': True, 'priority': 'high', 'crash_priority': 'default'}
+    gw = v['services'][1]
+    assert (gw['id'], gw['watched'], gw['running']) == ('gateway', True, True)
+    # keys left out are kept; seconds never reach the file
+    assert client.put('/api/notify/services', json={'dashboard': False}).status_code == 200
+    saved = on_disk(env)['services']
+    assert saved['watch'] == ['gateway'] and saved['hold'] == '2m' and saved['dashboard'] is False
+    assert not {'hold_s', 'repeat_s'} & set(saved)
+    for body, msg in (({'watch': 'gateway'}, 'list of service ids'), ({'repeat': '1m'}, 'at least 5m'),
+                      ({'priority': 'loud'}, 'one of'), ([], 'JSON object')):
+        r = client.put('/api/notify/services', json=body)
+        assert r.status_code == 400 and msg in r.get_json()['error']
+
+
+def test_service_control_marks_the_request_first(api, monkeypatch):
+    import routes.services_api as services_api
+    client, env = api
+    order = []
+    monkeypatch.setattr(services_api, 'get_service_config',
+                        lambda sid: {'id': sid, 'service_name': 'gateway'} if sid == 'gateway' else None)
+
+    def control(name, action, **kw):
+        order.append(('control', env.svc.services._requests.get('gateway', (None,))[0]))
+        return True, ''
+    monkeypatch.setattr(services_api, 'control_service', control)
+    assert client.post('/api/control/gateway', json={'action': 'stop'}).status_code == 200
+    assert order == [('control', 'stop')]
 
 
 def test_cross_site_writes_are_refused(api):

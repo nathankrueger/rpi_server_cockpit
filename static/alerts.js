@@ -29,6 +29,8 @@
         ['1h', '1 hour'], ['6h', '6 hours']];
     const STALE = [['5m', '5 minutes'], ['10m', '10 minutes'], ['15m', '15 minutes'], ['30m', '30 minutes'], ['1h', '1 hour'],
         ['2h', '2 hours'], ['6h', '6 hours'], ['1d', '1 day']];
+    const SVC_HOLD = [['0', 'Immediately'], ['15s', '15 seconds'], ['30s', '30 seconds'], ['1m', '1 minute'], ['2m', '2 minutes'],
+        ['5m', '5 minutes'], ['15m', '15 minutes']];
     const CLEAR = [['0', 'Immediately'], ['1m', '1 minute'], ['5m', '5 minutes'], ['15m', '15 minutes'], ['30m', '30 minutes'], ['1h', '1 hour']];
     const REDUCE = [['latest', 'Latest reading'], ['avg', 'Average'], ['median', 'Median'], ['min', 'Lowest'], ['max', 'Highest']];
     const PRIORITY = [['low', 'Low'], ['default', 'Normal'], ['high', 'High'], ['urgent', 'Urgent']];
@@ -192,7 +194,7 @@
         chip.textContent = firing ? String(firing) : '';
         if (btn) {
             btn.classList.toggle('is-firing', firing > 0);
-            btn.title = firing ? `${firing} alert${firing === 1 ? '' : 's'} firing` : 'Threshold alerts, reboot alerts and where notifications go';
+            btn.title = firing ? `${firing} alert${firing === 1 ? '' : 's'} firing` : 'Threshold, service and reboot alerts, and where notifications go';
         }
     }
 
@@ -535,6 +537,8 @@
             timer = setTimeout(() => runPreview(++seq), 400);
         };
         const runPreview = async (mine) => {
+            // Left the editor while the debounce ran: a backtest nobody will see is a waste of the Pi
+            if (!view || view.form !== f) return;
             if (!f.series.length) {
                 C.clear(preview).appendChild(h('div.callout', icon('info'), h('span', { text: 'Pick at least one series to watch.' })));
                 return;
@@ -1005,6 +1009,8 @@
             switchRow('Also after Restart host from the dashboard', 'A low-priority “back online” once it’s up again.',
                 s.notify_dashboard_reboot, (on, sw) => putSystem({ notify_dashboard_reboot: on }, sw))));
 
+        renderServices(body);
+
         const paused = ov.muted_until;
         body.appendChild(h('section.ret-section.pause-section',
             h('div.ret-head', icon('bell-off'), h('div',
@@ -1036,6 +1042,91 @@
             field('At most', h('div.field-inline', perHour, h('span.subtle', { text: 'notifications per hour' })),
                 'A safety net against a misconfigured rule. Past it, one warning goes out and the rest are held.'),
             h('div.rename-actions', h('span.spacer'), save)));
+    }
+
+    // ------------------------------------------------------------ services
+    async function putServices(patch, sw) {
+        if (sw) sw.classList.add('pending');
+        try {
+            const res = await api('PUT', '/api/notify/services', patch);
+            ov.services = res.services;
+            // In place: the section sits below the fold, and a full render scrolls the body to the top
+            const old = document.querySelector('#alerts-body .services-section');
+            if (old) old.replaceWith(servicesSection());
+        } catch (e) {
+            if (sw) sw.classList.remove('pending');
+            C.toast(e.message, 'error', 8000);
+        }
+    }
+
+    /** [status line, tone] for a service row */
+    function serviceStatus(x) {
+        if (x.self) return ['Reports its own unexpected restarts once it’s back.', 'ok'];
+        if (x.episode === 'down') return [`Down since ${fmtWhen(x.down_since)}${x.reason ? `: it ${x.reason}` : ''}`, 'bad'];
+        if (x.episode === 'pending') return ['Down, checking whether that was asked for', 'warn'];
+        if (x.episode === 'expected') return ['Stopped (asked to)', ''];
+        if (x.running) {
+            const up = x.since ? ` · up ${humanDur(Date.now() / 1000 - x.since)}` : '';
+            const again = x.restarts ? ` · systemd restarted it ${x.restarts}×` : '';
+            return [`Running${up}${again}`, 'ok'];
+        }
+        if (x.running === false) return [x.state === 'failed' ? 'Failed' : 'Stopped', x.state === 'failed' ? 'bad' : ''];
+        return ['No status yet', ''];
+    }
+
+    function serviceRow(x) {
+        const settings = ov.services.settings;
+        const [text, tone] = serviceStatus(x);
+        const name = x.self ? x.name : (C.humanizeName ? C.humanizeName(x.name) : x.name);
+        const sw = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': x.watched ? 'true' : 'false', 'aria-label': `Watch ${name}` });
+        sw.addEventListener('click', () => {
+            const on = sw.getAttribute('aria-checked') !== 'true';
+            if (x.self) return putServices({ dashboard: on }, sw);
+            const watch = settings.watch.filter(id => id !== x.id);
+            if (on) watch.push(x.id);
+            return putServices({ watch }, sw);
+        });
+        // The ongoing outage is already the status line
+        const last = x.episode === 'down' && x.last_event && x.last_event.kind === 'down' ? null : x.last_event;
+        return h('div', { class: `svc-watch-row${x.watched ? ' is-watched' : ''}`, dataset: { id: x.id } },
+            h('span', { class: `alert-dot ${tone === 'bad' ? 'firing' : tone === 'warn' ? 'pending' : tone === 'ok' ? 'ok' : ''}` }),
+            h('div.svc-watch-text',
+                h('div.svc-watch-name', h('span', { text: name }), h('span.svc-watch-unit', { text: x.unit })),
+                h('div', { class: `svc-watch-status ${tone}`, text }),
+                last ? h('div.svc-watch-last', { text: `Last: ${last.text.charAt(0).toLowerCase()}${last.text.slice(1)}, ${fmtWhen(last.at)}` }) : null),
+            sw);
+    }
+
+    function servicesSection() {
+        const sv = ov.services;
+        const s = sv.settings;
+        const prio = (key, label) => {
+            const sel = h('select.select.select-sm', { 'aria-label': label }, PRIORITY.map(([v, t]) => h('option', { value: v, text: t })));
+            sel.value = s[key];
+            sel.addEventListener('change', () => putServices({ [key]: sel.value }));
+            return h('div.field-row', h('span.field-label', { text: label }), sel);
+        };
+        const watched = sv.services.filter(x => x.watched && !x.self).length;
+        return h('section.ret-section.services-section',
+            h('div.ret-head', icon('server'), h('div',
+                h('div.ret-title', { text: 'Services' }),
+                h('div.subtle', { text: 'Notify when a watched service goes down or restarts without anyone asking. Stopping or restarting it here or with systemctl is asking; a crash, a kill, or not coming back after a reboot isn’t.' }))),
+            h('div.svc-watch-list', sv.services.map(serviceRow)),
+            sv.services.length === 1 ? h('div.hint', { text: 'No services are configured on this dashboard (config/service_config.json).' }) : null,
+            h('div.svc-watch-settings',
+                h('div.field-row', h('span.field-label', { text: 'Notify once it’s been down for' }),
+                    durSelect(SVC_HOLD, s.hold, v => putServices({ hold: v }), 'Notify once it’s been down for')),
+                h('div.field-row', h('span.field-label', { text: 'While it stays down' }),
+                    durSelect(REPEAT, s.repeat, v => putServices({ repeat: v }), 'While it stays down')),
+                switchRow('Notify when it’s running again', 'After an outage that was reported.', s.notify_recovered,
+                    (on, sw) => putServices({ notify_recovered: on }, sw)),
+                prio('priority', 'Down'),
+                prio('crash_priority', 'Restarted on its own')),
+            watched || s.dashboard ? null : h('div.hint', { text: 'Nothing is watched.' }));
+    }
+
+    function renderServices(body) {
+        if (ov.services) body.appendChild(servicesSection());
     }
 
     // ------------------------------------------------------------ history
@@ -1076,8 +1167,8 @@
             const failed = Object.values(e.results || {}).filter(r => r.error && r.status !== 'delivered');
             const level = levelOf(e);
             const [levelLabel, levelIcon] = LEVEL[level];
-            const label = level === 'ok' && e.source !== 'alert' ? 'OK' : levelLabel;
-            const meta = [fmtWhen(e.at), level === 'test' ? '' : e.source === 'alert' ? 'alert' : 'system',
+            const label = level === 'ok' && e.source === 'system' ? 'OK' : levelLabel;
+            const meta = [fmtWhen(e.at), level === 'test' ? '' : ['alert', 'service'].includes(e.source) ? e.source : 'system',
                 e.priority !== 'default' ? `${e.priority} priority` : ''].filter(Boolean).join(' · ');
             list.appendChild(h('li', { class: `timeline-item hist-item lvl-${level}`, dataset: { level } },
                 h('span', { class: `timeline-dot lvl-${level}`, title: label }, icon(levelIcon)),
@@ -1139,6 +1230,7 @@
                 { group: 'Alerts', icon: 'bell', title: 'Notification channels', keywords: 'ntfy phone push test', run: () => open('channels') },
                 { group: 'Alerts', icon: 'history', title: 'Notification history', keywords: 'sent delivered', run: () => open('history') },
                 { group: 'Alerts', icon: 'power', title: 'Reboot alerts', keywords: 'crash power system', run: () => open('system') },
+                { group: 'Alerts', icon: 'server', title: 'Service alerts', keywords: 'down crash restart systemd watch dashboard', run: () => open('system') },
                 paused
                     ? { group: 'Alerts', icon: 'bell', title: 'Resume notifications', keywords: 'unmute unpause', run: () => mute(0) }
                     : { group: 'Alerts', icon: 'bell-off', title: 'Pause notifications for 1 hour', keywords: 'mute silence maintenance', run: () => mute(60) },

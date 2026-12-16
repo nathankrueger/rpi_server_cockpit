@@ -1,4 +1,5 @@
-"""System alerts: the host rebooted without the dashboard's Restart host button.
+"""System alerts: the host rebooted without the dashboard's Restart host button,
+or the dashboard itself restarted without being asked.
 
 At startup the monitor asks host_state.begin_boot() what happened since the
 dashboard last ran. For a reboot it waits for the clock to be synced (the Pi
@@ -9,6 +10,11 @@ then notifies according to config system{}:
   clean      shut down normally, but not from the dashboard   → reboot_priority (default)
   requested  the Restart host button                          → silent, unless
                                                                 notify_dashboard_reboot
+When the host didn't reboot but the dashboard's previous run left no clean
+stop, the dashboard went away unasked (crashed, killed, or hung until gunicorn
+replaced it): reported through the service watcher (notify/services.py),
+which words it and keeps a crash loop from flooding.
+
 Then it writes the heartbeat every HEARTBEAT_S for as long as it runs.
 """
 import socket
@@ -31,6 +37,7 @@ class SystemMonitor:
         self.now = clock_fn
         self.host = socket.gethostname()
         self.boot_event = None
+        self.last_restart = None
 
     def info(self) -> dict:
         rec = host_state.load(self.path or host_state.STATE_FILE)
@@ -80,10 +87,23 @@ class SystemMonitor:
             return system['notify_dashboard_reboot']
         return system['reboot_alert']
 
+    def check_restart(self, previous):
+        """Same boot: how did the dashboard's previous run end?"""
+        info = host_state.classify_restart(previous, host_state.process_identity()[1])
+        self.last_restart = info
+        if info and info['how'] in ('worker', 'process'):
+            return self.svc.services.dashboard_restarted(info, self.now())
+        return []
+
     def startup(self):
         """Classify this boot and send the reboot notice if there is one."""
         result = host_state.begin_boot(self.path)
         self.boot_event = result
+        if result.get('kind') == 'same_boot':
+            try:
+                self.check_restart(result.get('previous'))
+            except Exception as e:
+                print(f'Notifications: dashboard restart check failed: {e}')
         report = result.get('report') or result.get('pending')
         if not report:
             return None

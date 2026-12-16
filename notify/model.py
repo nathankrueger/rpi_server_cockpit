@@ -21,7 +21,7 @@ PRIORITY_LEVEL = {p: i + 1 for i, p in enumerate(PRIORITIES)}
 # What the notification is about; channels pick a style for each.
 SEVERITIES = ('info', 'warning', 'critical', 'ok')
 
-SOURCES = ('alert', 'system', 'test')
+SOURCES = ('alert', 'service', 'system', 'test')
 
 
 def lower_priority(a: str, b: str) -> str:

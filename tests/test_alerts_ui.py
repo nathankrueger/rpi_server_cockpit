@@ -13,7 +13,9 @@ every request:
 - an existing rule round-trips through the editor unchanged
 - channels: schema-driven ntfy form, random topic, draft test, save (link base
   filled from this page), saved-channel test showing the server's error
-- system: reboot switch, pause; history; the #alerts hash
+- system: reboot switch, services (status, watch switches, the dashboard's own
+  switch, hold; saved in place without scrolling the dialog), pause; history;
+  the #alerts hash
 """
 import json
 import pathlib
@@ -61,6 +63,16 @@ STUB = """
     channels: [], muted_until: null,
     system: {reboot_alert: true, notify_dashboard_reboot: false, crash_priority: 'high', reboot_priority: 'default'},
     settings: {link_base: '', max_per_hour: 30, eval_interval: '30s'},
+    services: {
+      settings: {watch: ['gateway'], dashboard: true, hold: '30s', repeat: '0', notify_recovered: true, priority: 'high', crash_priority: 'default'},
+      services: [
+        {id: '_dashboard', name: 'This dashboard', unit: 'pi-dashboard.service', self: true, watched: true, running: true,
+          last_event: {kind: 'restarted', at: now() - 86400, text: 'Restarted unexpectedly'}},
+        {id: 'gateway', name: 'Gateway', unit: 'gateway', self: false, watched: true, running: false, state: 'failed',
+          substate: 'failed', since: null, restarts: 0, episode: 'down', down_since: now() - 900, reason: 'exited with status 1',
+          last_event: {kind: 'down', at: now() - 870, text: 'Went down: exited with status 1'}},
+        {id: 'smbd', name: 'SAMBA', unit: 'smbd', self: false, watched: false, running: true, state: 'active', substate: 'running',
+          since: now() - 3 * 86400, restarts: 2, episode: null, down_since: null, reason: null, last_event: null}]},
     history: [{id: 'h1', at: now() - 3600, title: 'Garage freezing', message: 'Garage Temperature below 34 °F\\ntesthost',
       priority: 'high', severity: 'critical', source: 'alert', status: 'partial',
       results: {phone: {status: 'delivered'}, mail: {status: 'failed', error: 'ntfy: unauthorized (HTTP 401)'}}},
@@ -95,7 +107,7 @@ STUB = """
     }
     if (path === '/api/notify/rules' && method === 'GET') return ok({rules: S.rules, channels: S.channels.length, muted_until: S.muted_until, evaluated_at: now()});
     if (path === '/api/notify/overview') return ok({rules: S.rules, channels: S.channels, channel_types: TYPES, system: S.system,
-      settings: S.settings, errors: [], muted_until: S.muted_until, sending_enabled: true, history: S.history,
+      services: S.services, settings: S.settings, errors: [], muted_until: S.muted_until, sending_enabled: true, history: S.history,
       host: {booted_at: now() - 5 * 86400, last_reboot: {how: 'crash', booted_at: now() - 5 * 86400}}, evaluated_at: now()});
     if (path === '/api/notify/rules/preview') {
       const r = body.rule, stale = r.condition.op === 'stale';
@@ -136,6 +148,11 @@ STUB = """
     if (path === '/api/notify/settings' && method === 'PUT') {
       Object.assign(S.settings, body);
       return ok({success: true, settings: S.settings});
+    }
+    if (path === '/api/notify/services' && method === 'PUT') {
+      Object.assign(S.services.settings, body);
+      S.services.services.forEach(x => { x.watched = x.self ? S.services.settings.dashboard : S.services.settings.watch.includes(x.id); });
+      return ok({success: true, services: JSON.parse(JSON.stringify(S.services))});
     }
     if (path === '/api/notify/system' && method === 'PUT') {
       Object.assign(S.system, body);
@@ -317,7 +334,39 @@ check('last reboot is explained', /no clean shutdown/.test($('.reboot-section').
 $('.reboot-section .switch').click();
 await until(() => req('/api/notify/system', 'PUT').length);
 check('the reboot switch saves', JSON.stringify(last('/api/notify/system', 'PUT').body) === '{"reboot_alert":false}');
-await until(() => $('.reboot-section .switch[aria-checked="false"]'));
+// the first switch is the one clicked (others in the section may already read false)
+await until(() => $('.reboot-section .switch').getAttribute('aria-checked') === 'false');
+
+// --- system: services
+const svcRow = (id) => $(`.services-section .svc-watch-row[data-id="${id}"]`);
+check('services: the dashboard first, then each configured service',
+  $$('.services-section .svc-watch-row').map(r => r.dataset.id).join() === '_dashboard,gateway,smbd');
+check('a reported outage reads as down, with systemd’s reason', svcRow('gateway').querySelector('.alert-dot.firing')
+  && /Down since .*: it exited with status 1/.test(svcRow('gateway').textContent), svcRow('gateway').textContent);
+check('the last unexpected event is shown', /Last: restarted unexpectedly, /.test(svcRow('_dashboard').textContent));
+check('a running service shows uptime and systemd restarts, its name humanized',
+  /^Samba/.test(svcRow('smbd').querySelector('.svc-watch-name').textContent)
+  && /Running · up 3d · systemd restarted it 2×/.test(svcRow('smbd').textContent)
+  && !svcRow('smbd').classList.contains('is-watched'), svcRow('smbd').textContent);
+$('#alerts-body').scrollTop = 200;
+const scrolled = $('#alerts-body').scrollTop;
+svcRow('smbd').querySelector('.switch').click();
+await until(() => req('/api/notify/services', 'PUT').length);
+check('watching a service saves the whole list', JSON.stringify(last('/api/notify/services', 'PUT').body) === '{"watch":["gateway","smbd"]}',
+  JSON.stringify(last('/api/notify/services', 'PUT').body));
+await until(() => svcRow('smbd').classList.contains('is-watched'));
+check('…and redraws in place, without scrolling the dialog', $('#alerts-body').scrollTop === scrolled
+  && svcRow('smbd').querySelector('.switch').getAttribute('aria-checked') === 'true', [scrolled, $('#alerts-body').scrollTop]);
+svcRow('_dashboard').querySelector('.switch').click();
+await until(() => req('/api/notify/services', 'PUT').length === 2);
+check('the dashboard’s own switch', JSON.stringify(last('/api/notify/services', 'PUT').body) === '{"dashboard":false}');
+const svcHold = $('.services-section select[aria-label="Notify once it’s been down for"]');
+check('hold shows the saved value', svcHold && svcHold.value === '30s');
+svcHold.value = '2m';
+svcHold.dispatchEvent(new Event('change'));
+await until(() => req('/api/notify/services', 'PUT').length === 3);
+check('hold saves', JSON.stringify(last('/api/notify/services', 'PUT').body) === '{"hold":"2m"}');
+
 btn(/^1 hour$/, $('.pause-section')).click();
 await until(() => req('/api/notify/mute').length && !$('#alerts-banner').hidden);
 check('pause for an hour', last('/api/notify/mute').body.minutes === 60 && /paused until/.test($('#alerts-banner').textContent));

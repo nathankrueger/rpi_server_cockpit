@@ -15,7 +15,7 @@ from flask import Blueprint, jsonify, request
 from notify import Notification, service
 from notify.alerts import RuleError, compile_rule
 from notify.channels import ConfigError, validate_channel
-from notify.store import StoreError, validate_settings, validate_system
+from notify.store import StoreError, validate_services, validate_settings, validate_system
 from utils.subprocess_helper import call_blocking
 
 notify_bp = Blueprint('notify', __name__)
@@ -239,6 +239,22 @@ def put_system():
     except StoreError as e:
         return _err(e)
     return jsonify({'success': True, 'system': service().config.get()['system']})
+
+
+@notify_bp.route('/api/notify/services', methods=['PUT'])
+def put_services():
+    """Which services are watched and how ({watch, dashboard, hold, repeat,
+    notify_recovered, priority, crash_priority}); keys left out are kept."""
+    try:
+        body = _body()
+        svc = service()
+        current = {k: v for k, v in svc.config.get()['services'].items() if not k.endswith('_s')}
+        merged = validate_services({**current, **body})
+        clean = {k: v for k, v in merged.items() if not k.endswith('_s')}
+        svc.config.update(lambda raw: raw.__setitem__('services', clean))
+    except StoreError as e:
+        return _err(e)
+    return jsonify({'success': True, 'services': svc.services.view()})
 
 
 @notify_bp.route('/api/notify/settings', methods=['PUT'])

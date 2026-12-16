@@ -26,6 +26,16 @@
     "system: reboot_alert (an unexpected reboot: crash, power loss, or a reboot not from the dashboard's Restart",
     "  host button), notify_dashboard_reboot (a quiet 'back online' after Restart host), crash_priority,",
     "  reboot_priority.",
+    "services: alerts when a service goes down or restarts and nobody asked. Asking = stopping or restarting it",
+    "  from the dashboard or with systemctl anywhere (systemd journals every stop request); a crash, a kill,",
+    "  systemd restarting it on its own, or not coming back after a reboot is unexpected.",
+    "  watch             service ids from the dashboard's services config (config/service_config*.json)",
+    "  dashboard         the dashboard itself: when it comes back after going away unasked (crash, killed, hung",
+    "                    until gunicorn replaced it), it says so",
+    "  hold              how long it must stay down before notifying (a quick restart isn't an outage)",
+    "  repeat            remind this often while it stays down; \"0\" = notify once",
+    "  notify_recovered  notify when a service reported down runs again",
+    "  priority          for 'is down'; crash_priority for 'restarted unexpectedly' (it's back already)",
     "settings: link_base (address a notification's tap opens; filled in from the browser when the first channel",
     "  is saved), max_per_hour (flood guard), eval_interval (how often rules are checked, 10s..10m).",
     "",
@@ -77,6 +87,15 @@
     "notify_dashboard_reboot": false,
     "crash_priority": "high",
     "reboot_priority": "default"
+  },
+  "services": {
+    "watch": ["gateway", "smbd"],
+    "dashboard": true,
+    "hold": "30s",
+    "repeat": "0",
+    "notify_recovered": true,
+    "priority": "high",
+    "crash_priority": "default"
   },
   "settings": {
     "link_base": "",
