@@ -1960,7 +1960,9 @@
 
             if (window.ResizeObserver) {
                 ro = new ResizeObserver(check);
-                ro.observe(probe);
+                // border-box: the insets are the probe's padding, and the
+                // default (content-box, 0x0 here) never changes, so it never fired
+                ro.observe(probe, { box: 'border-box' });
             }
             timer = setTimeout(() => {
                 check();
