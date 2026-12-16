@@ -1870,6 +1870,107 @@
         return { start, check, started };
     })();
 
+    // ------------------------------------------------ safe-area insets
+    /**
+     * Safe-area insets in an iPhone home-screen app. Its first frames are laid
+     * out with every env(safe-area-inset-*) at 0 and the real values arrive a
+     * few frames later: the header started under the status bar and the tab
+     * bar over the home indicator, then both jumped (a launch recording on
+     * 2026-12-16: three frames at 0, then +62px at the top, +34px at the
+     * bottom). The boot script in base.html stands in this device's insets
+     * from last launch, in this orientation (`cockpit.safeArea`, per device,
+     * never synced), for the --safe-* variables everything reads. This probes
+     * the real ones and, once they arrive, saves them and hands --safe-* back
+     * to env() in the same frame (a ResizeObserver callback runs before
+     * paint), so a right guess moves nothing. Insets that never arrive within
+     * SETTLE_MS drop the guess and its saved entry. A browser tab is left
+     * alone: its insets are there from the first frame.
+     */
+    const safeArea = (function () {
+        const KEY = 'cockpit.safeArea';
+        const SIDES = ['top', 'right', 'bottom', 'left'];
+        const SETTLE_MS = 1500;
+        const root = document.documentElement;
+        // what the load report carries: was a guess used, how the real insets
+        // moved (ms since navigation, [top, right, bottom, left] px), and the end
+        const state = { standalone: false, guess: null, timeline: [], settled: null };
+        const orientation = () => (window.innerWidth > window.innerHeight ? 'landscape' : 'portrait');
+        const ms = () => Math.round(performance.now());
+
+        function load() {
+            try {
+                const v = JSON.parse(localStorage.getItem(KEY) || 'null');
+                return v && typeof v === 'object' ? v : {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function save(key, insets) {
+            const saved = load();
+            if (insets) saved[key] = insets;
+            else delete saved[key];
+            try {
+                if (Object.keys(saved).length) localStorage.setItem(KEY, JSON.stringify(saved));
+                else localStorage.removeItem(KEY);
+            } catch (e) { /* storage full or blocked: next launch just jumps */ }
+        }
+
+        function start() {
+            state.standalone = !!(navigator.standalone ||
+                (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
+            if (!state.standalone) return;
+            if (root.hasAttribute('data-safe-guess')) state.guess = load()[orientation()] || null;
+            const probe = document.createElement('div');
+            probe.id = 'cockpit-safe-probe';
+            probe.setAttribute('aria-hidden', 'true');
+            probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;box-sizing:content-box;'
+                + 'visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) '
+                + 'env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';
+            document.body.appendChild(probe);
+            const read = () => {
+                const cs = getComputedStyle(probe);
+                return [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft]
+                    .map(v => Math.round(parseFloat(v) || 0));
+            };
+            let ro = null;
+            let timer = null;
+
+            function finish(insets, why) {
+                if (state.settled) return;
+                state.settled = { t: ms(), why, insets };
+                if (why === 'insets') save(orientation(), insets);
+                else if (state.guess) save(orientation(), null);
+                SIDES.forEach(side => root.style.removeProperty('--safe-' + side));
+                root.removeAttribute('data-safe-guess');
+                if (ro) ro.disconnect();
+                clearTimeout(timer);
+                probe.remove();
+            }
+
+            // Runs after layout (ResizeObserver), so reading the probe's style
+            // costs nothing extra, and a change made here is laid out again
+            // before the frame paints.
+            function check() {
+                const insets = read();
+                const last = state.timeline[state.timeline.length - 1];
+                if (!last || last.insets.join() !== insets.join()) state.timeline.push({ t: ms(), insets });
+                if (insets.some(v => v > 0)) finish(insets, 'insets');
+            }
+
+            if (window.ResizeObserver) {
+                ro = new ResizeObserver(check);
+                ro.observe(probe);
+            }
+            timer = setTimeout(() => {
+                check();
+                finish(read(), 'timeout');
+            }, SETTLE_MS);
+        }
+
+        return { start, state };
+    })();
+
     // ------------------------------------------------ scroll jump reporter
     /*
      * Page-load timing, as this browser measured it: navigation (DNS, connect,
@@ -1910,6 +2011,8 @@
                     (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
                 ua: navigator.userAgent, timeOrigin: Math.round(perf.timeOrigin || 0), at: Date.now(),
                 visibility: document.visibilityState, nav: navOut, paints, resources,
+                colorScheme: window.matchMedia ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : '',
+                safeArea: safeArea.state,
             };
         }
 
@@ -2224,7 +2327,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette, server, deviceClass, scrollFades, freshness, jumpReporter, loadReporter,
+        registerCommands, openPalette, server, deviceClass, scrollFades, freshness, jumpReporter, loadReporter, safeArea,
         sync,
         // pages start after: the first sync pull, the layout-key migration, and series renames
         ready: sync.ready.then(() => applySeriesRenames()).catch(() => false),
@@ -2232,6 +2335,7 @@
     };
 
     function boot() {
+        safeArea.start();
         applyTheme();
         wireShell();
         scrollFades.start();

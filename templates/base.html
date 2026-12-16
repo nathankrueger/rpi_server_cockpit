@@ -46,6 +46,24 @@
                 d.style.setProperty('--accent-rgb', r + ', ' + g + ', ' + b);
                 d.style.setProperty('--accent-contrast', lum > 0.55 ? '#06110b' : '#ffffff');
             }
+            /* Safe-area insets: an iPhone home-screen app lays out its first
+               frames with every inset 0 (header under the status bar, tab bar
+               over the home indicator) and gets the real ones a few frames
+               later, so the page jumped as it appeared. Stand in the insets
+               this device had last launch, in this orientation, until then.
+               Mirrors Cockpit.safeArea in static/app.js (keep in sync). */
+            try {
+                var standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+                var saved = standalone && JSON.parse(get('cockpit.safeArea') || 'null');
+                var guess = saved && saved[window.innerWidth > window.innerHeight ? 'landscape' : 'portrait'];
+                if (guess && guess.length === 4) {
+                    ['top', 'right', 'bottom', 'left'].forEach(function (side, i) {
+                        var px = Math.max(0, Math.min(200, Math.round(+guess[i] || 0)));
+                        d.style.setProperty('--safe-' + side, 'max(env(safe-area-inset-' + side + ', 0px), ' + px + 'px)');
+                    });
+                    d.setAttribute('data-safe-guess', '');
+                }
+            } catch (e) {}
         })();
     </script>
     <link rel="stylesheet" href="{{ versioned_static('app.css') }}">

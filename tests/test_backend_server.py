@@ -197,11 +197,15 @@ def test_load_report_is_logged_and_read_back(client, load_log, caplog):
     """A phone's slow load, as it measured it, readable from here."""
     assert client.get('/api/client/load_reports').get_json() == {'reports': []}
     report = {'page': '/', 'standalone': True, 'nav': {'responseStart': 2210, 'responseEnd': 2290,
-                                                       'domContentLoadedEventEnd': 2700, 'loadEventEnd': 2900}}
+                                                       'domContentLoadedEventEnd': 2700, 'loadEventEnd': 2900},
+              'paints': {'first-contentful-paint': 2750},
+              'safeArea': {'standalone': True, 'guess': [62, 0, 34, 0], 'timeline': [],
+                           'settled': {'t': 118, 'why': 'insets', 'insets': [62, 0, 34, 0]}}}
     with caplog.at_level('WARNING', logger='routes.server_api'):
         r = client.post('/api/client/load_report', json=report)
     assert r.status_code == 200 and r.get_json()['logged'] is True
     assert 'load-report' in caplog.text and 'standalone' in caplog.text and 'firstByte=2210' in caplog.text
+    assert 'fcp=2750' in caplog.text and 'insets=guessed,62/0/34/0@118ms' in caplog.text
     got = client.get('/api/client/load_reports').get_json()['reports']
     assert [g['report'] for g in got] == [report] and got[0]['at'] > 0
 

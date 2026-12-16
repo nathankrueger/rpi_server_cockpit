@@ -47,6 +47,16 @@
     --header-h: 56px;
     --tabbar-h: 0px;
 
+    /* Safe-area insets (notch, status bar, home indicator). Everything reads
+       these, never env() directly: an iPhone home-screen app lays out its
+       first frame with every inset 0 and gets the real ones a few frames
+       later, so the boot script in base.html stands last launch's values in
+       here until then (Cockpit.safeArea in app.js hands back to env()). */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+
     --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --dur-fast: 120ms;
@@ -258,7 +268,7 @@ body {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
-    padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom));
 }
 
 h1, h2, h3, h4, p {
@@ -412,8 +422,8 @@ a {
     position: sticky;
     top: 0;
     z-index: 50;
-    height: calc(var(--header-h) + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
+    height: calc(var(--header-h) + var(--safe-top));
+    padding: var(--safe-top) max(16px, var(--safe-right)) 0 max(16px, var(--safe-left));
     display: flex;
     align-items: center;
     gap: 18px;
@@ -577,8 +587,8 @@ a {
         right: 0;
         bottom: 0;
         z-index: 50;
-        height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
-        padding: 6px max(10px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(10px, env(safe-area-inset-left, 0px));
+        height: calc(var(--tabbar-h) + var(--safe-bottom));
+        padding: 6px max(10px, var(--safe-right)) var(--safe-bottom) max(10px, var(--safe-left));
         background: var(--header-bg);
         -webkit-backdrop-filter: saturate(160%) blur(16px);
         backdrop-filter: saturate(160%) blur(16px);
@@ -619,7 +629,7 @@ a {
     z-index: 1;
     max-width: 1480px;
     margin: 0 auto;
-    padding: 22px max(16px, env(safe-area-inset-right, 0px)) 48px max(16px, env(safe-area-inset-left, 0px));
+    padding: 22px max(16px, var(--safe-right)) 48px max(16px, var(--safe-left));
 }
 
 @media (min-width: 1100px) {
@@ -1690,7 +1700,7 @@ input[type="range"] {
         max-height: 92dvh;
         border-radius: 18px 18px 0 0;
         border-bottom: 0;
-        padding-bottom: env(safe-area-inset-bottom, 0px);
+        padding-bottom: var(--safe-bottom);
         animation: sheet-up 280ms var(--ease-out);
     }
 
@@ -1921,7 +1931,7 @@ input[type="range"] {
 #toast-container {
     position: fixed;
     left: 50%;
-    bottom: calc(20px + var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(20px + var(--tabbar-h) + var(--safe-bottom));
     transform: translateX(-50%);
     z-index: 10000;
     display: flex;
@@ -2207,7 +2217,7 @@ body.is-editing .row > .drag-handle {
 .edit-bar {
     position: fixed;
     left: 50%;
-    bottom: calc(18px + var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(18px + var(--tabbar-h) + var(--safe-bottom));
     transform: translate(-50%, 30px);
     z-index: 60;
     display: flex;

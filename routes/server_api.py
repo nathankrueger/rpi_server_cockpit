@@ -121,6 +121,21 @@ _load_log_times = []
 _load_log_recent = collections.deque(maxlen=_CLIENT_LOG_KEEP)
 
 
+def _safe_area_summary(report):
+    """' insets=guessed,62/0/34/0@118ms': how a home-screen app's safe-area
+    insets settled (Cockpit.safeArea): whether last launch's were stood in, and
+    the real ones and when they arrived, or 'timeout' if they never did."""
+    sa = report.get('safeArea')
+    if not isinstance(sa, dict) or not sa.get('standalone'):
+        return ''
+    settled = sa.get('settled') if isinstance(sa.get('settled'), dict) else {}
+    insets = settled.get('insets') if isinstance(settled.get('insets'), list) else []
+    how = 'guessed' if sa.get('guess') else 'unguessed'
+    if settled.get('why') == 'insets':
+        return f" insets={how},{'/'.join(str(v) for v in insets)}@{settled.get('t')}ms"
+    return f" insets={how},{settled.get('why') or 'pending'}"
+
+
 @server_bp.route('/api/client/load_report', methods=['POST'])
 def client_load_report():
     """A browser finished loading a page; keep (and log a line of) its timing."""
@@ -141,10 +156,11 @@ def client_load_report():
         _load_log_times.append(now)
         _load_log_recent.append({'at': time.time(), 'from': request.remote_addr, 'report': report})
     nav = report.get('nav') if isinstance(report.get('nav'), dict) else {}
-    logger.warning('load-report from %s: %s %s firstByte=%s html=%s dcl=%s load=%s',
+    paints = report.get('paints') if isinstance(report.get('paints'), dict) else {}
+    logger.warning('load-report from %s: %s %s firstByte=%s html=%s dcl=%s fcp=%s load=%s%s',
                 request.remote_addr, report.get('page'), 'standalone' if report.get('standalone') else 'tab',
                 nav.get('responseStart'), nav.get('responseEnd'), nav.get('domContentLoadedEventEnd'),
-                nav.get('loadEventEnd'))
+                paints.get('first-contentful-paint'), nav.get('loadEventEnd'), _safe_area_summary(report))
     return jsonify({'success': True, 'logged': True})
 
 

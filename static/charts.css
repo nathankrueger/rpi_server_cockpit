@@ -6,7 +6,7 @@
 /* -------------------------------------------------------------- toolbar */
 .chart-toolbar {
     position: sticky;
-    top: calc(var(--header-h) + env(safe-area-inset-top, 0px) + 10px);
+    top: calc(var(--header-h) + var(--safe-top) + 10px);
     z-index: 20;
     flex-direction: row;
     flex-wrap: wrap;
@@ -189,7 +189,7 @@
 /* Fullscreen chart */
 .chart-fullscreen {
     position: fixed !important;
-    inset: calc(env(safe-area-inset-top, 0px) + 10px) 10px calc(env(safe-area-inset-bottom, 0px) + 10px) 10px;
+    inset: calc(var(--safe-top) + 10px) 10px calc(var(--safe-bottom) + 10px) 10px;
     z-index: 900;
     height: auto !important;
     background: var(--surface-solid);
@@ -377,7 +377,7 @@ button.error-message {
 .error-banner {
     position: fixed;
     left: 50%;
-    bottom: calc(18px + var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(18px + var(--tabbar-h) + var(--safe-bottom));
     transform: translateX(-50%);
     z-index: 61;
     width: max-content;
