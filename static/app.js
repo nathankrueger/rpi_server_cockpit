@@ -1871,6 +1871,66 @@
     })();
 
     // ------------------------------------------------ scroll jump reporter
+    /*
+     * Page-load timing, as this browser measured it: navigation (DNS, connect,
+     * first byte, HTML, DOMContentLoaded, load), paints and every resource,
+     * sent once per load to POST /api/client/load_report (read back with GET
+     * /api/client/load_reports; journalctl -u pi-dashboard | grep load-report).
+     * A slow load on a phone then shows where its seconds went (the network
+     * before the first byte, a file, or the page's own work) instead of being
+     * guessed at. Sent 4 s after `load`, so late requests are in it too.
+     */
+    const loadReporter = (function () {
+        const SETTLE_MS = 4000;
+        const ms = (v) => (typeof v === 'number' && v > 0 ? Math.round(v) : 0);
+        const path = (url) => { try { const u = new URL(url, location.href); return u.origin === location.origin ? u.pathname + u.search : u.href; } catch (e) { return String(url); } };
+
+        function collect() {
+            const perf = window.performance;
+            if (!perf || !perf.getEntriesByType) return null;
+            const nav = perf.getEntriesByType('navigation')[0];
+            const navOut = {};
+            if (nav) {
+                ['redirectStart', 'redirectEnd', 'fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart',
+                    'connectEnd', 'secureConnectionStart', 'requestStart', 'responseStart', 'responseEnd', 'domInteractive',
+                    'domContentLoadedEventEnd', 'loadEventEnd', 'transferSize', 'encodedBodySize'].forEach(k => { navOut[k] = ms(nav[k]); });
+                navOut.type = nav.type;
+                navOut.protocol = nav.nextHopProtocol || '';
+                navOut.redirects = nav.redirectCount || 0;
+            }
+            const paints = {};
+            perf.getEntriesByType('paint').forEach(p => { paints[p.name] = ms(p.startTime); });
+            const resources = perf.getEntriesByType('resource').slice(0, 60).map(r => ({
+                url: path(r.name).slice(0, 120), type: r.initiatorType, start: ms(r.startTime),
+                connect: ms(r.connectEnd - r.connectStart), firstByte: ms(r.responseStart), end: ms(r.responseEnd),
+                kb: Math.round((r.transferSize || 0) / 102.4) / 10,
+            }));
+            return {
+                page: location.pathname, host: location.host, standalone: !!(navigator.standalone ||
+                    (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
+                ua: navigator.userAgent, timeOrigin: Math.round(perf.timeOrigin || 0), at: Date.now(),
+                visibility: document.visibilityState, nav: navOut, paints, resources,
+            };
+        }
+
+        function send() {
+            const report = collect();
+            if (!report) return;
+            const body = JSON.stringify(report);
+            if (!(navigator.sendBeacon && navigator.sendBeacon('/api/client/load_report', new Blob([body], { type: 'application/json' })))) {
+                fetch('/api/client/load_report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+            }
+        }
+
+        function start() {
+            const later = () => setTimeout(send, SETTLE_MS);
+            if (document.readyState === 'complete') later();
+            else window.addEventListener('load', later, { once: true });
+        }
+
+        return { start, collect };
+    })();
+
     /**
      * Instrumentation for "the page jumps by itself": when the window scrolls
      * by MIN_JUMP_PX or more in one step with no touch / wheel / key input in
@@ -2164,7 +2224,7 @@
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,
-        registerCommands, openPalette, server, deviceClass, scrollFades, freshness, jumpReporter,
+        registerCommands, openPalette, server, deviceClass, scrollFades, freshness, jumpReporter, loadReporter,
         sync,
         // pages start after: the first sync pull, the layout-key migration, and series renames
         ready: sync.ready.then(() => applySeriesRenames()).catch(() => false),
@@ -2177,6 +2237,7 @@
         scrollFades.start();
         freshness.start();
         jumpReporter.start();
+        loadReporter.start();
     }
 
     if (document.readyState === 'loading') {

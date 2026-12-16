@@ -111,3 +111,46 @@ def client_scroll_jumps():
     with _client_log_lock:
         recent = list(_client_log_recent)
     return jsonify({'reports': recent})
+
+
+# Page-load timing, as each browser measured it (Cockpit.loadReporter): kept
+# in memory only, like the jump reports, so a slow load on a phone can be read
+# back from here instead of guessed at.
+_load_log_lock = threading.Lock()
+_load_log_times = []
+_load_log_recent = collections.deque(maxlen=_CLIENT_LOG_KEEP)
+
+
+@server_bp.route('/api/client/load_report', methods=['POST'])
+def client_load_report():
+    """A browser finished loading a page; keep (and log a line of) its timing."""
+    raw = request.get_data(cache=False, as_text=True) or ''
+    if len(raw) > _CLIENT_LOG_MAX_BYTES:
+        return _error('report too large', 413)
+    try:
+        report = json.loads(raw)
+    except ValueError:
+        return _error('expected JSON', 400)
+    if not isinstance(report, dict):
+        return _error('expected a JSON object', 400)
+    now = time.monotonic()
+    with _load_log_lock:
+        _load_log_times[:] = [t for t in _load_log_times if now - t < 60]
+        if len(_load_log_times) >= _CLIENT_LOG_PER_MIN:
+            return jsonify({'success': True, 'logged': False})
+        _load_log_times.append(now)
+        _load_log_recent.append({'at': time.time(), 'from': request.remote_addr, 'report': report})
+    nav = report.get('nav') if isinstance(report.get('nav'), dict) else {}
+    logger.warning('load-report from %s: %s %s firstByte=%s html=%s dcl=%s load=%s',
+                request.remote_addr, report.get('page'), 'standalone' if report.get('standalone') else 'tab',
+                nav.get('responseStart'), nav.get('responseEnd'), nav.get('domContentLoadedEventEnd'),
+                nav.get('loadEventEnd'))
+    return jsonify({'success': True, 'logged': True})
+
+
+@server_bp.route('/api/client/load_reports', methods=['GET'])
+def client_load_reports():
+    """The last load reports this process received, newest last."""
+    with _load_log_lock:
+        recent = list(_load_log_recent)
+    return jsonify({'reports': recent})

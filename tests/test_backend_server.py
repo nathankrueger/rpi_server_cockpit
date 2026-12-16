@@ -181,3 +181,36 @@ def test_scroll_jump_read_back_keeps_only_the_latest(client, jump_log, monkeypat
     for i in range(5):
         client.post('/api/client/scroll_jump', json={'n': i})
     assert [r['report']['n'] for r in client.get('/api/client/scroll_jumps').get_json()['reports']] == [2, 3, 4]
+
+
+# ------------------------------------------------------ client load reports
+
+@pytest.fixture
+def load_log(monkeypatch):
+    from routes import server_api
+    monkeypatch.setattr(server_api, '_load_log_times', [])
+    monkeypatch.setattr(server_api, '_load_log_recent', server_api.collections.deque(maxlen=server_api._CLIENT_LOG_KEEP))
+    return server_api
+
+
+def test_load_report_is_logged_and_read_back(client, load_log, caplog):
+    """A phone's slow load, as it measured it, readable from here."""
+    assert client.get('/api/client/load_reports').get_json() == {'reports': []}
+    report = {'page': '/', 'standalone': True, 'nav': {'responseStart': 2210, 'responseEnd': 2290,
+                                                       'domContentLoadedEventEnd': 2700, 'loadEventEnd': 2900}}
+    with caplog.at_level('WARNING', logger='routes.server_api'):
+        r = client.post('/api/client/load_report', json=report)
+    assert r.status_code == 200 and r.get_json()['logged'] is True
+    assert 'load-report' in caplog.text and 'standalone' in caplog.text and 'firstByte=2210' in caplog.text
+    got = client.get('/api/client/load_reports').get_json()['reports']
+    assert [g['report'] for g in got] == [report] and got[0]['at'] > 0
+
+
+@pytest.mark.parametrize('data,status', [('not json', 400), ('[1, 2]', 400), ('{"x": "' + 'a' * 40000 + '"}', 413)])
+def test_load_report_rejects_bad_reports(client, load_log, data, status):
+    assert client.post('/api/client/load_report', data=data, content_type='application/json').status_code == status
+
+
+def test_load_reports_are_rate_limited(client, load_log):
+    logged = [client.post('/api/client/load_report', json={'n': i}).get_json()['logged'] for i in range(25)]
+    assert logged.count(True) == load_log._CLIENT_LOG_PER_MIN and logged[-1] is False
