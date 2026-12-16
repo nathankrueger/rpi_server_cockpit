@@ -6,8 +6,11 @@ Shell diagnostics in static/app.js, in headless Chromium on the real base.html:
   and reloads (or, with a dialog open, offers a Reload toast). This is how
   fixes reach a home-screen web app resumed from the app switcher, which
   never reloads on its own.
-- jumpReporter: a scroll with no user input reports itself, with what resized
-  just before it; a user's own scroll never does.
+- jumpReporter: a big step that hits a page at rest with no finger down
+  reports itself (even a second after the user's own scroll, which is when
+  the 2026-12-16 Dashboard jump came), with what resized just before it, a
+  timeline and the card under the header before and after; the user's own
+  drags, momentum, wheel and keys never do.
 """
 import pathlib
 import re
@@ -65,7 +68,7 @@ filler.style.height = '4000px';
 document.body.appendChild(filler);
 await wait(100);
 scrollNow(1500);                 // nobody touched anything: a jump
-await wait(100);
+await wait(500);                 // sent once the aftermath is in
 check('a scroll with no input is reported', R().reports === 1 && R().last.dy === 1500 && __beaconCalls === 1
   && __beaconUrls[0] === '/api/client/scroll_jump', R());
 filler.style.height = '3700px';  // something shrinks...
@@ -75,10 +78,37 @@ await wait(100);
 check('the report names what resized just before', R().reports === 2 &&
   R().last.resized.some(r => r.el === 'div.widget' && r.dh === -300), R().last);
 window.dispatchEvent(new Event('touchstart'));
+scrollNow(1000);                 // the user's own drag
+await wait(300);
+check('a scroll with a finger down is not reported', R().reports === 2, R());
+// momentum: a stream of steps right after the finger lifts, none resting
 window.dispatchEvent(new Event('touchend'));
-scrollNow(200);                  // the user's own scroll
-await wait(100);
-check('a scroll right after touch input is not reported', R().reports === 2, R());
+for (let i = 0; i < 6; i++) { scrollNow(1000 + 60 * (i + 1)); await wait(16); }
+await wait(300);
+check('momentum after a flick is not reported', R().reports === 2, R());
+// the Dashboard jump: the page settles, ~1s later it moves by itself
+await wait(700);
+const restedAt = R().atRest;
+scrollNow(1360 - 122);
+await wait(500);                 // the report goes out after the aftermath
+const last = R().last;
+check('a jump a second after the user scrolled is reported', R().reports === 3 && last.dy === -122
+  && last.restedMs >= 250 && last.sinceInputMs < 3000, last);
+check('the report says where the page rested and where it landed', restedAt && last.before && last.before.y === 1360
+  && last.after.y === 1238 && 'under' in last.after && typeof last.insetBottom === 'number'
+  && Array.isArray(last.anchor) && last.anchor.every(v => v === 'none'), {restedAt, before: last.before, after: last.after, anchor: last.anchor});
+check('the report carries a timeline up to the jump', Array.isArray(last.trace)
+  && last.trace.some(s => s.k === 's' && s.y === 1238 && s.t >= 0), last.trace);
+check('every report is sent', __beaconCalls === 3, __beaconCalls);
+// wheel / keys move a resting page in one step too: the user's
+await wait(400);
+window.dispatchEvent(new Event('wheel'));
+scrollNow(1600);
+await wait(300);
+window.dispatchEvent(new KeyboardEvent('keydown', {key: 'PageDown'}));
+scrollNow(2200);
+await wait(300);
+check('a wheel or key scroll is not reported', R().reports === 3, R());
 """
 
 

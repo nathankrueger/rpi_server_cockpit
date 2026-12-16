@@ -98,7 +98,7 @@ function slug(s) {
 
 function setText(id, text) {
     const el = typeof id === 'string' ? document.getElementById(id) : id;
-    if (el && el.textContent !== text) el.textContent = text;
+    if (el) setNodeText(el, text);
 }
 
 /** Number + small unit, e.g. setStat('cpu-value', '7.5', '%') */
@@ -112,9 +112,9 @@ function setStat(id, value, unit) {
         el.appendChild(num);
         el.appendChild(h('span.unit'));
     }
-    num.nodeValue = value;
+    if (num.nodeValue !== value) num.nodeValue = value;
     const u = el.querySelector('.unit');
-    if (u) u.textContent = unit || '';
+    if (u) setNodeText(u, unit || '');
 }
 
 function emptyState(iconName, title, text) {
@@ -1907,8 +1907,10 @@ async function fetchInitialStatus() {
 function updateMeter(id, percent) {
     const el = document.getElementById(id);
     if (!el) return;
-    el.style.width = `${Math.max(0, Math.min(100, percent))}%`;
-    el.className = `meter-fill ${C.severity(percent)}`;
+    const width = `${Math.max(0, Math.min(100, percent))}%`;
+    if (el.style.width !== width) el.style.width = width;
+    const cls = `meter-fill ${C.severity(percent)}`;
+    if (el.className !== cls) el.className = cls;
 }
 
 function updateCpuCores(corePercentages) {
@@ -1925,26 +1927,60 @@ function updateCpuCores(corePercentages) {
     corePercentages.forEach((percent, index) => {
         const fill = document.getElementById(`cpu-core-${index}-progress`);
         if (!fill) return;
-        fill.style.height = `${Math.max(2, Math.min(100, percent))}%`;
-        fill.className = `core-fill ${C.severity(percent)}`;
-        fill.parentElement.parentElement.title = `Core ${index}: ${percent.toFixed(1)}%`;
+        const height = `${Math.max(2, Math.min(100, percent))}%`;
+        if (fill.style.height !== height) fill.style.height = height;
+        const cls = `core-fill ${C.severity(percent)}`;
+        if (fill.className !== cls) fill.className = cls;
+        const title = `Core ${index}: ${percent.toFixed(1)}%`;
+        const core = fill.parentElement.parentElement;
+        if (core.title !== title) core.title = title;
     });
 }
 
+// Text in place: rewrite the existing text node's value rather than replacing
+// it (textContent swaps the node out, and with it the browser's box for it).
+function setNodeText(el, text) {
+    const node = el.firstChild;
+    if (node && node.nodeType === Node.TEXT_NODE && !node.nextSibling) {
+        if (node.nodeValue !== text) node.nodeValue = text;
+    } else if (el.textContent !== text) {
+        el.textContent = text;
+    }
+}
+
+// Updated in place every tick: the rows stay, only what changed is written.
+// It used to clear the list and build five new rows every 2s, right where a
+// reader at the bottom of the page is looking.
 function updateTopCpuProcesses(processes) {
     const container = document.getElementById('top-cpu-processes');
     if (!container) return;
-    C.clear(container);
     if (!processes || processes.length === 0) {
-        container.appendChild(h('div.subtle', { text: 'No data' }));
+        if (!container.querySelector(':scope > .subtle') || container.children.length !== 1) {
+            C.clear(container).appendChild(h('div.subtle', { text: 'No data' }));
+        }
         return;
     }
+    container.querySelectorAll(':scope > :not(.proc)').forEach(el => el.remove());
+    const rows = Array.from(container.children);
+    while (rows.length < processes.length) {
+        const row = h('div.proc',
+            h('span.proc-name'),
+            h('span.proc-bar', h('span.proc-fill')),
+            h('span.proc-val.tnum'));
+        container.appendChild(row);
+        rows.push(row);
+    }
+    rows.splice(processes.length).forEach(row => row.remove());
     const max = Math.max(1, ...processes.map(p => p.cpu_percent || 0));
-    processes.forEach(proc => {
-        container.appendChild(h('div.proc', { title: `${proc.name} (pid ${proc.pid})` },
-            h('span.proc-name', { text: proc.name }),
-            h('span.proc-bar', h('span.proc-fill', { style: { width: `${(proc.cpu_percent / max) * 100}%` } })),
-            h('span.proc-val.tnum', { text: `${proc.cpu_percent.toFixed(1)}%` })));
+    processes.forEach((proc, i) => {
+        const row = rows[i];
+        const title = `${proc.name} (pid ${proc.pid})`;
+        if (row.title !== title) row.title = title;
+        setNodeText(row.children[0], proc.name);
+        const width = `${(proc.cpu_percent / max) * 100}%`;
+        const fill = row.children[1].firstChild;
+        if (fill.style.width !== width) fill.style.width = width;
+        setNodeText(row.children[2], `${proc.cpu_percent.toFixed(1)}%`);
     });
 }
 
@@ -1970,7 +2006,7 @@ function handleSystemStatsUpdate(stats) {
             if (!service.link_url) return;
             const link = document.getElementById(`${service.id}-link`);
             const href = ServiceLinks.resolve(service.link_url, stats.hostname, window.location.hostname);
-            if (link && href) link.href = href;
+            if (link && href && link.getAttribute('href') !== href) link.href = href;
         });
     }
 

@@ -1,5 +1,6 @@
 """Server controls: version info, check for updates, restart / update the
 webserver, reboot the host. See utils/server_control.py."""
+import collections
 import json
 import logging
 import threading
@@ -13,12 +14,16 @@ server_bp = Blueprint('server', __name__)
 logger = logging.getLogger(__name__)
 
 # Client-side diagnostics (static/app.js `jumpReporter`): a page that scrolls
-# with no user input reports what resized just before. Logged, never stored;
-# capped so a misbehaving tab can't flood the journal.
+# by itself reports what it measured around the jump. Logged to the journal,
+# and the last few kept in memory (never on disk) so they can be read back over
+# HTTP from a machine whose journal you can't reach. Capped so a misbehaving
+# tab can't flood either.
 _CLIENT_LOG_MAX_BYTES = 32768
 _CLIENT_LOG_PER_MIN = 20
+_CLIENT_LOG_KEEP = 50
 _client_log_lock = threading.Lock()
 _client_log_times = []
+_client_log_recent = collections.deque(maxlen=_CLIENT_LOG_KEEP)
 
 
 def _error(e, status=500):
@@ -95,5 +100,14 @@ def client_scroll_jump():
         if len(_client_log_times) >= _CLIENT_LOG_PER_MIN:
             return jsonify({'success': True, 'logged': False})
         _client_log_times.append(now)
+        _client_log_recent.append({'at': time.time(), 'from': request.remote_addr, 'report': report})
     logger.warning('scroll-jump from %s: %s', request.remote_addr, json.dumps(report, separators=(',', ':')))
     return jsonify({'success': True, 'logged': True})
+
+
+@server_bp.route('/api/client/scroll_jumps', methods=['GET'])
+def client_scroll_jumps():
+    """The last reports this process received, newest last."""
+    with _client_log_lock:
+        recent = list(_client_log_recent)
+    return jsonify({'reports': recent})

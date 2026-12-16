@@ -229,9 +229,13 @@
    few text nodes made it "correct" the scroll by -248px, every time, with
    nothing resized and no script scrolling (caught by the jump reporter,
    2026-11-29). Content heights are kept stable on purpose instead, so
-   nothing here relies on anchoring. */
-html,
-body {
+   nothing here relies on anchoring. On every element, not just html/body:
+   overflow-anchor isn't inherited, and the document scroller's own setting
+   lives on WebKit's RenderView, which html/body don't reach; the jumps went
+   on (Dashboard, 2026-12-16) with it set on html and body only. */
+*,
+*::before,
+*::after {
     overflow-anchor: none;
 }
 

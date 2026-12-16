@@ -1987,30 +1987,105 @@
             while (resized.length > 60) resized.shift();
         }
 
+        // A short timeline of where the page was: every scroll event, and every
+        // DOM mutation batch once the page has loaded (reading scrollY there
+        // lays the page out, which is where an engine-side adjustment would
+        // happen, so `k: 'm'` with a new y and no scroll event yet means the
+        // browser moved the page while laying it out). Not sampled during the
+        // first load: a layout per mutation batch is what made loads slow.
+        const trace = [];
+        let traceFrom = Infinity;
+        function sample(k) {
+            if (now() < traceFrom) return;
+            const se = document.scrollingElement || document.documentElement;
+            const vv = window.visualViewport;
+            trace.push({ t: now(), k, y: Math.round(window.scrollY), h: se.scrollHeight,
+                vt: vv ? Math.round(vv.offsetTop) : null, vh: vv ? Math.round(vv.height) : null });
+            while (trace.length > 80) trace.shift();
+        }
+
+        // The card just under the header: where the reader was, and where the
+        // jump put them. A jump that always lands with some card flush under
+        // the header is an alignment; one that doesn't is an offset.
+        function underHeader() {
+            try {
+                const header = document.querySelector('.app-header');
+                const hb = header ? header.getBoundingClientRect().bottom : 0;
+                const hit = document.elementFromPoint(window.innerWidth / 2, hb + 4);
+                const card = hit && hit.closest('[data-widget-id], .section, .widget, .card');
+                return card ? { el: describe(card), top: Math.round(card.getBoundingClientRect().top - hb) } : null;
+            } catch (e) {
+                return null;
+            }
+        }
+        let atRest = null;         // where the page settled after the last scroll
+        let restTimer = null;
+        let lastScrollAt = -Infinity;
+        let lastDiscrete = -Infinity;
+        let lastTouchEnd = -Infinity;
+
+        function insetBottom() {
+            const probe = document.createElement('div');
+            probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;height:env(safe-area-inset-bottom,0px)';
+            document.body.appendChild(probe);
+            const v = probe.offsetHeight;
+            probe.remove();
+            return v;
+        }
+
+        // A jump: a big step that hits a page at rest (nothing scrolled for
+        // REST_MS) with no finger down. Momentum and the user's own drags are
+        // continuous streams of scroll events, so neither qualifies, which is
+        // why this no longer waits QUIET_MS after the last touch: the jumps
+        // that matter land about a second after the user stops scrolling.
+        const REST_MS = 250;
         function onScroll() {
+            const t = now();
             const y = window.scrollY;
             const dy = lastY === null ? 0 : y - lastY;
+            const restedMs = t - lastScrollAt;
+            const before = atRest;
             lastY = y;
-            if (touching || now() - lastInput < QUIET_MS || Math.abs(dy) < MIN_JUMP_PX || reports >= MAX_REPORTS) return;
+            lastScrollAt = t;
+            sample('s');
+            clearTimeout(restTimer);
+            restTimer = setTimeout(() => {
+                const se = document.scrollingElement || document.documentElement;
+                atRest = { y: Math.round(window.scrollY), h: se.scrollHeight, under: underHeader() };
+            }, REST_MS);
+            // momentum starts the moment the finger lifts, so a page that's
+            // been still for a while can still be flung right after a touchend
+            const resting = (restedMs >= REST_MS && t - lastTouchEnd >= REST_MS) || t - lastInput >= QUIET_MS;
+            // a wheel notch, a key (space, PgDn) or a scrollbar click moves a
+            // resting page in one step too: those are the user's
+            const discrete = t - lastDiscrete < 1000;
+            if (touching || discrete || !resting || Math.abs(dy) < MIN_JUMP_PX || reports >= MAX_REPORTS) return;
             reports++;
             snapshot();
-            const t = now();
             const se = document.scrollingElement || document.documentElement;
             const vv = window.visualViewport;
             const healer = window.viewportHealer;
+            const css = (el, p) => (el ? getComputedStyle(el)[p] : null);
             const report = {
+                v: 2,
                 page: location.pathname,
                 dy: Math.round(dy), y: Math.round(y), max: se.scrollHeight - se.clientHeight,
+                restedMs: Math.round(Math.min(restedMs, 1e6)),
+                before,
+                after: { y: Math.round(y), h: se.scrollHeight, under: underHeader() },
                 inner: [window.innerWidth, window.innerHeight],
-                vv: vv ? [Math.round(vv.height), Math.round(vv.offsetTop), vv.scale] : null,
+                client: se.clientHeight,
+                vv: vv ? [Math.round(vv.height), Math.round(vv.offsetTop), vv.scale, Math.round(vv.pageTop)] : null,
+                insetBottom: insetBottom(),
+                bodyPad: css(document.body, 'paddingBottom'),
                 standalone: !!window.navigator.standalone,
                 sinceInputMs: isFinite(lastInput) ? Math.round(t - lastInput) : null,
                 resized: resized.filter(r => t - r.t < RECENT_MS).map(r => ({ ago: Math.round(t - r.t), el: r.el, dh: r.dh })),
                 calls: calls.filter(c => t - c.t < 3000).map(c => Object.assign({}, c, { t: undefined, ago: Math.round(t - c.t) })),
                 mutated: mutated.filter(m => t - m.t < 600).map(m => ({ ago: Math.round(t - m.t), n: m.n, els: m.els })),
                 active: describe(document.activeElement),
-                anchoring: !!(window.CSS && CSS.supports && CSS.supports('overflow-anchor', 'auto')),
-                bodyOverflow: getComputedStyle(document.body).overflow + '/' + getComputedStyle(document.documentElement).overflow,
+                anchor: [css(document.documentElement, 'overflowAnchor'), css(document.body, 'overflowAnchor'),
+                    css(document.querySelector('.widget, .card'), 'overflowAnchor')],
                 healer: healer && healer.stats ? {
                     heals: healer.stats.heals, deferred: healer.stats.deferred,
                     armed: typeof healer.isArmed === 'function' ? healer.isArmed() : 'old',
@@ -2020,12 +2095,17 @@
                 ua: navigator.userAgent.slice(0, 160),
             };
             lastReport = report;
-            const body = JSON.stringify(report);
-            try {
-                if (!(navigator.sendBeacon && navigator.sendBeacon('/api/client/scroll_jump', new Blob([body], { type: 'application/json' })))) {
-                    fetch('/api/client/scroll_jump', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
-                }
-            } catch (e) { /* diagnostics must never break the page */ }
+            // Send a moment later, so the timeline shows what followed too
+            // (did it move back, did the page height change after).
+            setTimeout(() => {
+                report.trace = trace.filter(s => s.t > t - 2500).map(s => Object.assign({}, s, { t: Math.round(s.t - t) }));
+                const body = JSON.stringify(report);
+                try {
+                    if (!(navigator.sendBeacon && navigator.sendBeacon('/api/client/scroll_jump', new Blob([body], { type: 'application/json' })))) {
+                        fetch('/api/client/scroll_jump', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+                    }
+                } catch (e) { /* diagnostics must never break the page */ }
+            }, 400);
         }
 
         function input() { lastInput = now(); }
@@ -2046,17 +2126,22 @@
                 });
                 mutated.push({ t, n: records.length, els: [...seen] });
                 while (mutated.length > 40) mutated.shift();
+                sample('m');
             }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+            const traceLater = () => { traceFrom = now() + 3000; };
+            if (document.readyState === 'complete') traceLater();
+            else window.addEventListener('load', traceLater, { once: true });
             lastY = window.scrollY;
             const opts = { passive: true, capture: true };
             window.addEventListener('touchstart', () => { touching = true; input(); }, opts);
-            window.addEventListener('touchend', (e) => { touching = !!(e.touches && e.touches.length); input(); }, opts);
-            window.addEventListener('touchcancel', () => { touching = false; input(); }, opts);
+            window.addEventListener('touchend', (e) => { touching = !!(e.touches && e.touches.length); lastTouchEnd = now(); input(); }, opts);
+            window.addEventListener('touchcancel', () => { touching = false; lastTouchEnd = now(); input(); }, opts);
             ['touchmove', 'wheel', 'keydown', 'pointerdown', 'mousedown'].forEach(type => window.addEventListener(type, input, opts));
+            ['wheel', 'keydown', 'mousedown'].forEach(type => window.addEventListener(type, () => { lastDiscrete = now(); }, opts));
             window.addEventListener('scroll', onScroll, { passive: true });
         }
         function state() {
-            return { touching, sinceInputMs: Math.round(now() - lastInput), lastY, reports, last: lastReport };
+            return { touching, sinceInputMs: Math.round(now() - lastInput), lastY, reports, last: lastReport, atRest, traceLength: trace.length };
         }
         return { start, state };
     })();

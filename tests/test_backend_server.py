@@ -142,6 +142,7 @@ def test_server_info_route(client, monkeypatch):
 def jump_log(monkeypatch):
     from routes import server_api
     monkeypatch.setattr(server_api, '_client_log_times', [])
+    monkeypatch.setattr(server_api, '_client_log_recent', server_api.collections.deque(maxlen=server_api._CLIENT_LOG_KEEP))
     return server_api
 
 
@@ -162,3 +163,21 @@ def test_scroll_jump_reports_are_rate_limited(client, jump_log):
     logged = [client.post('/api/client/scroll_jump', json={'n': i}).get_json()['logged'] for i in range(25)]
     assert logged.count(True) == jump_log._CLIENT_LOG_PER_MIN and logged[-1] is False
 
+
+
+def test_scroll_jump_reports_can_be_read_back(client, jump_log):
+    """A machine whose journal you can't reach: its reports over HTTP."""
+    assert client.get('/api/client/scroll_jumps').get_json() == {'reports': []}
+    client.post('/api/client/scroll_jump', json={'page': '/', 'dy': -122})
+    client.post('/api/client/scroll_jump', data='not json', content_type='application/json')
+    client.post('/api/client/scroll_jump', json={'page': '/monitor', 'dy': -248})
+    got = client.get('/api/client/scroll_jumps').get_json()['reports']
+    assert [r['report'] for r in got] == [{'page': '/', 'dy': -122}, {'page': '/monitor', 'dy': -248}]
+    assert all(r['at'] > 0 and 'from' in r for r in got)
+
+
+def test_scroll_jump_read_back_keeps_only_the_latest(client, jump_log, monkeypatch):
+    monkeypatch.setattr(jump_log, '_client_log_recent', jump_log.collections.deque(maxlen=3))
+    for i in range(5):
+        client.post('/api/client/scroll_jump', json={'n': i})
+    assert [r['report']['n'] for r in client.get('/api/client/scroll_jumps').get_json()['reports']] == [2, 3, 4]

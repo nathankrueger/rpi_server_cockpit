@@ -85,6 +85,7 @@ STUB = """
     on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); return fake; },
     emit() { return fake; }, connect() { return fake; }};
   window.io = function () { return fake; };
+  window.__emit = (ev, data) => (handlers[ev] || []).forEach(fn => fn(JSON.parse(JSON.stringify(data))));
 })();
 </script>
 """
