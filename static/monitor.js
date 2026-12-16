@@ -451,6 +451,12 @@ async function updateStockChart() {
     }
 }
 
+// The readout's header is the point's date label (x is a sample index).
+const STOCK_READOUT = {
+    formatX: ({ input, index }) => ({ title: (input.text && input.text[index]) || '' }),
+    formatValue: y => ({ text: `${y >= 0 ? '+' : ''}${y.toFixed(2)}%`, tone: y >= 0 ? 'up' : 'down' }),
+};
+
 function drawStockChart() {
     const stockData = lastStockData;
     if (!stockData || typeof Plotly === 'undefined') return;
@@ -494,7 +500,6 @@ function drawStockChart() {
             mode: 'lines',
             name,
             line: { width: 2, color, shape: 'linear' },
-            hovertemplate: '%{text}<br><b>%{fullData.name}</b>: %{y:+.2f}%<extra></extra>',
         });
         const last = d.cumulative_return[d.cumulative_return.length - 1];
         legend.appendChild(h('span.legend-item', { title: symbol },
@@ -507,7 +512,8 @@ function drawStockChart() {
     const layout = Object.assign(theme, {
         margin: { l: 44, r: 12, t: 6, b: 28 },
         showlegend: false,
-        hovermode: 'x unified',
+        hovermode: false, // ChartReadout shows the values (see chart-readout.js)
+        dragmode: ChartReadout.touchFirst ? false : 'zoom',
         autosize: true,
     });
     layout.xaxis = Object.assign(theme.xaxis, {
@@ -525,6 +531,7 @@ function drawStockChart() {
 
     if (!chartEl.querySelector('.main-svg')) C.clear(chartEl);
     Plotly.react(chartEl, traces, layout, { responsive: true, displayModeBar: false });
+    ChartReadout.attach(chartEl, STOCK_READOUT);
 }
 
 function resizeStockChart() {

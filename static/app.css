@@ -78,6 +78,7 @@
     --bg-grad-2: rgba(96, 165, 250, 0.05);
     --surface: rgba(20, 24, 32, 0.78);
     --surface-solid: #12161e;
+    --surface-glass: rgba(16, 20, 28, 0.84); /* floating readouts over content (blurred behind) */
     --surface-2: #181d27;
     --surface-3: #202634;
     --surface-hover: rgba(255, 255, 255, 0.035);
@@ -127,6 +128,7 @@
     --bg-grad-2: rgba(96, 165, 250, 0.08);
     --surface: rgba(255, 255, 255, 0.86);
     --surface-solid: #ffffff;
+    --surface-glass: rgba(255, 255, 255, 0.88); /* floating readouts over content (blurred behind) */
     --surface-2: #f6f8fb;
     --surface-3: #eceff4;
     --surface-hover: rgba(15, 23, 42, 0.035);
@@ -179,6 +181,7 @@
     --bg-grad-2: transparent;
     --surface: rgba(2, 14, 6, 0.80);
     --surface-solid: #03110a;
+    --surface-glass: rgba(1, 10, 4, 0.88); /* floating readouts over content (blurred behind) */
     --surface-2: #051a0e;
     --surface-3: #082414;
     --surface-hover: rgba(var(--accent-rgb), 0.06);
@@ -2990,4 +2993,282 @@ kbd {
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
+}
+
+/* ---------------------------------------------------- chart readout */
+/* Crosshair, a dot per series and a value card over a Plotly chart
+   (static/chart-readout.js), in place of Plotly's hover label. Positions are
+   written to the individual `translate` property, so a glide is a plain
+   transition on it. */
+.has-readout {
+    position: relative; /* the readout layer is laid over Plotly's figure */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* Touch-first devices draw charts with no Plotly drag mode: a vertical swipe
+   scrolls the page, a sideways drag (or press and hold) scrubs. */
+@media (pointer: coarse) {
+    .has-readout {
+        touch-action: pan-y pinch-zoom;
+    }
+}
+
+/* The modebar stays above a mouse's readout, and steps aside for a finger's
+   (which runs along the top of the plot, where the modebar is). */
+.has-readout .modebar-container {
+    z-index: 4;
+    transition: opacity 160ms var(--ease-out);
+}
+
+.has-readout.is-touch-reading .modebar-container {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.chart-readout {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 3;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 200ms var(--ease-out);
+}
+
+.chart-readout.is-shown {
+    opacity: 1;
+    transition-duration: 90ms;
+}
+
+.chart-readout-line {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    margin-left: -0.5px;
+    background: var(--text-2);
+    opacity: 0.5;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12%, #000 88%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 12%, #000 88%, transparent);
+}
+
+.chart-readout-dot {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 10px;
+    height: 10px;
+    margin: -5px 0 0 -5px;
+    border-radius: 50%;
+    background: var(--c);
+    box-shadow: 0 0 0 2px var(--surface-solid), 0 0 0 5px var(--c-soft), 0 2px 8px rgba(0, 0, 0, 0.3);
+    scale: 0.4;
+    transition: scale 220ms var(--ease-out);
+}
+
+.chart-readout-dot[hidden] {
+    display: none;
+}
+
+.chart-readout.is-shown .chart-readout-dot {
+    scale: 1;
+}
+
+.chart-readout.is-touch .chart-readout-dot {
+    width: 12px;
+    height: 12px;
+    margin: -6px 0 0 -6px;
+}
+
+.chart-readout-card {
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    min-width: 112px;
+    max-width: min(300px, calc(100% - 12px));
+    padding: 8px 11px 9px;
+    border-radius: 11px;
+    background: var(--surface-glass);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    backdrop-filter: blur(14px) saturate(150%);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    contain: layout style;
+    scale: 0.96;
+    transition: scale 220ms var(--ease-out);
+}
+
+.chart-readout.is-shown .chart-readout-card {
+    scale: 1;
+}
+
+.chart-readout.is-glide .chart-readout-line,
+.chart-readout.is-glide .chart-readout-dot {
+    transition: translate 220ms var(--ease-out), scale 220ms var(--ease-out);
+}
+
+.chart-readout.is-glide .chart-readout-card,
+.chart-readout-card.is-moving {
+    transition: translate 220ms var(--ease-out), scale 220ms var(--ease-out);
+}
+
+.chart-readout-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--divider);
+}
+
+.chart-readout-time {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2);
+    letter-spacing: 0.01em;
+}
+
+.chart-readout-sub {
+    font-size: 11px;
+    color: var(--text-3);
+}
+
+.chart-readout-sub:empty {
+    display: none;
+}
+
+.chart-readout-rows {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 4px;
+}
+
+.chart-readout-row {
+    display: contents;
+}
+
+.chart-readout-swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--c);
+    box-shadow: 0 0 0 2.5px var(--c-soft);
+}
+
+.chart-readout-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-2);
+}
+
+.chart-readout-val {
+    justify-self: end;
+    padding-left: 8px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.chart-readout-unit {
+    margin-left: 3px;
+    font-size: 0.9em;
+    font-weight: 500;
+    color: var(--text-3);
+}
+
+.chart-readout-unit:empty {
+    display: none;
+}
+
+.chart-readout-row.is-missing .chart-readout-val {
+    font-weight: 500;
+    color: var(--text-3);
+}
+
+.chart-readout-row.is-missing .chart-readout-swatch {
+    opacity: 0.4;
+}
+
+.chart-readout-val[data-tone="up"] {
+    color: var(--ok);
+}
+
+.chart-readout-val[data-tone="down"] {
+    color: var(--bad);
+}
+
+/* One series: the value is the headline, under the time */
+.chart-readout-card.is-single .chart-readout-head {
+    margin-bottom: 3px;
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+
+.chart-readout-card.is-single .chart-readout-name {
+    display: none;
+}
+
+.chart-readout-card.is-single .chart-readout-rows {
+    grid-template-columns: auto auto;
+    justify-content: start;
+}
+
+.chart-readout-card.is-single .chart-readout-val {
+    justify-self: start;
+    padding-left: 0;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+
+/* Phone-sized charts: smaller, tighter, at most ~60% of the chart's width */
+.chart-readout.is-compact .chart-readout-card {
+    min-width: 96px;
+    max-width: 60%;
+    padding: 6px 9px 7px;
+    border-radius: 10px;
+    font-size: 11.5px;
+}
+
+.chart-readout.is-compact .chart-readout-head {
+    gap: 8px;
+    margin-bottom: 4px;
+    padding-bottom: 4px;
+}
+
+.chart-readout.is-compact .chart-readout-time {
+    font-size: 11px;
+}
+
+.chart-readout.is-compact .chart-readout-sub {
+    font-size: 10.5px;
+}
+
+.chart-readout.is-compact .chart-readout-rows {
+    column-gap: 6px;
+    row-gap: 3px;
+}
+
+.chart-readout.is-compact .chart-readout-val {
+    padding-left: 4px;
+}
+
+.chart-readout.is-compact .chart-readout-card.is-single .chart-readout-val {
+    font-size: 15px;
+}
+
+.chart-readout.is-compact .chart-readout-card.is-single .chart-readout-head {
+    margin-bottom: 1px;
 }

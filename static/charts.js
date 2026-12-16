@@ -513,7 +513,7 @@ function buildChartConfig(chartConfig, seriesDataList) {
         y: ts.data.map(point => point.value),
         mode: 'lines',
         name: ts.name,
-        hovertemplate: `%{y:.2f} ${ts.units || ''}<extra>${ts.name.replace(/[<>&]/g, '')}</extra>`,
+        meta: { units: ts.units || '' }, // for the readout (chart-readout.js)
         line: {
             width: 2,
             // Color follows the series' slot in this chart's config, not its rank in the response
@@ -533,10 +533,14 @@ function buildChartConfig(chartConfig, seriesDataList) {
     const layout = Object.assign(theme, {
         margin: { l: 56, r: 18, t: 10, b: multi ? 70 : 36 },
         showlegend: multi,
-        hovermode: 'x unified',
+        // Plotly's hover label is off: ChartReadout draws the crosshair and
+        // values. On a touch-first device Plotly gets no drag mode at all, so
+        // a swipe over a chart scrolls the page (zoom mode cancels touchstart).
+        hovermode: false,
+        dragmode: ChartReadout.touchFirst ? false : 'zoom',
         autosize: true,
     });
-    layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false, showspikes: true, spikemode: 'across', spikecolor: C.cssVar('--border-strong'), spikethickness: 1, spikedash: 'solid' });
+    layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false });
     layout.yaxis = Object.assign(theme.yaxis, { title: { text: yAxisTitle, font: theme.yaxis.title.font }, fixedrange: false });
     layout.legend = Object.assign(theme.legend, { orientation: 'h', x: 0, y: -0.14, xanchor: 'left', yanchor: 'top' });
     const overlay = thresholdOverlay(chartConfig, seriesDataList);
@@ -674,7 +678,10 @@ let pendingRender = null;
 const PLOTLY_OPTIONS = {
     responsive: true,
     displayModeBar: 'hover',
-    modeBarButtonsToRemove: ['lasso2d', 'select2d', 'toggleSpikelines', 'hoverCompareCartesian', 'hoverClosestCartesian'],
+    // Touch-first: no box zoom / pan tools (a finger drag scrubs, a swipe
+    // scrolls); the +/- zoom, autoscale and reset buttons stay.
+    modeBarButtonsToRemove: ['lasso2d', 'select2d', 'toggleSpikelines', 'hoverCompareCartesian', 'hoverClosestCartesian']
+        .concat(ChartReadout.touchFirst ? ['zoom2d', 'pan2d'] : []),
     displaylogo: false
 };
 
@@ -709,6 +716,7 @@ function plotChart(config, dataBySeriesId) {
         Plotly.newPlot(plotDiv, traces, layout, PLOTLY_OPTIONS);
         plotDiv.dataset.plotted = '1';
     }
+    ChartReadout.attach(plotDiv);
     delete plotDiv.dataset.stale;
     updateChartMeta(config, series);
 }
