@@ -870,6 +870,7 @@
     const DEFAULT_ACCENT = '#3ddc97';
     const MATRIX_ACCENT = '#00ff41';
     const lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    const moreContrastQuery = window.matchMedia ? window.matchMedia('(prefers-contrast: more)') : null;
 
     function hexToRgb(hex) {
         const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
@@ -899,7 +900,388 @@
             const v = parseInt(store.get('matrixAnimationRate'), 10);
             return isFinite(v) && v >= 10 && v <= 1000 ? v : 80;
         },
+        /** Surface tint: a preset id (colors.TINTS) or a custom '#rrggbb'. */
+        tint() {
+            const v = (store.get('cockpit.tint') || '').toLowerCase();
+            if (/^#[0-9a-f]{6}$/.test(v) || colors.TINTS.some(t => t.id === v)) return v;
+            return 'slate';
+        },
+        palette() {
+            const v = store.get('cockpit.palette');
+            return colors.PALETTES.some(p => p.id === v) ? v : 'default';
+        },
+        status() { return store.get('cockpit.status') === 'colorblind' ? 'colorblind' : 'standard'; },
+        /** 'high' or 'standard'; unset follows the system's "increase contrast". */
+        contrast() {
+            const v = store.get('cockpit.contrast');
+            if (v === 'high' || v === 'standard') return v;
+            return moreContrastQuery && moreContrastQuery.matches ? 'high' : 'standard';
+        },
     };
+
+    // ------------------------------------------------------ color settings
+    /*
+     * Appearance → Colors. Besides the accent: a surface tint, the chart
+     * palette, the status palette and a contrast level, all per device (like
+     * the rest of Appearance, never synced).
+     *
+     * app.css stays the source of truth. A choice that differs from the stock
+     * look becomes an override stylesheet, <style id="cockpit-theme-vars">,
+     * with one block per theme, `html[data-theme="…"] {…}`: that selector
+     * outranks app.css's `[data-theme="…"]` and `:root` blocks, wherever it
+     * sits. All three themes are written, so Auto switching light/dark needs
+     * no regeneration. The sheet is cached as `cockpit.themeCss` and the boot
+     * script in base.html puts it in place before first paint, without any
+     * color math of its own. Every value is a plain hex or rgba(): Plotly
+     * (tinycolor), the matrix rain (hexToRgb(cssVar('--bg'))) and the
+     * theme-color meta read them back.
+     */
+    const colors = (function () {
+        const MARK = '/*cockpit-theme 1*/';
+
+        /* Tints re-hue the neutral tokens at their own OKLCH lightness:
+           chroma = the token's chroma × k at the tint's hue. Slate is the
+           stock look; text chroma is capped (TEXT_K_MAX) so text stays text.
+           `accent` takes the accent's hue; a custom '#rrggbb' its hue, and
+           its chroma sets k. */
+        const TINTS = [
+            { id: 'slate', name: 'Slate', hue: null, k: 1 },
+            { id: 'neutral', name: 'Neutral', hue: 264, k: 0 },
+            { id: 'warm', name: 'Warm', hue: 62, k: 1.4 },
+            { id: 'ocean', name: 'Ocean', hue: 236, k: 2.3 },
+            { id: 'forest', name: 'Forest', hue: 165, k: 1.9 },
+            { id: 'plum', name: 'Plum', hue: 322, k: 1.9 },
+            { id: 'accent', name: 'Accent', hue: null, k: 1.9 },
+        ];
+        const TEXT_K_MAX = 1.5;
+        const CUSTOM_K_MAX = 2.6;
+        /* Light surfaces carry almost no chroma (#f4f6f9 is C 0.0045), so a
+           tint there starts from at least this much. */
+        const LIGHT_C_FLOOR = 0.006;
+
+        /* Neutral tokens as [L, C, H, alpha, text] in OKLCH, measured from
+           app.css. An alpha makes an rgba(). Keep in step with app.css. */
+        const NEUTRALS = {
+            graphite: {
+                '--bg': [0.1498, 0.0113, 268],
+                '--surface': [0.2087, 0.0171, 264, 0.78],
+                '--surface-solid': [0.1999, 0.0173, 264],
+                '--surface-glass': [0.1910, 0.0175, 264, 0.84],
+                '--surface-2': [0.2304, 0.0209, 264],
+                '--surface-3': [0.2692, 0.0276, 267],
+                '--header-bg': [0.1498, 0.0113, 268, 0.72],
+                '--scrim': [0.1138, 0.0131, 258, 0.62],
+                '--console-bg': [0.1392, 0.0097, 262],
+                '--text': [0.9425, 0.0087, 265, null, true],
+                '--text-2': [0.7453, 0.0239, 261, null, true],
+                '--text-3': [0.5647, 0.0299, 264, null, true],
+                '--idle': [0.5647, 0.0299, 264, null, true],
+                '--chart-text': [0.6805, 0.0276, 261, null, true],
+                '--console-text': [0.8661, 0.0240, 256, null, true],
+            },
+            light: {
+                '--bg': [0.9725, 0.0045, 258],
+                '--surface': [1, 0, 0, 0.86],
+                '--surface-solid': [1, 0, 0],
+                '--surface-glass': [1, 0, 0, 0.88],
+                '--surface-2': [0.9785, 0.0045, 258],
+                '--surface-3': [0.9513, 0.0074, 261],
+                '--header-bg': [0.9725, 0.0045, 258, 0.78],
+                '--console-bg': [0.1763, 0.0140, 258],
+                '--text': [0.2077, 0.0398, 266, null, true],
+                '--text-2': [0.4455, 0.0374, 257, null, true],
+                '--text-3': [0.6530, 0.0367, 259, null, true],
+                '--idle': [0.7107, 0.0351, 257, null, true],
+                '--chart-text': [0.5544, 0.0407, 257, null, true],
+                '--console-text': [0.8886, 0.0174, 256, null, true],
+            },
+        };
+        /* Light theme lines and washes are the text color at low alpha. */
+        const LIGHT_INK = {
+            '--surface-hover': 0.035, '--surface-sunken': 0.04, '--border': 0.09, '--border-strong': 0.16,
+            '--divider': 0.07, '--track': 0.09, '--chart-grid': 0.07, '--scrim': 0.38,
+        };
+
+        /* High contrast: brighter/darker secondary text, stronger lines,
+           near-opaque cards (less aurora through them). */
+        const HIGH = {
+            graphite: {
+                L: { '--text': 0.975, '--text-2': 0.83, '--text-3': 0.69, '--idle': 0.64, '--chart-text': 0.78 },
+                alpha: { '--surface': 0.95, '--surface-glass': 0.96, '--header-bg': 0.93 },
+                lines: { '--border': 0.15, '--border-strong': 0.26, '--divider': 0.12, '--track': 0.15, '--chart-grid': 0.11, '--surface-hover': 0.06 },
+            },
+            light: {
+                L: { '--text': 0.16, '--text-2': 0.36, '--text-3': 0.49, '--idle': 0.58, '--chart-text': 0.44 },
+                alpha: { '--surface': 0.98, '--surface-glass': 0.98, '--header-bg': 0.95 },
+                lines: { '--border': 0.2, '--border-strong': 0.32, '--divider': 0.14, '--track': 0.16, '--chart-grid': 0.13, '--surface-hover': 0.06 },
+            },
+            matrix: {
+                '--text-2': 'rgba(var(--accent-rgb), 0.96)',
+                '--text-3': 'rgba(var(--accent-rgb), 0.78)',
+                '--idle': 'rgba(var(--accent-rgb), 0.66)',
+                '--border': 'rgba(var(--accent-rgb), 0.4)',
+                '--border-strong': 'rgba(var(--accent-rgb), 0.68)',
+                '--divider': 'rgba(var(--accent-rgb), 0.26)',
+                '--track': 'rgba(var(--accent-rgb), 0.24)',
+                '--chart-grid': 'rgba(var(--accent-rgb), 0.17)',
+                '--chart-text': 'rgba(var(--accent-rgb), 0.93)',
+                '--surface': 'rgba(2, 14, 6, 0.95)',
+                '--surface-glass': 'rgba(1, 10, 4, 0.96)',
+                '--header-bg': 'rgba(0, 0, 0, 0.93)',
+            },
+        };
+
+        /* Chart palettes (--series-1..8), fixed order, one set per mode.
+           Each passed the dataviz validator (lightness band, chroma floor,
+           adjacent-pair CVD ΔE ≥ 8, normal-vision ΔE ≥ 15) against #12161e
+           (dark) and #ffffff (light); the order was chosen by enumerating
+           every permutation. Default = the stock tokens in app.css. */
+        const PALETTES = [
+            {
+                id: 'default', name: 'Default',
+                dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+                light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+            },
+            {
+                id: 'vivid', name: 'Vivid',
+                dark: ['#3692fe', '#f22a36', '#db2fb2', '#b79909', '#0fafbd', '#f36f08', '#8a4af5', '#08b834'],
+                light: ['#0172dc', '#da0324', '#d006a7', '#cdac00', '#03919d', '#e56806', '#761ae3', '#019427'],
+            },
+            {
+                id: 'soft', name: 'Soft',
+                dark: ['#41b197', '#c46761', '#917dca', '#b59845', '#cd7aa2', '#638e4a', '#61a0e0', '#d48557'],
+                light: ['#2da188', '#b34c48', '#7a64b3', '#c7a74d', '#d176a3', '#58823e', '#488acb', '#da8757'],
+            },
+            {
+                id: 'earth', name: 'Earth',
+                dark: ['#4994c5', '#3f8651', '#c8942d', '#ab6595', '#849644', '#b24743', '#06999a', '#c66846'],
+                light: ['#1c70a0', '#266e3b', '#bb881a', '#8c4877', '#6c7e2a', '#972e2d', '#029393', '#b6522d'],
+            },
+        ];
+
+        /* Status (ok = running, warn, bad = stopped/failed, info). The
+           colorblind-safe set keeps every pair apart under protan, deutan and
+           tritan simulation (ΔE ≥ 8; running vs stopped ≥ 23), where the stock
+           green/red pair is 6.5 for deutan on graphite. Searched in OKLCH, ≥ 3:1
+           against the theme's card. Standard = app.css (listed for previews). */
+        const STATUS = {
+            standard: {
+                graphite: { ok: '#34d399', warn: '#fbbf24', bad: '#f87171', info: '#60a5fa' },
+                light: { ok: '#059669', warn: '#d97706', bad: '#dc2626', info: '#2563eb' },
+                matrix: { ok: '#00ff66', warn: '#ffd60a', bad: '#ff4d4d', info: '#39c5ff' },
+            },
+            colorblind: {
+                graphite: { ok: '#3792fd', warn: '#f4c26a', bad: '#e86518', info: '#d3bdfe' },
+                light: { ok: '#0080ca', warn: '#b78006', bad: '#b93f31', info: '#543d9e' },
+                matrix: { ok: '#3792fd', warn: '#f4c26a', bad: '#e86518', info: '#d3bdfe' },
+            },
+        };
+
+        // -- OKLab / OKLCH <-> sRGB (Björn Ottosson's matrices)
+        const toLin = c => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+        const toSrgb = c => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+        function labToLin(L, a, b) {
+            const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+            const m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+            const s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+            return [
+                4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+            ];
+        }
+        /** '#rrggbb' -> [L, C, H] */
+        function hexToOklch(hex) {
+            const rgb = hexToRgb(hex);
+            if (!rgb) return null;
+            const [r, g, b] = [rgb.r, rgb.g, rgb.b].map(v => toLin(v / 255));
+            const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+            const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+            const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+            const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+            const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+            const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+            return [L, Math.hypot(A, B), (Math.atan2(B, A) * 180 / Math.PI + 360) % 360];
+        }
+        /** OKLCH -> {r, g, b} (0-255); chroma is reduced until it fits sRGB. */
+        function oklchToRgb(L, C, H) {
+            const rad = H * Math.PI / 180;
+            const at = c => labToLin(L, c * Math.cos(rad), c * Math.sin(rad));
+            const fits = lin => lin.every(v => v >= -1e-4 && v <= 1 + 1e-4);
+            let lin = at(C);
+            if (!fits(lin)) {
+                let lo = 0, hi = C;
+                for (let i = 0; i < 14; i++) {
+                    const mid = (lo + hi) / 2;
+                    if (fits(at(mid))) lo = mid; else hi = mid;
+                }
+                lin = at(lo);
+            }
+            const [r, g, b] = lin.map(v => Math.round(toSrgb(Math.min(1, Math.max(0, v))) * 255));
+            return { r, g, b };
+        }
+        const hex2 = v => v.toString(16).padStart(2, '0');
+        const rgbHex = c => `#${hex2(c.r)}${hex2(c.g)}${hex2(c.b)}`;
+        const rgbList = c => `${c.r}, ${c.g}, ${c.b}`;
+        const rgba = (c, a) => `rgba(${c.r}, ${c.g}, ${c.b}, ${+a.toFixed(3)})`;
+
+        /** The tint as {hue, k}, or null for the stock (slate) tones. */
+        function resolveTint(tint, accent) {
+            if (/^#[0-9a-f]{6}$/i.test(tint || '')) {
+                const lch = hexToOklch(tint);
+                return { hue: lch[2], k: Math.min(CUSTOM_K_MAX, lch[1] / 0.04) };
+            }
+            const t = TINTS.find(x => x.id === tint);
+            if (!t || t.id === 'slate') return null;
+            if (t.id === 'accent') {
+                const lch = hexToOklch(accent) || [0, 0, 264];
+                // a gray accent has no hue to lend: fall back to neutral
+                return { hue: lch[2], k: lch[1] < 0.02 ? 0 : t.k };
+            }
+            return { hue: t.hue, k: t.k };
+        }
+
+        /** Tinted neutrals for graphite/light: token -> {rgb, alpha}. */
+        function neutrals(theme, tint, high) {
+            const out = {};
+            const hc = high ? HIGH[theme] : null;
+            Object.entries(NEUTRALS[theme]).forEach(([name, [L0, C0, H0, alpha, text]]) => {
+                let C = C0, H = H0;
+                if (tint) {
+                    const k = text ? Math.min(tint.k, TEXT_K_MAX) : tint.k;
+                    const base = theme === 'light' && !text && L0 > 0.9 && L0 < 1 ? Math.max(C0, LIGHT_C_FLOOR) : C0;
+                    C = base * k;
+                    H = tint.hue;
+                }
+                const L = hc && hc.L[name] != null ? hc.L[name] : L0;
+                const a = hc && hc.alpha[name] != null ? hc.alpha[name] : alpha;
+                out[name] = { rgb: oklchToRgb(L, C, H), alpha: a };
+            });
+            return out;
+        }
+
+        /** Token -> value overrides for one theme ({} = stock). */
+        function tokens(theme, opts) {
+            const out = {};
+            const high = opts.contrast === 'high';
+            if (theme !== 'matrix') {
+                const tint = resolveTint(opts.tint, opts.accent);
+                if (tint || high) {
+                    const n = neutrals(theme, tint, high);
+                    Object.entries(n).forEach(([name, v]) => {
+                        out[name] = v.alpha != null ? rgba(v.rgb, v.alpha) : rgbHex(v.rgb);
+                    });
+                    out['--idle-rgb'] = rgbList(n['--idle'].rgb);
+                    if (theme === 'light') {
+                        const ink = n['--text'].rgb;
+                        Object.entries(LIGHT_INK).forEach(([name, a]) => {
+                            const hiA = high && HIGH.light.lines[name];
+                            out[name] = rgba(ink, hiA || a);
+                        });
+                    } else if (high) {
+                        Object.entries(HIGH.graphite.lines).forEach(([name, a]) => {
+                            out[name] = `rgba(255, 255, 255, ${a})`;
+                        });
+                    }
+                    if (tint) {
+                        // the aurora's second glow (stock: a soft blue)
+                        const glow = oklchToRgb(0.714, 0.143 * Math.min(1, tint.k), tint.hue);
+                        out['--bg-grad-2'] = rgba(glow, theme === 'light' ? 0.08 : 0.05);
+                    }
+                }
+            } else if (high) {
+                Object.assign(out, HIGH.matrix);
+            }
+            if (opts.status === 'colorblind') {
+                Object.entries(STATUS.colorblind[theme]).forEach(([role, hex]) => {
+                    const c = hexToRgb(hex);
+                    out[`--${role}`] = hex;
+                    out[`--${role}-rgb`] = rgbList(c);
+                });
+            }
+            const pal = PALETTES.find(p => p.id === opts.palette);
+            if (pal && pal.id !== 'default') {
+                pal[theme === 'light' ? 'light' : 'dark'].forEach((hex, i) => { out[`--series-${i + 1}`] = hex; });
+            }
+            return out;
+        }
+
+        function current() {
+            return {
+                tint: prefs.tint(), palette: prefs.palette(), status: prefs.status(),
+                contrast: prefs.contrast(), accent: prefs.accent(),
+            };
+        }
+
+        /** The override sheet for these settings ('' when it's the stock look). */
+        function css(opts) {
+            opts = opts || current();
+            const blocks = ['graphite', 'light', 'matrix'].map(theme => {
+                const t = tokens(theme, opts);
+                const body = Object.entries(t).map(([k, v]) => `${k}:${v}`).join(';');
+                return body ? `html[data-theme="${theme}"]{${body}}` : '';
+            }).filter(Boolean);
+            return blocks.length ? `${MARK}\n${blocks.join('\n')}` : '';
+        }
+
+        /** Write the sheet (and its boot cache), or drop both for the stock look. */
+        function apply() {
+            const text = css();
+            let el = document.getElementById('cockpit-theme-vars');
+            if (!text) {
+                if (el) el.remove();
+                if (store.get('cockpit.themeCss') !== null) store.remove('cockpit.themeCss');
+                return;
+            }
+            if (!el) {
+                el = document.createElement('style');
+                el.id = 'cockpit-theme-vars';
+                document.head.appendChild(el);
+            }
+            if (el.textContent !== text) el.textContent = text;
+            if (store.get('cockpit.themeCss') !== text) store.set('cockpit.themeCss', text);
+        }
+
+        /** Preview colors of a tint on a theme, for the picker cards. */
+        function tintPreview(theme, tint) {
+            const t = theme === 'light' ? 'light' : 'graphite';
+            const n = neutrals(t, resolveTint(tint, prefs.accent()), false);
+            const hex = name => rgbHex(n[name].rgb);
+            return { bg: hex('--bg'), card: hex(t === 'light' ? '--surface-solid' : '--surface-2'), fg: hex('--text'), fg2: hex('--text-3') };
+        }
+
+        function paletteColors(id, theme) {
+            const p = PALETTES.find(x => x.id === id) || PALETTES[0];
+            return p[theme === 'light' ? 'light' : 'dark'].slice();
+        }
+
+        function statusColors(id, theme) {
+            return Object.assign({}, (STATUS[id] || STATUS.standard)[theme] || STATUS.standard.graphite);
+        }
+
+        const KEYS = ['cockpit.tint', 'cockpit.palette', 'cockpit.status', 'cockpit.contrast'];
+
+        /** True when every color choice (accent included) is the stock one. */
+        function isDefault() {
+            const stockAccent = prefs.theme() === 'matrix' ? MATRIX_ACCENT : DEFAULT_ACCENT;
+            const systemContrast = moreContrastQuery && moreContrastQuery.matches ? 'high' : 'standard';
+            return prefs.accent().toLowerCase() === stockAccent && prefs.tint() === 'slate' &&
+                prefs.palette() === 'default' && prefs.status() === 'standard' &&
+                prefs.contrast() === systemContrast;
+        }
+
+        /** Back to the stock colors: accent, tint, palettes, contrast (follows the system again). */
+        function reset() {
+            store.set('cockpit.accent', prefs.theme() === 'matrix' ? MATRIX_ACCENT : DEFAULT_ACCENT);
+            KEYS.forEach(k => store.remove(k));
+        }
+
+        return {
+            TINTS, PALETTES, STATUS, NEUTRALS, MARK,
+            css, tokens, apply, tintPreview, paletteColors, statusColors, isDefault, reset,
+            hexToOklch, oklchToRgb, resolveTint,
+        };
+    })();
 
     function applyAccent(hex) {
         const rgb = hexToRgb(hex);
@@ -916,6 +1298,7 @@
         root.setAttribute('data-bg', prefs.bg());
         root.setAttribute('data-density', prefs.density());
         applyAccent(prefs.accent());
+        colors.apply();
         const meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute('content', getComputedStyle(root).getPropertyValue('--bg').trim() || '#090b10');
         matrix.sync();
@@ -924,6 +1307,11 @@
 
     if (lightQuery && lightQuery.addEventListener) {
         lightQuery.addEventListener('change', () => { if (prefs.theme() === 'auto') applyTheme(); });
+    }
+    if (moreContrastQuery && moreContrastQuery.addEventListener) {
+        moreContrastQuery.addEventListener('change', () => {
+            if (store.get('cockpit.contrast') === null) { applyTheme(); syncAppearancePanel(); }
+        });
     }
 
     /** Read a resolved CSS token, e.g. cssVar('--text-2') -> '#a4adbc' */
@@ -1140,6 +1528,158 @@
         }
         const speedField = document.getElementById('matrix-speed-field');
         if (speedField) speedField.hidden = bg !== 'matrix';
+        syncColorOptions();
+    }
+
+    /** The Colors part of Appearance: tint / chart / status cards, contrast, reset. */
+    function syncColorOptions() {
+        const theme = prefs.resolvedTheme();
+        const press = (el, on) => {
+            el.classList.toggle('is-on', on);
+            if (el.tagName === 'BUTTON') el.setAttribute('aria-pressed', on ? 'true' : 'false');
+        };
+        const tintBox = document.getElementById('tint-options');
+        if (tintBox) {
+            const tint = prefs.tint();
+            const custom = tint.startsWith('#') ? tint : null;
+            // Matrix takes its whole palette from the accent: no tint there
+            const off = theme === 'matrix';
+            tintBox.classList.toggle('is-disabled', off);
+            tintBox.querySelectorAll('[data-tint]').forEach(el => {
+                const id = el.dataset.tint;
+                press(el, id === 'custom' ? !!custom : id === tint);
+                if (el.tagName === 'BUTTON') el.disabled = off;
+                const value = id === 'custom' ? custom : id;
+                const sw = el.querySelector('.tint-swatch');
+                if (!sw) return;
+                sw.classList.toggle('is-blank', !value);
+                if (!value) return;
+                const p = colors.tintPreview(theme, value);
+                sw.style.setProperty('--sw-bg', p.bg);
+                sw.style.setProperty('--sw-card', p.card);
+                sw.style.setProperty('--sw-fg', p.fg);
+                sw.style.setProperty('--sw-fg2', p.fg2);
+            });
+            const input = document.getElementById('tint-custom');
+            if (input) {
+                input.disabled = off;
+                if (custom && input.value !== custom) input.value = custom;
+            }
+            const hint = document.getElementById('tint-hint');
+            if (hint) {
+                hint.textContent = off
+                    ? 'Matrix takes its colors from the accent, so there’s no tint here.'
+                    : 'The tone of backgrounds, cards and text. Custom takes the hue and strength of the color you pick.';
+            }
+        }
+        const palBox = document.getElementById('palette-options');
+        if (palBox) {
+            const pal = prefs.palette();
+            palBox.querySelectorAll('[data-palette]').forEach(b => {
+                press(b, b.dataset.palette === pal);
+                const cols = colors.paletteColors(b.dataset.palette, theme);
+                b.querySelectorAll('.palette-strip i').forEach((i, n) => { i.style.background = cols[n]; });
+            });
+        }
+        const statusBox = document.getElementById('status-options');
+        if (statusBox) {
+            const st = prefs.status();
+            statusBox.querySelectorAll('[data-status]').forEach(b => {
+                press(b, b.dataset.status === st);
+                const cols = colors.statusColors(b.dataset.status, theme);
+                b.querySelectorAll('.status-dots i').forEach(i => { i.style.background = cols[i.dataset.role]; });
+            });
+        }
+        const contrast = prefs.contrast();
+        document.querySelectorAll('#contrast-options [data-contrast-value]').forEach(b =>
+            b.setAttribute('aria-pressed', b.dataset.contrastValue === contrast ? 'true' : 'false'));
+        const reset = document.getElementById('reset-colors-btn');
+        if (reset) reset.disabled = colors.isDefault();
+    }
+
+    /* A color picker fires `input` continuously while dragging, and a theme
+       change redraws every chart: apply at most every 120ms, and once more
+       after the last change. The setting itself is stored at once. */
+    let colorInputTimer = null;
+    let colorInputPending = false;
+    function applyColorsThrottled() {
+        if (colorInputTimer) { colorInputPending = true; return; }
+        applyTheme();
+        syncAppearancePanel();
+        colorInputTimer = setTimeout(() => {
+            colorInputTimer = null;
+            if (colorInputPending) { colorInputPending = false; applyColorsThrottled(); }
+        }, 120);
+    }
+
+    function setColorPref(key, value) {
+        if (value === null) store.remove(key); else store.set(key, value);
+        applyTheme();
+        syncAppearancePanel();
+    }
+
+    function wireColorOptions() {
+        const tintBox = document.getElementById('tint-options');
+        if (tintBox) {
+            const customCard = tintBox.querySelector('[data-tint="custom"]');
+            colors.TINTS.forEach(t => {
+                tintBox.insertBefore(h('button.tint-option', { type: 'button', dataset: { tint: t.id }, 'aria-pressed': 'false' },
+                    h('span.tint-swatch'), h('span.tint-name', { text: t.name })), customCard);
+            });
+            tintBox.addEventListener('click', (e) => {
+                const b = e.target.closest('button[data-tint]');
+                if (b) setColorPref('cockpit.tint', b.dataset.tint === 'slate' ? null : b.dataset.tint);
+            });
+            const input = document.getElementById('tint-custom');
+            if (input) {
+                // a first pick starts from a muted blue, not the input's black
+                if (!prefs.tint().startsWith('#')) input.value = '#4a6fa5';
+                input.addEventListener('input', () => {
+                    store.set('cockpit.tint', input.value.toLowerCase());
+                    applyColorsThrottled();
+                });
+            }
+        }
+        const palBox = document.getElementById('palette-options');
+        if (palBox) {
+            colors.PALETTES.forEach(p => {
+                palBox.append(h('button.palette-option', { type: 'button', dataset: { palette: p.id }, 'aria-pressed': 'false' },
+                    h('span.palette-strip', { 'aria-hidden': 'true' }, ...p.dark.map(() => h('i'))),
+                    h('span.palette-name', { text: p.name })));
+            });
+            palBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-palette]');
+                if (b) setColorPref('cockpit.palette', b.dataset.palette === 'default' ? null : b.dataset.palette);
+            });
+        }
+        const statusBox = document.getElementById('status-options');
+        if (statusBox) {
+            [['standard', 'Standard'], ['colorblind', 'Colorblind-safe']].forEach(([id, name]) => {
+                statusBox.append(h('button.palette-option', { type: 'button', dataset: { status: id }, 'aria-pressed': 'false' },
+                    h('span.status-dots', { 'aria-hidden': 'true' },
+                        ...['ok', 'warn', 'bad', 'info'].map(role => h('i', { dataset: { role } }))),
+                    h('span.palette-name', { text: name })));
+            });
+            statusBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-status]');
+                if (b) setColorPref('cockpit.status', b.dataset.status === 'standard' ? null : b.dataset.status);
+            });
+        }
+        const contrastBox = document.getElementById('contrast-options');
+        if (contrastBox) {
+            contrastBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-contrast-value]');
+                if (b) setColorPref('cockpit.contrast', b.dataset.contrastValue);
+            });
+        }
+        const reset = document.getElementById('reset-colors-btn');
+        if (reset) {
+            reset.addEventListener('click', () => {
+                colors.reset();
+                applyTheme();
+                syncAppearancePanel();
+            });
+        }
     }
 
     function wireAppearancePanel() {
@@ -1163,11 +1703,11 @@
             if (custom) {
                 custom.addEventListener('input', () => {
                     store.set('cockpit.accent', custom.value);
-                    applyTheme();
-                    syncAppearancePanel();
+                    applyColorsThrottled();
                 });
             }
         }
+        wireColorOptions();
         const themeBox = document.getElementById('theme-options');
         if (themeBox) {
             themeBox.addEventListener('click', (e) => {
@@ -1653,6 +2193,24 @@
             { group: 'Appearance', title: 'Theme: Light', icon: 'sun', run: theme('light') },
             { group: 'Appearance', title: 'Theme: Auto (follow system)', icon: 'sliders', run: theme('auto') },
             { group: 'Appearance', title: 'Theme: Matrix', icon: 'terminal', keywords: 'green rain classic', run: theme('matrix') },
+            prefs.contrast() === 'high'
+                ? { group: 'Appearance', title: 'Contrast: standard', icon: 'sun', keywords: 'high contrast off', run: () => setColorPref('cockpit.contrast', 'standard') }
+                : { group: 'Appearance', title: 'Contrast: high', icon: 'sun', keywords: 'accessibility readable legible borders', run: () => setColorPref('cockpit.contrast', 'high') },
+            prefs.status() === 'colorblind'
+                ? { group: 'Appearance', title: 'Status colors: standard', icon: 'check-circle', keywords: 'green red', run: () => setColorPref('cockpit.status', null) }
+                : { group: 'Appearance', title: 'Status colors: colorblind-safe', icon: 'check-circle', keywords: 'color blind deuteranopia protanopia accessibility blue orange', run: () => setColorPref('cockpit.status', 'colorblind') },
+            ...colors.PALETTES.filter(p => p.id !== prefs.palette()).map(p => ({
+                group: 'Appearance', title: `Chart colors: ${p.name}`, icon: 'chart', keywords: 'palette series',
+                run: () => setColorPref('cockpit.palette', p.id === 'default' ? null : p.id),
+            })),
+            ...colors.TINTS.filter(t => t.id !== prefs.tint()).map(t => ({
+                group: 'Appearance', title: `Surface tint: ${t.name}`, icon: 'layers', keywords: 'background tone color',
+                run: () => setColorPref('cockpit.tint', t.id === 'slate' ? null : t.id),
+            })),
+            ...(colors.isDefault() ? [] : [{
+                group: 'Appearance', title: 'Reset colors', icon: 'rotate-ccw', keywords: 'default accent tint palette',
+                run: () => { colors.reset(); applyTheme(); syncAppearancePanel(); },
+            }]),
             { group: 'Settings', title: 'Open settings', icon: 'sliders', run: () => window.openSettingsModal() },
             { group: 'Server', title: 'Restart webserver', icon: 'refresh', keywords: 'dashboard service reload', run: () => server.restart(false) },
             { group: 'Server', title: 'Update & restart webserver', icon: 'download', keywords: 'git pull upgrade', run: () => server.restart(true) },
@@ -2325,7 +2883,7 @@
         toast, openModal, closeModal, isModalOpen, confirm: confirmDialog,
         setConnection, fetchJSON, postJSON, plotly,
         sparkline, Series,
-        prefs, applyTheme, cssVar, hexToRgb, seriesColors, plotlyTheme,
+        prefs, applyTheme, colors, cssVar, hexToRgb, seriesColors, plotlyTheme,
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
         matrix,

@@ -69,7 +69,10 @@
     --theme-primary-rgb: var(--accent-rgb);
 }
 
-/* Graphite — the default dark theme */
+/* Graphite — the default dark theme.
+   Appearance → Colors (Cockpit.colors in app.js) overrides these per theme
+   from html[data-theme="…"]: its NEUTRALS table copies the neutral tokens
+   below (and light's) in OKLCH, so change both together. */
 :root,
 [data-theme="graphite"] {
     color-scheme: dark;
@@ -1928,6 +1931,173 @@ input[type="range"] {
 
 .accent-swatch[aria-pressed="true"] {
     box-shadow: 0 0 0 2px var(--text);
+}
+
+/* Colors: surface tint, chart and status palettes (Cockpit.colors in app.js).
+   Cards share the theme picker's look; previews are drawn from the generated
+   colors through --sw-* properties. */
+.tint-options,
+.palette-options {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.palette-options-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 520px) {
+    .palette-options {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.tint-option,
+.palette-option {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+    padding: 7px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface-2);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 560;
+    color: var(--text-2);
+    text-align: left;
+    transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.tint-option:hover,
+.palette-option:hover {
+    border-color: rgba(var(--accent-rgb), 0.55);
+}
+
+.tint-option.is-on,
+.palette-option.is-on {
+    border-color: var(--accent);
+    color: var(--text);
+    box-shadow: var(--ring);
+}
+
+.tint-name,
+.palette-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tint-options.is-disabled {
+    opacity: 0.45;
+}
+
+.tint-options.is-disabled .tint-option {
+    cursor: not-allowed;
+    border-color: var(--border);
+    box-shadow: none;
+}
+
+/* A miniature page: the background, two lines of text and a card */
+.tint-swatch {
+    position: relative;
+    height: 30px;
+    border-radius: 5px;
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    background: var(--sw-bg, #090b10);
+    overflow: hidden;
+}
+
+.tint-swatch::before {
+    content: '';
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    bottom: 5px;
+    left: 46%;
+    border-radius: 3px;
+    background: var(--sw-card, #181d27);
+    box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.14);
+}
+
+.tint-swatch::after {
+    content: '';
+    position: absolute;
+    top: 8px;
+    left: 7px;
+    width: 30%;
+    height: 11px;
+    background:
+        linear-gradient(var(--sw-fg, #e9ecf2), var(--sw-fg, #e9ecf2)) 0 0 / 100% 4px no-repeat,
+        linear-gradient(var(--sw-fg2, #6d7688), var(--sw-fg2, #6d7688)) 0 7px / 70% 4px no-repeat;
+    border-radius: 2px;
+}
+
+/* Custom, before anything's picked: a muted color wheel */
+.tint-swatch.is-blank {
+    background: conic-gradient(from 200deg, #4a6fa5, #4a9a8a, #8a9a4a, #a5794a, #a54a6f, #7a4aa5, #4a6fa5);
+}
+
+.tint-swatch.is-blank::before,
+.tint-swatch.is-blank::after {
+    display: none;
+}
+
+/* the whole Custom card opens the color picker */
+.tint-custom-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+.tint-custom-input:disabled {
+    cursor: not-allowed;
+}
+
+.tint-custom:has(.tint-custom-input:focus-visible) {
+    box-shadow: var(--ring);
+}
+
+.palette-strip {
+    display: flex;
+    gap: 2px;
+    height: 14px;
+}
+
+.palette-strip i {
+    flex: 1;
+    min-width: 0;
+    border-radius: 2px;
+}
+
+.palette-strip i:first-child {
+    border-radius: 4px 2px 2px 4px;
+}
+
+.palette-strip i:last-child {
+    border-radius: 2px 4px 4px 2px;
+}
+
+.status-dots {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 14px;
+}
+
+.status-dots i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
 }
 
 /* Toasts */

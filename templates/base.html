@@ -46,6 +46,17 @@
                 d.style.setProperty('--accent-rgb', r + ', ' + g + ', ' + b);
                 d.style.setProperty('--accent-contrast', lum > 0.55 ? '#06110b' : '#ffffff');
             }
+            /* Color settings (surface tint, chart and status palettes,
+               contrast): app.js writes them as an override sheet and caches
+               it; put it in place before first paint. No color math here.
+               Mirrors colors.apply() in static/app.js (keep in sync). */
+            var themeCss = get('cockpit.themeCss');
+            if (themeCss && themeCss.indexOf('/*cockpit-theme') === 0 && themeCss.length < 32768) {
+                var st = document.createElement('style');
+                st.id = 'cockpit-theme-vars';
+                st.textContent = themeCss;
+                document.head.appendChild(st);
+            }
             /* Safe-area insets: an iPhone home-screen app lays out its first
                frames with every inset 0 (header under the status bar, tab bar
                over the home indicator) and gets the real ones a few frames
@@ -153,12 +164,46 @@
                             <button type="button" class="theme-option" data-theme-value="matrix"><span class="theme-swatch swatch-matrix"></span>Matrix</button>
                         </div>
                     </div>
+                    <div class="settings-section-title">Colors</div>
                     <div class="field">
                         <span class="field-label">Accent color</span>
                         <div class="accent-options" id="accent-options">
                             <input type="color" class="color-input" id="accent-custom" title="Custom accent color" aria-label="Custom accent color">
                         </div>
                     </div>
+                    <div class="field">
+                        <span class="field-label" id="tint-label">Surface tint</span>
+                        <div class="tint-options" id="tint-options" role="group" aria-labelledby="tint-label">
+                            {# preset cards are added by app.js (Cockpit.colors.TINTS) before this one #}
+                            <div class="tint-option tint-custom" data-tint="custom" title="Pick any color: the tint takes its hue and strength">
+                                <span class="tint-swatch"></span><span class="tint-name">Custom</span>
+                                <input type="color" class="tint-custom-input" id="tint-custom" aria-label="Custom surface tint">
+                            </div>
+                        </div>
+                        <div class="hint" id="tint-hint">The tone of backgrounds, cards and text.</div>
+                    </div>
+                    <div class="field">
+                        <span class="field-label" id="palette-label">Chart colors</span>
+                        <div class="palette-options" id="palette-options" role="group" aria-labelledby="palette-label"></div>
+                        <div class="hint">Every set is checked for colorblind separation, light and dark. A color you picked for a series stays.</div>
+                    </div>
+                    <div class="field">
+                        <span class="field-label" id="status-label">Status colors</span>
+                        <div class="palette-options palette-options-2" id="status-options" role="group" aria-labelledby="status-label"></div>
+                        <div class="hint">Running, warning, stopped and info. Colorblind-safe swaps green and red for blue and orange.</div>
+                    </div>
+                    <div class="field">
+                        <span class="field-label">Contrast</span>
+                        <div class="segmented" id="contrast-options">
+                            <button type="button" data-contrast-value="standard">Standard</button>
+                            <button type="button" data-contrast-value="high">High</button>
+                        </div>
+                        <div class="hint">High makes secondary text, borders and cards stronger. Until you pick, it follows the system’s “Increase contrast”.</div>
+                    </div>
+                    <div class="field-inline">
+                        <button type="button" class="btn btn-sm btn-ghost" id="reset-colors-btn"><svg class="icon"><use href="#i-rotate-ccw"/></svg>Reset colors</button>
+                    </div>
+                    <div class="settings-section-title">Background &amp; layout</div>
                     <div class="field">
                         <span class="field-label">Background</span>
                         <div class="segmented" id="bg-options">
