@@ -15,7 +15,12 @@ its form from that schema and the API validates against it, so adding a type
 
 Secret fields are stored in config/notifications.json (gitignored) and never
 sent back to the browser.
+
+A field can also name an `action` (a button beside it in the form, e.g.
+Telegram's "Find my chat"); the type answers it in lookup(), which fills the
+field from the service itself instead of making the user hunt for an id.
 """
+import html
 import json
 import re
 import urllib.error
@@ -57,6 +62,7 @@ class Field:
     placeholder: str = ''
     options: Optional[List[str]] = None   # for kind == 'select'
     max_length: int = 300
+    action: Optional[str] = None          # a button beside the field, answered by Channel.lookup()
 
     def to_dict(self):
         return {k: v for k, v in asdict(self).items() if v is not None}
@@ -123,6 +129,14 @@ class Channel:
     def send(self, n: Notification, link: Optional[str] = None) -> Optional[dict]:
         """Deliver now (blocking, bounded by SEND_TIMEOUT_S). Raise ChannelError on failure."""
         raise NotImplementedError
+
+    @classmethod
+    def lookup(cls, field: str, cfg: dict) -> dict:
+        """Answer a field's `action` button from the settings typed so far (not
+        yet validated: the field being looked up is usually still empty).
+        Returns {message, options: [{value, label, detail}], ...}; raises
+        ConfigError (bad settings) or ChannelError (the service said no)."""
+        raise ConfigError(f'{cls.label} has nothing to look up for {field!r}')
 
 
 # ---------------------------------------------------------------- ntfy
@@ -227,6 +241,152 @@ def _retry_after(value) -> Optional[float]:
         return None
 
 
+# ---------------------------------------------------------------- Telegram
+_TG_TOKEN = re.compile(r'^[0-9]{3,20}:[A-Za-z0-9_-]{20,100}$')
+_TG_CHAT = re.compile(r'^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$')
+_TG_EMOJI = {'critical': '🚨', 'warning': '⚠️', 'ok': '✅', 'info': 'ℹ️'}
+_TG_MAX_CHARS = 3800   # Telegram's limit is 4096 characters (UTF-16 units) after parsing; leave room
+_TG_QUIET = ('min', 'low')
+
+
+class TelegramChannel(Channel):
+    """A Telegram bot of your own: alerts arrive as messages from it, on any
+    phone (or computer) with Telegram, through Telegram's own push service.
+    Free. Telegram has no priority levels, only sound or silent: Min and Low
+    are sent silently, everything else as a normal message."""
+    type = 'telegram'
+    label = 'Telegram'
+    description = 'Messages from your own Telegram bot, on any phone with the Telegram app. Free.'
+    setup_help = [
+        'In Telegram, open @BotFather, send /newbot and pick a name. Paste the token it gives you below.',
+        'Send your new bot any message (it can\'t message you first). For several people, make a group with '
+        'everyone and add the bot to it instead.',
+        'Press "Find my chat" and pick the chat, then Send test.',
+        'Telegram has no priority levels: Low arrives silently, everything else as a normal message.',
+    ]
+    fields = [
+        Field('bot_token', 'Bot token', 'secret', required=True, placeholder='123456789:AA…',
+              help='From @BotFather. Stored on the server, never shown again.'),
+        Field('chat_id', 'Chat', 'text', required=True, max_length=40, placeholder='Press Find my chat',
+              help='Who gets the messages: you, or a group the bot is in.', action='Find my chat'),
+    ]
+    api_base = 'https://api.telegram.org'   # tests point this at a local server
+
+    @classmethod
+    def check(cls, cfg):
+        _tg_token(cfg.get('bot_token'))
+        if not _TG_CHAT.match(cfg.get('chat_id', '')):
+            raise ConfigError('Chat must be a chat ID (a number; groups are negative). Press Find my chat.')
+
+    def summary(self):
+        return f"chat {self.cfg.get('chat_id', '')}"
+
+    def payload(self, n: Notification, link: Optional[str] = None) -> dict:
+        message = n.message if len(n.message) <= _TG_MAX_CHARS else n.message[:_TG_MAX_CHARS - 1] + '…'
+        text = f"{_TG_EMOJI.get(n.severity, '')} <b>{html.escape(n.title, quote=False)}</b>\n{html.escape(message, quote=False)}"
+        if link:
+            # As plain text, which Telegram makes tappable; a text link or a button
+            # would be validated, and a LAN address could get the message refused
+            text += f"\n{html.escape(link, quote=False)}"
+        chat = self.cfg['chat_id']
+        return {
+            'chat_id': int(chat) if chat.lstrip('-').isdigit() else chat,
+            'text': text,
+            'parse_mode': 'HTML',
+            'disable_notification': n.priority in _TG_QUIET,
+            'link_preview_options': {'is_disabled': True},
+        }
+
+    def send(self, n, link=None):
+        result = _tg_call(self.api_base, self.cfg['bot_token'], 'sendMessage', self.payload(n, link))
+        return {'id': result.get('message_id')} if isinstance(result, dict) else {}
+
+    @classmethod
+    def lookup(cls, field, cfg):
+        """Find my chat: the chats that messaged the bot (or added it to a group)
+        in the last 24 hours, newest first, from getUpdates. Read-only: no
+        offset is sent, so Telegram keeps the updates and a second press sees
+        the same ones."""
+        if field != 'chat_id':
+            return super().lookup(field, cfg)
+        token = _tg_token(cfg.get('bot_token'))
+        bot = (_tg_call(cls.api_base, token, 'getMe') or {}).get('username') or ''
+        updates = _tg_call(cls.api_base, token, 'getUpdates',
+                           {'timeout': 0, 'allowed_updates': ['message', 'channel_post', 'my_chat_member']}) or []
+        chats = {}
+        for u in updates:
+            for key in ('message', 'edited_message', 'channel_post', 'my_chat_member'):
+                chat = (u.get(key) or {}).get('chat') if isinstance(u, dict) else None
+                if isinstance(chat, dict) and isinstance(chat.get('id'), int):
+                    chats[chat['id']] = (u.get('update_id', 0), chat)
+        options = []
+        for _, chat in sorted(chats.values(), key=lambda x: -x[0]):
+            ctype = chat.get('type', '')
+            if ctype == 'private':
+                label = ' '.join(x for x in (chat.get('first_name'), chat.get('last_name')) if x) or 'Private chat'
+                detail = f"@{chat['username']}" if chat.get('username') else 'Private chat'
+            else:
+                label = chat.get('title') or ctype.title()
+                detail = {'group': 'Group', 'supergroup': 'Group', 'channel': 'Channel'}.get(ctype, ctype.title())
+            options.append({'value': str(chat['id']), 'label': label, 'detail': detail})
+        handle = f'@{bot}' if bot else 'your bot'
+        if options:
+            message = f'Chats that messaged {handle} in the last 24 hours:'
+        else:
+            message = f'No messages yet. Send {handle} any message in Telegram (or add it to a group), then press Find my chat again.'
+        return {'message': message, 'options': options, 'bot': bot,
+                'open_url': f'https://t.me/{bot}' if bot else None,
+                'open_label': f'Open @{bot} in Telegram' if bot else None}
+
+
+def _tg_token(value) -> str:
+    if not isinstance(value, str) or not _TG_TOKEN.match(value.strip()):
+        raise ConfigError('Bot token should look like 123456789:AA… (copy it from @BotFather)')
+    return value.strip()
+
+
+def _tg_call(api_base: str, token: str, method: str, params: Optional[dict] = None):
+    """One Bot API call; returns its `result`. Errors never carry the URL: it
+    holds the token."""
+    url = f'{api_base.rstrip("/")}/bot{token}/{method}'
+    data = json.dumps(params or {}).encode('utf-8')
+    req = urllib.request.Request(url, data=data, method='POST',
+                                 headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=SEND_TIMEOUT_S) as resp:
+            body = json.loads(resp.read(1 << 20))
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read(65536))
+        except Exception:
+            body = {}
+        desc = str(body.get('description') or (e.reason if isinstance(e.reason, str) else 'error'))[:200]
+        params = body.get('parameters') if isinstance(body.get('parameters'), dict) else {}
+        if e.code == 429 or e.code >= 500:
+            raise ChannelError(f'Telegram answered {e.code}: {desc}', retriable=True,
+                               retry_after=_retry_after(params.get('retry_after'))) from None
+        if e.code == 401 or e.code == 404:
+            # 404 is what Telegram answers for a token it doesn't know at all
+            raise ChannelError(f'Telegram rejected the bot token ({e.code}: {desc}). Copy it again from @BotFather.') from None
+        if params.get('migrate_to_chat_id'):
+            raise ChannelError(f"The group became a supergroup; its chat is now {params['migrate_to_chat_id']}. "
+                               'Press Find my chat (or enter that number) and save.') from None
+        if 'chat not found' in desc.lower():
+            raise ChannelError(f'Telegram can\'t find that chat ({e.code}: {desc}). Send the bot a message first, '
+                               'then press Find my chat.') from None
+        if e.code == 409:
+            raise ChannelError(f'Telegram refused it ({e.code}: {desc}). Something else is reading this bot\'s '
+                               'updates (a webhook); use a bot of its own for the dashboard.') from None
+        raise ChannelError(f'Telegram refused it ({e.code}): {desc}') from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        reason = getattr(e, 'reason', e)
+        raise ChannelError(f"Couldn't reach {urllib.parse.urlsplit(url).hostname}: {reason}", retriable=True) from None
+    if not isinstance(body, dict) or not body.get('ok'):
+        desc = str((body or {}).get('description') or 'unexpected answer')[:200] if isinstance(body, dict) else 'unexpected answer'
+        raise ChannelError(f'Telegram refused it: {desc}')
+    return body.get('result')
+
+
 # ---------------------------------------------------------------- registry
 CHANNEL_TYPES: Dict[str, type] = {}
 
@@ -237,6 +397,7 @@ def register(cls):
 
 
 register(NtfyChannel)
+register(TelegramChannel)
 
 
 def channel_types():
@@ -269,6 +430,25 @@ def validate_channel(raw: dict, existing: Optional[dict] = None) -> dict:
     out = {'type': ctype, 'name': name.strip(), 'enabled': enabled}
     out.update(cls.validate(merged))
     return out
+
+
+def lookup_channel_field(raw: dict, field: str, existing: Optional[dict] = None) -> dict:
+    """Run a field's action (Channel.lookup) on a draft whose saved secrets are
+    filled in from `existing`, the way validate_channel does it."""
+    if not isinstance(raw, dict):
+        raise ConfigError('expected a JSON object')
+    ctype = raw.get('type') or (existing or {}).get('type')
+    cls = CHANNEL_TYPES.get(ctype)
+    if cls is None:
+        raise ConfigError(f'unknown channel type {ctype!r}')
+    if not any(f.name == field and f.action for f in cls.fields):
+        raise ConfigError(f'{cls.label} has nothing to look up for {field!r}')
+    merged = {f.name: raw.get(f.name) for f in cls.fields}
+    if existing and existing.get('type') == ctype:
+        for name in cls.secret_fields():
+            if not (isinstance(merged.get(name), str) and merged[name].strip()) and existing.get(name):
+                merged[name] = existing[name]
+    return cls.lookup(field, merged)
 
 
 def valid_id(value) -> bool:

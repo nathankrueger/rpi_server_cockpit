@@ -139,9 +139,18 @@ STUB = """
       if (body.channel) return ok({success: true, ok: true});
       return ok({success: true, ok: false, error: 'ntfy: topic is reserved (HTTP 401)', retriable: false});
     }
+    if (path === '/api/notify/channels/lookup') {
+      S.lookups = (S.lookups || 0) + 1;
+      const bot = {bot: 'cockpit_test_bot', open_url: 'https://t.me/cockpit_test_bot', open_label: 'Open @cockpit_test_bot in Telegram'};
+      if (S.lookups === 1) return ok(Object.assign({success: true, options: [], message: 'No messages yet. Send @cockpit_test_bot any message.'}, bot));
+      return ok(Object.assign({success: true, message: 'Chats that messaged @cockpit_test_bot in the last 24 hours:',
+        options: [{value: '5550001', label: 'Nate K', detail: '@natek'}]}, bot));
+    }
     if (path === '/api/notify/channels' && method === 'POST') {
-      const ch = {id: 'my-phone-9f3c', type: body.type, name: body.name, enabled: true, server: body.server, topic: body.topic,
-        token_set: false, summary: `${body.topic} on ntfy.sh`};
+      const ch = body.type === 'telegram'
+        ? {id: 'nate-k-77aa', type: 'telegram', name: body.name, enabled: true, chat_id: body.chat_id, bot_token_set: true, summary: `chat ${body.chat_id}`}
+        : {id: 'my-phone-9f3c', type: body.type, name: body.name, enabled: true, server: body.server, topic: body.topic,
+          token_set: false, summary: `${body.topic} on ntfy.sh`};
       S.channels.push(ch);
       return ok({success: true, channel: ch});
     }
@@ -335,6 +344,38 @@ await until(() => $('.channel-card .channel-test-result .callout'));
 check('a failed test shows the server’s error', last('/api/notify/channels/test').body.id === 'my-phone-9f3c'
   && /topic is reserved \(HTTP 401\)/.test($('.channel-card .channel-test-result').textContent));
 check('the subtitle names the channel', /sending to My phone/.test($('#alerts-subtitle').textContent), $('#alerts-subtitle').textContent);
+
+// --- a second channel: Telegram, its chat found with "Find my chat"
+btn(/Add channel/).click();
+await until(() => $('.channel-form select[aria-label="Channel type"]'));
+const typeSel = $('.channel-form select[aria-label="Channel type"]');
+check('both channel types are offered, ntfy first', [...typeSel.options].map(o => o.value).join() === 'ntfy,telegram' && typeSel.value === 'ntfy');
+typeSel.value = 'telegram';
+typeSel.dispatchEvent(new Event('change'));
+await until(() => $('.channel-form input[data-field="bot_token"]'));
+const tok = $('.channel-form input[data-field="bot_token"]');
+check('the Telegram form: a secret token, a chat with Find my chat, BotFather steps', tok.type === 'password'
+  && !!btn(/Find my chat/, $('.channel-form')) && /@BotFather/.test($('.channel-steps').textContent) && !$('.channel-form input[data-field="topic"]'));
+tok.value = '123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+tok.dispatchEvent(new Event('input'));
+btn(/Find my chat/, $('.channel-form')).click();
+await until(() => $('.lookup-open'));
+const lk = last('/api/notify/channels/lookup').body;
+check('Find my chat sends the draft and the field', lk.field === 'chat_id' && lk.channel.type === 'telegram' && lk.channel.bot_token === tok.value, lk);
+check('no messages yet: says what to do, links to the bot', /No messages yet/.test($('.lookup-results').textContent)
+  && $('.lookup-open').href === 'https://t.me/cockpit_test_bot' && /Open @cockpit_test_bot/.test($('.lookup-open').textContent));
+btn(/Find my chat/, $('.channel-form')).click();
+await until(() => $('.lookup-option'));
+const chatIn = $('.channel-form input[data-field="chat_id"]');
+check('one chat found: picked, and it names the channel', chatIn.value === '5550001'
+  && $('.channel-form input[aria-label="Name"]').value === 'Nate K' && $('.lookup-option').getAttribute('aria-pressed') === 'true'
+  && /@natek/.test($('.lookup-option').textContent) && !$('.lookup-open'));
+btn(/Add channel/, $('#alerts-footer')).click();
+await until(() => req('/api/notify/channels', 'POST').length === 2 && $$('.channel-card').length === 2);
+const tgSaved = last('/api/notify/channels', 'POST').body;
+check('save sends the Telegram channel', tgSaved.type === 'telegram' && tgSaved.name === 'Nate K' && tgSaved.chat_id === '5550001'
+  && tgSaved.bot_token === tok.value && !('topic' in tgSaved), tgSaved);
+check('its card shows the chat', /chat 5550001/.test($('.channel-card[data-channel="nate-k-77aa"]').textContent));
 
 // --- system: reboot switch, pause
 $('#alerts-tabs [data-tab="system"]').click();

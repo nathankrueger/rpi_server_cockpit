@@ -2181,6 +2181,90 @@ button.error-message {
     line-height: 1.45;
 }
 
+/* A channel field with an action button (Telegram: "Find my chat") */
+.lookup-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    max-width: 470px;   /* the input ends near the other fields' 340px, the button beside it */
+}
+
+.lookup-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+}
+
+.lookup-row > .input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.lookup-row > .btn {
+    flex: none;
+}
+
+.lookup-results {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+}
+
+.lookup-results:empty {
+    display: none;
+}
+
+.lookup-results > .callout {
+    align-self: stretch;
+}
+
+.lookup-options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    align-self: stretch;
+}
+
+.lookup-option {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.lookup-option:hover {
+    border-color: var(--border-strong);
+}
+
+.lookup-option[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.lookup-option-label {
+    font-weight: 600;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.lookup-option-detail {
+    flex: none;
+    font-size: 12px;
+    color: var(--text-3);
+}
+
 .channel-subscribe {
     display: flex;
     align-items: center;

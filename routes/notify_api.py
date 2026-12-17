@@ -14,7 +14,7 @@ from flask import Blueprint, jsonify, request
 
 from notify import Notification, service
 from notify.alerts import RuleError, compile_rule
-from notify.channels import ConfigError, validate_channel
+from notify.channels import ChannelError, ConfigError, lookup_channel_field, validate_channel
 from notify.store import StoreError, validate_services, validate_settings, validate_system
 from utils.subprocess_helper import call_blocking
 
@@ -230,6 +230,27 @@ def test_channel():
                      priority='high', severity='info', source='test', key='test', click_path='/charts#alerts')
     result = service().dispatcher.send_now(cfg, n)
     return jsonify({'success': result['ok'], **result})
+
+
+@notify_bp.route('/api/notify/channels/lookup', methods=['POST'])
+def lookup_channel():
+    """A form field's action button (Telegram's "Find my chat"): {channel:
+    draft (an empty secret uses the saved channel's, named by its id), field}.
+    Asks the service and returns {message, options: [{value, label, detail}]}.
+    Reads only; nothing is saved or sent."""
+    try:
+        body = _body()
+        draft = body.get('channel')
+        field = body.get('field')
+        if not isinstance(draft, dict) or not isinstance(field, str):
+            return _err('send the draft ("channel") and the field to look up ("field")')
+        cid = draft.get('id')
+        existing = _saved_channel(cid) if isinstance(cid, str) else None
+        return jsonify({'success': True, **lookup_channel_field(draft, field, existing)})
+    except (ConfigError, StoreError) as e:
+        return _err(e)
+    except ChannelError as e:
+        return _err(e, 502)
 
 
 # ------------------------------------------------------------------ system / settings / pause

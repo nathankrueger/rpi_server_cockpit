@@ -787,7 +787,7 @@
             h('button.btn.btn-primary.btn-sm.add-channel-btn', { type: 'button', onclick: () => openChannelEditor(null) }, icon('plus'), 'Add channel')));
         if (!ov.channels.length) {
             body.appendChild(h('div.empty', icon('bell'), h('div.empty-title', { text: 'No channels yet' }),
-                h('div', { text: 'Add ntfy to get alerts as push notifications on your iPhone or Android phone.' })));
+                h('div', { text: 'Add ntfy or Telegram to get alerts as push notifications on your iPhone or Android phone.' })));
             return;
         }
         const list = h('div.alert-list');
@@ -889,6 +889,47 @@
             }
         };
 
+        // A field with an `action` (Telegram's "Find my chat"): the button asks the
+        // server, which asks the service, and the answers fill the field when picked
+        const lookupControl = (fd, input) => {
+            const btn = h('button.btn.btn-sm.lookup-btn', { type: 'button' }, icon('search'), fd.action);
+            const out = h('div.lookup-results', { 'aria-live': 'polite' });
+            const pick = (opt) => {
+                values[fd.name] = input.value = opt.value;
+                if (!values.name.trim()) {
+                    values.name = opt.label;
+                    const nameInput = formEl.querySelector('input[aria-label="Name"]');
+                    if (nameInput) nameInput.value = opt.label;
+                }
+                out.querySelectorAll('.lookup-option').forEach(b => b.setAttribute('aria-pressed', b.dataset.value === opt.value ? 'true' : 'false'));
+            };
+            btn.addEventListener('click', async () => {
+                btn.disabled = true;
+                C.clear(out).appendChild(h('span.chip', icon('refresh', 'spin'), 'Looking…'));
+                try {
+                    const res = await api('POST', '/api/notify/channels/lookup', { channel: draft(), field: fd.name }, 30000);
+                    const options = res.options || [];
+                    C.clear(out).appendChild(h('div.subtle', { text: res.message || '' }));
+                    if (options.length) {
+                        out.appendChild(h('div.lookup-options', options.map(opt => h('button.lookup-option', {
+                            type: 'button', 'aria-pressed': opt.value === input.value.trim() ? 'true' : 'false', dataset: { value: opt.value },
+                            onclick: () => pick(opt),
+                        }, h('span.lookup-option-label', { text: opt.label }), h('span.lookup-option-detail', { text: opt.detail || '' })))));
+                        if (options.length === 1 && !input.value.trim()) pick(options[0]);
+                    }
+                    if (res.open_url && !options.length) {
+                        out.appendChild(h('a.btn.btn-sm.btn-ghost.lookup-open', { href: res.open_url, target: '_blank', rel: 'noopener' },
+                            icon('external'), res.open_label || 'Open'));
+                    }
+                } catch (e) {
+                    C.clear(out).appendChild(h('div.callout.bad', icon('alert-circle'), h('span', { text: e.message })));
+                } finally {
+                    btn.disabled = false;
+                }
+            });
+            return h('div.lookup-field', h('div.lookup-row', input, btn), out);
+        };
+
         const drawForm = () => {
             const schema = typeSchema(type);
             C.clear(formEl);
@@ -922,7 +963,8 @@
                 input.value = values[fd.name];
                 input.addEventListener('input', () => { values[fd.name] = input.value; drawHelp(); });
                 inputs[fd.name] = input;
-                formEl.appendChild(field(fd.label + (fd.required ? '' : ' (optional)'), input, fd.help));
+                const control = fd.action ? lookupControl(fd, input) : input;
+                formEl.appendChild(field(fd.label + (fd.required ? '' : ' (optional)'), control, fd.help));
             });
             drawHelp();
         };

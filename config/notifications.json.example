@@ -1,14 +1,16 @@
 {
   "_doc": [
     "Notifications & alerts (notify/). Copy to config/notifications.json, which is gitignored because it holds",
-    "the ntfy topic and token. Usually you don't edit it by hand: Charts -> Alerts writes it. Hand edits apply",
+    "the ntfy topic and the Telegram bot token. Usually you don't edit it by hand: Charts -> Alerts writes it. Hand edits apply",
     "without a restart (the file is re-read when it changes). A broken item is kept, marked invalid in the UI",
     "and skipped; a file that isn't valid JSON is reported and never overwritten.",
     "",
     "Durations are strings: \"90s\", \"10m\", \"1h\", \"1h30m\", \"1d\", or \"0\". A bare number counts as seconds.",
     "",
     "channels[]: where notifications go. type 'ntfy': server (default https://ntfy.sh), topic, token (optional,",
-    "  for a protected topic). Every notification goes to every enabled channel unless a rule names its own.",
+    "  for a protected topic). type 'telegram': bot_token (from @BotFather), chat_id (the 'Find my chat' button",
+    "  in the UI fills it in; a group's id is negative). Telegram has no priority levels: min and low are sent",
+    "  silently. Every notification goes to every enabled channel unless a rule names its own.",
     "",
     "rules[]: threshold alerts on chart data, one state per (rule, series).",
     "  series            series ids (as on the Charts page); a rule on several series alerts per series",
@@ -50,6 +52,14 @@
       "server": "https://ntfy.sh",
       "topic": "cockpit-myhost-change-me",
       "token": ""
+    },
+    {
+      "id": "telegram",
+      "type": "telegram",
+      "name": "Telegram",
+      "enabled": false,
+      "bot_token": "123456789:replace-with-the-token-from-BotFather",
+      "chat_id": "123456789"
     }
   ],
   "rules": [
