@@ -4,6 +4,7 @@
       "id": "media_server",
       "display_name": "Media Server",
       "host": "192.168.1.50",
+      "alt_hosts": [],
       "ssh_user": "admin",
       "ssh_port": 22,
       "ssh_key": null,
@@ -16,7 +17,7 @@
       "enabled": true,
       "shutdown_timeout": 60,
       "post_shutdown_delay": 5,
-      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here"
+      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here. alt_hosts: other addresses the same machine may be at (e.g. a USB WiFi dongle that's sometimes unplugged vs onboard WiFi), tried after host; it's online, and gets the SSH shutdown, at whichever answers"
     }
   ]
 }

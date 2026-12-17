@@ -13,7 +13,8 @@ from .network_utils import check_internet_connectivity
 from .data_utils import lttb_downsample
 from .claude_usage_utils import get_claude_usage
 from .remote_machine_utils import (
-    resolve_host,
+    resolve_hosts,
+    find_machine_host,
     check_machine_online,
     ssh_shutdown,
     control_kasa_plug,

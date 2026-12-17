@@ -222,6 +222,11 @@ Your PC should now appear as a card in the "Remote Machines" group on the dashbo
 > avoids the Tailscale hop. The firewall rule below still allows the Tailnet so
 > any peer (phone/laptop, local or abroad) can SSH in manually via the Tailscale
 > address; the dashboard just doesn't need to.
+>
+> A machine that can be at more than one LAN address (say a USB WiFi adapter
+> that isn't always plugged in, plus onboard WiFi) lists the others in
+> `"alt_hosts": ["192.168.1.x"]`: it reads as online, and gets the SSH
+> shutdown, at whichever address answers.
 
 ---
 

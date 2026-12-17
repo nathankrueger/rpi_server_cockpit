@@ -1,17 +1,57 @@
 """Remote machine status checking and power control utilities."""
 import os
+import re
 import socket
 import time
 
 from utils.subprocess_helper import run as _run
 
 
-def resolve_host(machine_config):
-    """Resolve a remote machine's host from config.
+def resolve_hosts(machine_config):
+    """Every address a machine may answer at, in preference order: `host`,
+    then `alt_hosts` (deduped, blanks dropped). [] if none is configured.
 
-    Returns the host string, or None if not configured.
+    A machine can have more than one address when it can be on the network
+    through different interfaces, e.g. a Pi with a USB WiFi dongle that is
+    sometimes plugged in (one address) and its onboard WiFi (another). It is
+    online when any of them answers.
     """
-    return machine_config.get('host')
+    hosts = []
+    alts = machine_config.get('alt_hosts') or []
+    if isinstance(alts, str):
+        alts = [alts]
+    for h in [machine_config.get('host'), *alts]:
+        if isinstance(h, str) and h.strip() and h.strip() not in hosts:
+            hosts.append(h.strip())
+    return hosts
+
+
+# machine id -> the address it last answered at. Tried first on the next look,
+# so a machine on its alternate address costs one connect per poll, not a
+# timeout on the preferred address every 3 seconds.
+_last_answered = {}
+
+
+def find_machine_host(machine_config, exclude=(), **probe_kw):
+    """The address a machine answers at right now (its SSH port accepts a TCP
+    connection), or None if none does.
+
+    Tries the address it last answered at first, then the rest in config order.
+    `exclude` skips addresses (e.g. one whose SSH just failed). `probe_kw` goes
+    to check_machine_online() (timeout, retries, retry_delay).
+    """
+    hosts = [h for h in resolve_hosts(machine_config) if h not in exclude]
+    mid = machine_config.get('id')
+    last = _last_answered.get(mid)
+    if last in hosts:
+        hosts.remove(last)
+        hosts.insert(0, last)
+    port = machine_config.get('ssh_port', 22)
+    for host in hosts:
+        if check_machine_online(host, port, **probe_kw):
+            _last_answered[mid] = host
+            return host
+    return None
 
 
 def check_machine_online(host, port=22, timeout=0.8, retries=2, retry_delay=0.2):
@@ -35,6 +75,15 @@ def check_machine_online(host, port=22, timeout=0.8, retries=2, retry_delay=0.2)
         if attempt < retries:
             time.sleep(retry_delay)
     return False
+
+
+# ssh's own messages for a session that never started (rc 255 either way).
+_SSH_NEVER_CONNECTED = re.compile(
+    r'ssh: connect to host|Could not resolve hostname|Permission denied'
+    r'|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED'
+    r'|banner exchange|kex_exchange_identification',
+    re.IGNORECASE,
+)
 
 
 def ssh_shutdown(host, user, shutdown_command, port=22, ssh_key=None,
@@ -72,10 +121,17 @@ def ssh_shutdown(host, user, shutdown_command, port=22, ssh_key=None,
 
     try:
         result = _run(cmd, **run_kwargs)
-        # rc 255 is expected — SSH connection drops as the machine shuts down
-        if result.returncode in (0, 255):
+        stderr = result.stderr.strip()
+        if result.returncode == 0:
             return True, ''
-        return False, result.stderr.strip()
+        # rc 255 is also what ssh returns when the connection drops as the
+        # machine shuts down, which is success. But it's ssh's code for every
+        # error of its own too, so a connection that never got as far as
+        # running the command (unreachable, refused, wrong host key, auth) is a
+        # failure: it used to read as success, hiding an unreachable address.
+        if result.returncode == 255 and not _SSH_NEVER_CONNECTED.search(stderr):
+            return True, ''
+        return False, stderr or f'ssh exited with status {result.returncode}'
     except Exception as e:
         return False, str(e)
 
@@ -137,14 +193,17 @@ def read_plug_wattage(plug_name=None, plug_ip=None):
         return None
 
 
-def wait_for_offline(host, port=22, timeout=60, poll_interval=2):
-    """Poll until the remote machine goes offline.
+def wait_for_offline(hosts, port=22, timeout=60, poll_interval=2):
+    """Poll until the remote machine goes offline: none of its addresses
+    (a list, or a single host string) answers.
 
     Returns True if the machine went offline within the timeout.
     """
+    if isinstance(hosts, str):
+        hosts = [hosts]
     start = time.time()
     while time.time() - start < timeout:
-        if not check_machine_online(host, port):
+        if not any(check_machine_online(h, port) for h in hosts):
             return True
         time.sleep(poll_interval)
     return False

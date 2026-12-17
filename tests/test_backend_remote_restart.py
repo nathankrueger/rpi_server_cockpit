@@ -12,7 +12,7 @@ def machine(monkeypatch):
     events, calls = [], []
     monkeypatch.setattr(api, 'get_remote_machine_config', lambda mid: {
         'id': mid, 'host': '10.0.0.9', 'ssh_user': 'me', 'plug_ip': '10.0.0.10'} if mid == 'pc' else None)
-    monkeypatch.setattr(api, 'resolve_host', lambda cfg: cfg['host'])
+    monkeypatch.setattr(api, 'find_machine_host', lambda cfg, exclude=(), **k: cfg['host'])
     monkeypatch.setattr(api, 'ssh_shutdown', lambda *a, **k: (calls.append('ssh_shutdown'), (True, ''))[1])
     monkeypatch.setattr(api, 'wait_for_offline', lambda *a, **k: calls.append('wait_offline') or True)
     monkeypatch.setattr(api, 'control_kasa_plug', lambda action, **k: (calls.append(f'plug_{action}'), (True, ''))[1])

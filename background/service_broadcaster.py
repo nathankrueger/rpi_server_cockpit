@@ -17,8 +17,8 @@ from utils import (
     check_service_status,
     get_service_memory_usage,
     get_services_info,
-    resolve_host,
-    check_machine_online,
+    resolve_hosts,
+    find_machine_host,
     read_plug_wattage,
 )
 from utils.service_health import HEALTH_POLL_INTERVAL_S, evaluate as evaluate_health
@@ -78,19 +78,21 @@ def _remote_machine_poller():
             machines = get_all_remote_machines()
             futures = {}
             for machine in machines:
-                host = resolve_host(machine)
-                if host:
-                    futures[machine['id']] = pool.submit(
-                        check_machine_online, host, machine.get('ssh_port', 22),
-                        retries=1, retry_delay=0.15,
-                    )
+                hosts = resolve_hosts(machine)
+                if hosts:
+                    # Online if any of its addresses answers (see `alt_hosts`);
+                    # tried one after another, so the wait scales with them.
+                    futures[machine['id']] = (pool.submit(
+                        find_machine_host, machine, retries=1, retry_delay=0.15,
+                    ), 5 * len(hosts))
                 else:
                     futures[machine['id']] = None
 
             results = {}
-            for machine_id, future in futures.items():
+            for machine_id, entry in futures.items():
                 try:
-                    results[machine_id] = future.result(timeout=5) if future else False
+                    results[machine_id] = (entry[0].result(timeout=entry[1]) is not None
+                                           if entry else False)
                 except Exception:
                     results[machine_id] = False
 

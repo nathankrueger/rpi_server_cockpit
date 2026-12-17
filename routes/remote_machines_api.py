@@ -13,8 +13,8 @@ from app_state import (
     get_socketio,
 )
 from utils import (
-    resolve_host,
-    check_machine_online,
+    resolve_hosts,
+    find_machine_host,
     ssh_shutdown,
     control_kasa_plug,
     wait_for_offline,
@@ -110,8 +110,8 @@ def control_machine(machine_id):
     def stop_sequence():
         """Graceful shutdown, then cut power once idle. Returns True only if the
         machine ended fully off (plug off); False leaves it as it was."""
-        host = resolve_host(config)
-        if not host:
+        hosts = resolve_hosts(config)
+        if not hosts:
             print(f"Cannot stop {machine_id}: no host configured")
             _emit_progress(machine_id, 'NO HOST — CANNOT SHUTDOWN', state='failed')
             return False
@@ -128,17 +128,31 @@ def control_machine(machine_id):
         plug_name = config.get('plug_name')
         plug_ip = config.get('plug_ip')
 
-        # Step 1: Graceful shutdown via SSH
+        # Step 1: Graceful shutdown via SSH, at whichever of its addresses
+        # answers (see `alt_hosts`). If ssh fails at one (e.g. a host-key
+        # mismatch: the address now belongs to another box), try the next.
         _emit_progress(machine_id, 'SENDING SHUTDOWN...')
-        success, error = ssh_shutdown(host, user, shutdown_cmd, port, ssh_key,
-                                      shell_type=shell_type)
+        tried, success = [], False
+        host = find_machine_host(config)
+        if host is None:
+            print(f"SSH shutdown skipped for {machine_id}: no answer at {', '.join(hosts)}")
+        while host is not None:
+            if len(hosts) > 1:
+                _emit_progress(machine_id, f'SENDING SHUTDOWN TO {host}...')
+            success, error = ssh_shutdown(host, user, shutdown_cmd, port, ssh_key,
+                                          shell_type=shell_type)
+            if success:
+                break
+            print(f"SSH shutdown failed for {machine_id} at {host}: {error}")
+            tried.append(host)
+            host = find_machine_host(config, exclude=tried)
         if not success:
-            print(f"SSH shutdown failed for {machine_id}: {error}")
             _emit_progress(machine_id, 'SSH FAILED — WAITING...')
 
-        # Step 2: Wait for SSH port to close (machine shutting down)
+        # Step 2: Wait for SSH port to close (machine shutting down) on every
+        # address it has
         _emit_progress(machine_id, 'WAITING FOR SHUTDOWN...')
-        wait_for_offline(host, port, timeout)
+        wait_for_offline(hosts, port, timeout)
 
         # Step 3: Wait for power draw to drop (safe to cut power)
         # This prevents cutting power during Windows updates etc.
@@ -205,17 +219,24 @@ def get_machine_details(machine_id):
     if not config:
         return jsonify({'success': False, 'error': 'Unknown machine'}), 404
 
-    host = resolve_host(config)
+    hosts = resolve_hosts(config)
     port = config.get('ssh_port', 22)
-    is_online = check_machine_online(host, port) if host else False
+    answering = find_machine_host(config) if hosts else None
 
     with remote_machine_ops_lock:
         current_op = remote_machine_operations.get(machine_id)
 
+    status = 'OFFLINE'
+    if answering:
+        status = f'ONLINE at {answering}' if len(hosts) > 1 else 'ONLINE'
     lines = [
         f"Remote Machine: {config.get('display_name', machine_id)}",
-        f"Host: {host or 'NOT CONFIGURED'}:{port}",
-        f"Status: {'ONLINE' if is_online else 'OFFLINE'}",
+        f"Host: {hosts[0] if hosts else 'NOT CONFIGURED'}:{port}",
+    ]
+    if len(hosts) > 1:
+        lines.append(f"Alternate hosts: {', '.join(hosts[1:])}")
+    lines += [
+        f"Status: {status}",
         f"SSH User: {config.get('ssh_user', 'N/A')}",
     ]
     if current_op:
