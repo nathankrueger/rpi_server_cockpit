@@ -455,6 +455,100 @@ check('section collapse is per device class', localStorage.getItem('cockpit.layo
   && localStorage.getItem('cockpit.layout.full.dashboard.flag.section.system.collapsed') === null);
 """
 
+GROUP_ROWS_TEST = r"""
+const WIDE = %(wide)s;
+if (!WIDE) {  // a phone-width page: automation rows stack their name line over the run line
+  document.head.insertAdjacentHTML('beforeend', '<style>.page { max-width: 400px; }</style>');
+}
+for (let i = 0; i < 60 && document.querySelectorAll('.group-card .row').length < 5; i++) await wait(50);
+await frame();
+const rows = () => [...document.querySelectorAll('.group-card .row')];
+const box = el => el.getBoundingClientRect();
+check('both kinds of group rows rendered', rows().some(r => r.matches('.entity-row')) && rows().some(r => r.matches('.automation-row')),
+  rows().map(r => r.dataset.rowId));
+const auto = rows().find(r => r.matches('.automation-row'));
+const nameBox = () => box(auto.querySelector('.auto-row-name')), runBox = () => box(auto.querySelector('.auto-run'));
+check(WIDE ? 'wide card: name and run share a line' : 'narrow card: the run line sits under the name line',
+  WIDE ? Math.abs((nameBox().top + nameBox().height / 2) - (runBox().top + runBox().height / 2)) < 2 : runBox().top >= nameBox().bottom,
+  {name: [nameBox().top, nameBox().bottom], run: [runBox().top, runBox().bottom]});
+const heights = () => rows().map(r => Math.round(box(r).height));
+const runRight0 = runBox().right;
+const h0 = heights();
+Cockpit.setEditing(true);
+flush();
+await frame();
+check('Customize adds no line to a group row', JSON.stringify(heights()) === JSON.stringify(h0), {before: h0, editing: heights()});
+if (!WIDE) check('narrow card: the run line keeps its full width in Customize', Math.abs(runBox().right - runRight0) < 0.5,
+  {before: runRight0, editing: runBox().right});
+for (const row of rows()) {
+  const id = row.dataset.rowId, g = row.querySelector(':scope > .drag-handle');
+  const cardGrip = row.closest('.group-card').querySelector(':scope > .drag-handle');
+  const gr = box(g), main = box(row.querySelector('.auto-row-name, .row-main'));
+  const mid = gr.top + gr.height / 2;
+  check(`${id}: grip shows in Customize`, getComputedStyle(g).display !== 'none' && gr.width > 0);
+  check(`${id}: grip sits on the name line, not a line of its own`, mid > main.top && mid < main.bottom,
+    {grip: [gr.top, gr.bottom], name: [main.top, main.bottom]});
+  check(`${id}: grip at the right, in line under the card's grip`, Math.abs(gr.right - box(cardGrip).right) < 1 && gr.left > main.right - 1,
+    {grip: [gr.left, gr.right], card: box(cardGrip).right, name: main.right});
+  const hit = [...row.querySelectorAll('button, input, [role="switch"], .chip')].filter(e => {
+    if (e === g || !box(e).width) return false;
+    const b = box(e);
+    return b.right > gr.left + 0.5 && b.left < gr.right && b.bottom > gr.top && b.top < gr.bottom;
+  });
+  check(`${id}: grip covers no control`, hit.length === 0, hit.map(e => e.className));
+}
+Cockpit.setEditing(false);
+flush();
+check('outside Customize the grips are gone', rows().every(r => getComputedStyle(r.querySelector(':scope > .drag-handle')).display === 'none'));
+check('and the rows are as they were', JSON.stringify(heights()) === JSON.stringify(h0) && Math.abs(runBox().right - runRight0) < 0.5);
+"""
+
+GROUP_FIXTURES = dict(FIXTURES, **{'/api/automations': {'automations': [
+    {'name': 'stress', 'display_name': 'Stress Test', 'enabled': True, 'group': 'Diagnostic'},
+    {'name': 'ps', 'display_name': 'Process List', 'enabled': True, 'group': 'Diagnostic'}]}})
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+@pytest.mark.parametrize('wide', [False, True], ids=['phone', 'desktop'])
+def test_group_row_grips_share_the_row(tmp_path, wide):
+    """In Customize, a grouped row's grip sits at its right end, on its name
+    line: it used to take a line of its own at the left of automation rows."""
+    page = _render_dashboard(tmp_path, GROUP_ROWS_TEST % {'wide': 'true' if wide else 'false'},
+                             fixtures=GROUP_FIXTURES)
+    _assert_all(_run(page, 1440 if wide else 600, 2000))
+
+
+HEADER_TEST = r"""
+const header = document.querySelector('.app-header');
+const look = () => {
+  flush();
+  const cs = getComputedStyle(header);
+  return {stuck: header.classList.contains('is-stuck'), bg: cs.backgroundColor, bf: cs.backdropFilter || cs.webkitBackdropFilter,
+          border: cs.borderBottomColor, h: header.getBoundingClientRect().height};
+};
+const clear = c => /rgba\(.*,\s*0\)$/.test(c);
+const scrollTo = async y => { window.scrollTo(0, y); window.dispatchEvent(new Event('scroll')); await frame(); return look(); };
+const top0 = look();
+check('header is clear at the top of the page', !top0.stuck && top0.bf === 'none' && clear(top0.bg) && clear(top0.border), top0);
+let changes = 0;
+new MutationObserver(ms => { changes += ms.length; }).observe(header, {attributes: true});
+const down = await scrollTo(300);
+check('frosted, with its hairline, once content scrolls under it', down.stuck && /blur/.test(down.bf) && !clear(down.bg) && !clear(down.border), down);
+check('same height either way', down.h === top0.h, {top: top0.h, scrolled: down.h});
+await scrollTo(400);
+await scrollTo(500);
+check('scrolling further touches nothing', changes === 1, changes);
+const back = await scrollTo(0);
+check('clear again back at the top', !back.stuck && back.bf === 'none' && clear(back.bg), back);
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_header_is_clear_at_the_top(tmp_path):
+    page = _render_dashboard(tmp_path, HEADER_TEST)
+    _assert_all(_run(page, 1240, 700))
+
+
 PHONE_SEED = """
 localStorage.setItem('cockpit.layout.full.dashboard.services', JSON.stringify({
   order: ['svc:beta', 'svc:alpha'], sizes: {'svc:alpha': {w: 6, h: null}}}));

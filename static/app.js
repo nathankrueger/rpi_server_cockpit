@@ -1359,6 +1359,25 @@
         };
     }
 
+    // ------------------------------------------------- header scroll edge
+    // The header is clear at the top of the page and frosted once content
+    // scrolls under it (.is-stuck, styled in app.css). Rubber-banding past
+    // the top (negative scrollY on iOS) still reads as "at the top". The
+    // class only changes when crossing the top, so a scroll costs one read.
+    const headerEdge = {
+        start() {
+            const header = document.querySelector('.app-header');
+            if (!header) return;
+            const update = () => {
+                const stuck = window.scrollY > 0;
+                if (header.classList.contains('is-stuck') !== stuck) header.classList.toggle('is-stuck', stuck);
+            };
+            update();   // a restored scroll position
+            window.addEventListener('scroll', update, { passive: true });
+            window.addEventListener('pageshow', update);
+        },
+    };
+
     // --------------------------------------------------------- matrix rain
     const matrix = (function () {
         const GLYPHS = 'アァカサタナハマヤャラワガザダバパイィキシチニヒミリヰギジヂビピウゥクスツヌフムユュルグズブヅプエェケセテネヘメレヱゲゼデベペオォコソトノホモヨョロヲゴゾドボポヴッン' +
@@ -2897,6 +2916,7 @@
     function boot() {
         safeArea.start();
         applyTheme();
+        headerEdge.start();
         wireShell();
         scrollFades.start();
         freshness.start();

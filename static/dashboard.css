@@ -581,20 +581,39 @@
     flex: 1;
 }
 
+/* An automation row: its name line, the run line below it (beside it in a
+   wide card), then the output when there is any. A grid rather than a column
+   so the Customize grip shares the name line, at the right, instead of taking
+   a line of its own. .auto-row-grid is display: contents, so its name and run
+   are the row's own grid items. The output has no area: auto-placed below,
+   it adds a row (and a gap) only while shown. */
 .automation-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-}
-
-.auto-row-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name grip" "run run";
+    gap: 8px 0;
     align-items: center;
 }
 
+.auto-row-grid {
+    display: contents;
+}
+
+.automation-row > .drag-handle {
+    grid-area: grip;
+    margin: -4px calc(-1 * var(--pad)) -4px 0;   /* 26px button, no taller than the name line */
+}
+
+.automation-row .auto-run {
+    grid-area: run;
+}
+
+.automation-row > .automation-output {
+    grid-column: 1 / -1;
+}
+
 .auto-row-name {
+    grid-area: name;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -614,8 +633,15 @@
 }
 
 @container (min-width: 520px) {
-    .auto-row-grid {
-        grid-template-columns: minmax(150px, 0.9fr) minmax(200px, 1.1fr);
+    .automation-row {
+        grid-template-columns: minmax(150px, 0.9fr) minmax(200px, 1.1fr) auto;
+        grid-template-areas: "name run grip";
+    }
+
+    /* the gap is here, not a column-gap: a gap would also sit before the
+       grip's column, which is empty outside Customize */
+    .automation-row .auto-run {
+        margin-left: 8px;
     }
 }
 

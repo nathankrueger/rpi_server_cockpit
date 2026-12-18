@@ -433,10 +433,22 @@ a {
     display: flex;
     align-items: center;
     gap: 18px;
-    background: var(--header-bg);
+    /* Clear while the page is at the top, where nothing is under it but the
+       background (frosting there only smudged the matrix rain); frosted, with
+       its hairline, once content scrolls beneath it (.is-stuck, from app.js).
+       The border is always there, transparent at the top, so the height never
+       changes. */
+    background-color: transparent;
+    border-bottom: 1px solid transparent;
+    transition: background-color var(--dur), border-color var(--dur),
+        -webkit-backdrop-filter var(--dur), backdrop-filter var(--dur);
+}
+
+.app-header.is-stuck {
+    background-color: var(--header-bg);
     -webkit-backdrop-filter: saturate(160%) blur(16px);
     backdrop-filter: saturate(160%) blur(16px);
-    border-bottom: 1px solid var(--divider);
+    border-bottom-color: var(--divider);
 }
 
 .brand {
@@ -2482,11 +2494,14 @@ body.is-editing .drag-handle {
     margin-left: -4px;
 }
 
+/* A row's grip goes last, after its actions, reaching through the card's
+   padding to its edge so its dots line up under the card's own grip.
+   Automation rows put it at the end of their name line (dashboard.css). */
 .row > .drag-handle {
     position: relative;
     flex: 0 0 auto;
-    order: -1;
-    margin-left: -8px;
+    order: 1;
+    margin: 0 calc(-1 * var(--pad)) 0 -10px;
     border-top-width: 9px;
 }
 
@@ -2509,6 +2524,10 @@ body.is-editing .drag-handle {
     border-radius: var(--radius);
     padding-left: 10px;
     padding-right: 10px;
+}
+
+.sort-ghost.row {
+    padding-right: var(--pad);   /* room for the grip, which reaches that far */
 }
 
 .sort-ghost .drag-handle {
