@@ -886,16 +886,41 @@ function renderBluosTile(device, groupName) {
     art.addEventListener('load', () => { art.hidden = false; });
     const artWrap = h('div.media-art', h('div.media-art-placeholder', icon('music')), art);
 
+    // Library: a search field that suggests as you type (MediaLibrary.attachQuick),
+    // and the button that opens the browser (at the results, if something's typed)
+    let search = null;
+    if (device.library) {
+        const quickInput = h('input.input.media-quick-input', {
+            type: 'search', id: `device-${id}-quick`, placeholder: 'Search library', autocomplete: 'off',
+            autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search', 'aria-label': `Search ${displayName(device)} library`,
+        });
+        let quick = null;
+        search = h('div.media-search', quickInput,
+            h('button.btn.btn-ghost.btn-icon.btn-sm.media-library-btn', {
+                type: 'button', id: `device-${id}-library`, 'aria-label': 'Browse and search the library', title: 'Browse & search the library',
+                onclick: () => {
+                    const q = quick ? quick.text() : '';
+                    if (quick) quick.close();
+                    openLibrary(id, false, q ? { q, searchKey: quick.searchKey() } : null);
+                },
+            }, icon('search')));
+        if (window.MediaLibrary) {
+            quick = MediaLibrary.attachQuick(quickInput, {
+                deviceId: id,
+                anchor: search,
+                open: (at) => openLibrary(id, false, at),
+                onStatus: (status) => updateDeviceTile(id, status),
+            });
+        }
+    }
+
     const head = h('div.card-head',
         h('span.icon-chip', icon('music')),
         h('div.card-title', h('div.title-stack',
             groupName ? h('span.eyebrow', { text: groupName }) : null,
             h('span', { text: displayName(device) }))),
+        search,
         h('div.card-actions',
-            device.library ? h('button.btn.btn-ghost.btn-icon.btn-sm.media-library-btn', {
-                type: 'button', id: `device-${id}-library`, 'aria-label': 'Browse and search the library', title: 'Browse & search the library',
-                onclick: () => openLibrary(id),
-            }, icon('search')) : null,
             h('span.chip', h('span.dot', { id: `device-${id}-indicator` }), h('span', { id: `device-${id}-state`, text: 'Connecting' }))));
 
     const title = h('div.media-title', { id: `device-${id}-title`, text: '—' });
@@ -1120,12 +1145,15 @@ function setBluosPlaying(id, playing) {
 
 // Library browser (static/media-library.js): the player's library, TIDAL and
 // other sources, with search. Its footer mirrors the tile's now-playing.
-function openLibrary(id, focusSearch) {
+/** Open the library browser; `at` = {q, item, highlight, searchKey} opens it
+ * at a search / an item (the tile's search field). */
+function openLibrary(id, focusSearch, at) {
     const device = deviceById(id);
     if (!device || !device.library || !window.MediaLibrary) return;
     const pb = devicePlayback[id];
     MediaLibrary.open(device, {
         focusSearch: !!focusSearch,
+        at: at || null,
         status: lastDeviceStatus[id] || null,
         playing: pb ? pb.playing : undefined,
         togglePlay: () => toggleBluosPlay(id),

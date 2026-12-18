@@ -66,34 +66,37 @@ def art_path(device_id, image):
     return f"/api/device/{urllib.parse.quote(device_id, safe='')}/browse_art?t={token}"
 
 
+def _act(device_id, url, is_action):
+    return sign(device_id, 'act', url) if url and is_action(url) else None
+
+
+def client_item(device_id, it, is_action):
+    """One raw item as the browser gets it (module docstring)."""
+    return {
+        'text': it.get('text') or '',
+        'text2': it.get('text2'),
+        'type': it.get('type'),
+        'browse': it.get('browse_key'),
+        'menu': it.get('context_key'),
+        # A track's autoplay link plays it and then the rest of its list,
+        # which is what tapping a track in an album means.
+        'play': _act(device_id, it.get('autoplay_url'), is_action) or _act(device_id, it.get('play_url'), is_action),
+        'action': _act(device_id, it.get('action_url'), is_action),
+        'image': art_path(device_id, it['image']) if it.get('image') else None,
+        'duration': it.get('duration'),
+        'tracks': it.get('tracks'),
+    }
+
+
 def client_page(device_id, page, is_action):
     """A raw page as the browser gets it (module docstring)."""
-    def act(url):
-        return sign(device_id, 'act', url) if url and is_action(url) else None
-
-    def item(it):
-        return {
-            'text': it.get('text') or '',
-            'text2': it.get('text2'),
-            'type': it.get('type'),
-            'browse': it.get('browse_key'),
-            'menu': it.get('context_key'),
-            # A track's autoplay link plays it and then the rest of its list,
-            # which is what tapping a track in an album means.
-            'play': act(it.get('autoplay_url')) or act(it.get('play_url')),
-            'action': act(it.get('action_url')),
-            'image': art_path(device_id, it['image']) if it.get('image') else None,
-            'duration': it.get('duration'),
-            'tracks': it.get('tracks'),
-        }
-
     return {
         'type': page.get('type'),
         'service': page.get('service'),
         'search_key': page.get('search_key'),
         'next': page.get('next_key'),
-        'play': act(page.get('play_url')),
-        'sections': [{'title': s.get('title'), 'items': [item(i) for i in s['items']]}
+        'play': _act(device_id, page.get('play_url'), is_action),
+        'sections': [{'title': s.get('title'), 'items': [client_item(device_id, i, is_action) for i in s['items']]}
                      for s in page.get('sections', [])],
     }
 

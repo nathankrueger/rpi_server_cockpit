@@ -1826,7 +1826,7 @@
         '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
         '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
         '.search-results', '.charts-list', '.rename-suggest', '.series-rows', '.delete-list',
-        '.lib-sources', '.lib-sheet-list',
+        '.lib-sources', '.lib-sheet-list', '.lib-suggest',
     ].join(',');
     const scrollFades = (function () {
         const attached = new WeakSet();

@@ -61,6 +61,7 @@ FIX = {
                              item('B', type='section', text2='1', browse='LM:B')], type='sections', **LIB),
     f'{B}|LM:A|': page([album('Abbey Road', 'The Beatles', 'LM:abbey'), AJA], type='albums', next='LM:A2', **LIB),
     f'{B}|LM:A2|': page([album('Amused to Death', 'Roger Waters', 'LM:amused')], type='albums', **LIB),
+    f'{B}|LM:B|': page([album('Bitches Brew', 'Miles Davis', 'LM:bitches')], type='albums', **LIB),
     f'{B}|LM:aja|': page([item('1. Black Cow', type='track', duration=310, play='sig:/Add?auto=aja0', image=f'{ART}Aja',
                                menu='LM:cow:menu'),
                           item('2. Aja', type='track', duration=477, play='sig:/Add?auto=aja1', image=f'{ART}Aja')],
@@ -162,8 +163,8 @@ check('at the root: the player\'s name, no Back', $('library-subtitle').textCont
 // --- drill down: Albums -> A-Z -> A (cover grid) -> next page
 rowNamed('Albums').click();
 await until(() => body.querySelector('.lib-letter'));
-check('A-Z sections as letters with counts', texts('.lib-letter').join('|') === 'A2|B1', texts('.lib-letter'));
-body.querySelector('.lib-letter').click();
+check('A-Z sections as letters with counts, after an All button', texts('.lib-letter').join('|') === 'AllA–Z|A2|B1', texts('.lib-letter'));
+body.querySelector('.lib-letter:not(.lib-letter-all)').click();
 await until(() => body.querySelector('.lib-tile'));
 check('albums as a cover grid', texts('.lib-tile-title').slice(0, 2).join(',') === 'Abbey Road,Aja', texts('.lib-tile-title'));
 check('breadcrumb and Back', title() === 'A' && $('library-subtitle').textContent === 'Library › Albums' && !$('library-back').hidden,

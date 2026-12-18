@@ -15,6 +15,15 @@
  *
  * The dialog keeps its place between openings (same player): each page in
  * the stack keeps its DOM and scroll position, so Back is instant.
+ *
+ * A letter page (the A-Z buttons of Artists, Albums, Songs...) also lists
+ * everything A-Z under the buttons, a letter at a time as the reader scrolls.
+ *
+ * The search field on the player tile (attachQuick) suggests as you type,
+ * from the dashboard's index of the library (/suggest, utils/media_index.py),
+ * and opens this browser at what was picked: open(dev, {at: {q, item,
+ * highlight}}) puts the full results for q under the item, so Back from it
+ * is the search.
  */
 (function () {
     'use strict';
@@ -43,6 +52,10 @@
     const api = (path) => `/api/device/${encodeURIComponent(device.id)}${path}`;
     const items = (page) => (page && page.sections || []).reduce((all, s) => all.concat(s.items), []);
     const quoted = (s) => `“${s}”`;
+    /** Words as the server's index sees them (media_index.normalize): no
+     * accents, no punctuation, lower case. */
+    const words = (s) => String(s || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
     function get(key, q) {
         const params = new URLSearchParams();
@@ -224,11 +237,7 @@
             home ? get(home).catch(e => ({ error: e })) : Promise.resolve(null),
         ]);
         if (my !== seq) return;
-        if (!topPage.error) {
-            // Sources are the top menu's folders (inputs like Optical / Phono are play items: left out)
-            sources = items(topPage).filter(i => i.browse && !i.play).map(i => ({ key: i.browse, text: i.text }));
-            sources.sort((a, b) => (b.key === home) - (a.key === home));
-        }
+        if (!topPage.error) setSources(topPage);
         const root = home && homePage && !homePage.error ? { key: home, page: homePage }
             : (!home && !topPage.error ? { key: null, page: topPage } : null);
         if (!root) {
@@ -244,6 +253,67 @@
         mount(entry.el);
         renderSources();
         renderChrome();
+    }
+
+    function setSources(topPage) {
+        const home = (device.library && device.library.home) || null;
+        // Sources are the top menu's folders (inputs like Optical / Phono are play items: left out)
+        sources = items(topPage).filter(i => i.browse && !i.play).map(i => ({ key: i.browse, text: i.text }));
+        sources.sort((a, b) => (b.key === home) - (a.key === home));
+    }
+
+    /** The source chips, when the browser was opened somewhere other than its home page. */
+    async function loadSources() {
+        const dev = device;
+        let topPage;
+        try {
+            topPage = await get(null);
+        } catch (err) {
+            return;   // no chips; the page itself still works
+        }
+        if (device !== dev) return;
+        setSources(topPage);
+        const src = stack[0] && sources.find(s => s.key === stack[0].key);
+        if (src) {
+            source = src;
+            stack[0].title = src.text;
+        }
+        renderSources();
+        renderChrome();
+    }
+
+    /**
+     * Open at a place (the tile's search field): {q, item, highlight, searchKey}.
+     * The stack becomes home › results for q › item, so Back from the item is
+     * the full search and Back again the library. Pages not shown yet load
+     * when Back reaches them.
+     */
+    function goTo(at) {
+        closeSheet(true);
+        clearTimeout(searchTimer);
+        const home = (device.library && device.library.home) || null;
+        let root = stack[0];
+        if (!root || root.kind || root.key !== home) {
+            source = sources.find(s => s.key === home) || { key: home, text: 'Library' };
+            root = { key: home, title: source.text };
+            if (!sources.length) loadSources();
+        } else {
+            source = sources.find(s => s.key === home) || source;
+        }
+        stack = [root];
+        const key = at.searchKey || searchKey();
+        if (at.q && key) stack.push({ kind: 'search', key, q: at.q, title: quoted(at.q) });
+        els.input.value = at.q || '';
+        if (at.item && at.item.browse) {
+            stack.push({ key: at.item.browse, title: at.item.text, item: at.item, highlight: at.highlight || null });
+        }
+        renderSources();
+        if (top().el) {
+            mount(top().el, 0);
+            renderChrome();
+        } else {
+            load(top());
+        }
     }
 
     function switchSource(key) {
@@ -277,6 +347,22 @@
         entry.el = renderPage(entry);
         mount(entry.el);
         renderChrome();
+        if (entry.highlight) reveal(entry);
+    }
+
+    /** Mark the song that was picked in the tile's search, and scroll to it. */
+    function reveal(entry) {
+        const want = words(entry.highlight).join(' ');
+        entry.highlight = null;
+        // An album lists "1. So What": the number goes
+        const bare = (t) => words(t).join(' ').replace(/^\d+ /, '');
+        const found = Array.from(entry.el.querySelectorAll('.lib-row'))
+            .find(r => bare((r.querySelector('.lib-title') || {}).textContent) === want);
+        if (!found) return;
+        found.classList.add('is-found');
+        const box = els.body.getBoundingClientRect();
+        const at = found.getBoundingClientRect();
+        els.body.scrollTop += at.top - box.top - (box.height - at.height) / 2;
     }
 
     function push(entry) {
@@ -339,6 +425,9 @@
         }
         sections.forEach(sec => root.appendChild(renderSection(entry, sec, page)));
         if (page.next) root.appendChild(renderMore(entry));
+        const letters = sections.length === 1 && layoutFor(sections[0].type || page.type, sections[0].items) === 'letters'
+            ? sections[0].items.filter(i => i.browse) : [];
+        if (letters.length > 1) root.appendChild(renderAZ(letters));
         return root;
     }
 
@@ -382,6 +471,17 @@
         const body = layout === 'letters' ? h('div.lib-letters')
             : layout === 'grid' ? h('div.lib-grid') : h('div.lib-list');
         const make = (it) => (layout === 'letters' ? letter(it) : layout === 'grid' ? tile(it) : row(it, showThumbs));
+        if (layout === 'letters' && sec.items.filter(i => i.browse).length > 1) {
+            body.appendChild(h('button.lib-letter.lib-letter-all', {
+                type: 'button', 'aria-label': 'All, A to Z: scroll to the full list',
+                onclick: () => {
+                    const az = body.closest('.lib-page').querySelector('.lib-az');
+                    if (!az) return;
+                    const box = els.body.getBoundingClientRect();
+                    els.body.scrollTo({ top: els.body.scrollTop + az.getBoundingClientRect().top - box.top, behavior: 'smooth' });
+                },
+            }, h('span', { text: 'All' }), h('small', { text: 'A–Z' })));
+        }
         sec.items.forEach(it => body.appendChild(make(it)));
         // "Load more" appends to the last section with the same layout
         entry.append = (more) => more.forEach(it => body.appendChild(make(it)));
@@ -475,6 +575,70 @@
             io.observe(wrap);
         }
         return wrap;
+    }
+
+    /**
+     * Everything on a letter page, A-Z, under its letter buttons: each letter's
+     * own page(s), fetched in order as the reader nears the end (a letter
+     * heading that sticks while its items scroll by). The player's pages, so
+     * its sort order; nothing is fetched until it's about to be seen.
+     */
+    function renderAZ(letters) {
+        const body = h('div.lib-az-body');
+        const btn = h('button.btn.btn-sm', { type: 'button' }, 'Load more');
+        const wrap = h('div.lib-more', btn);
+        const el = h('section.lib-section.lib-az',
+            h('div.lib-section-head', h('span.lib-section-title', { text: 'All, A–Z' })), body, wrap);
+        let li = 0;          // next letter to start
+        let next = null;     // the current letter's next page
+        let cur = null;      // {list, make}
+        let busy = false;
+        let io = null;
+        const finished = () => !next && li >= letters.length;
+        const startLetter = (l, page) => {
+            const list = items(page);
+            const layout = layoutFor(page.type, list) === 'grid' ? 'grid' : 'list';
+            const thumbs = layout === 'list' && list.some(i => i.image) && new Set(list.map(i => i.image)).size > 1;
+            const box = layout === 'grid' ? h('div.lib-grid') : h('div.lib-list');
+            body.append(h('div.lib-az-head', { text: l.text }), box);
+            return { box, make: (it) => (layout === 'grid' ? tile(it) : row(it, thumbs)) };
+        };
+        const more = async () => {
+            if (busy || finished()) return;
+            busy = true;
+            btn.textContent = 'Loading…';
+            const l = next ? null : letters[li];
+            let page;
+            try {
+                page = await get(next || l.browse);
+            } catch (err) {
+                btn.textContent = 'Couldn’t load more: try again';
+                busy = false;
+                return;
+            }
+            if (l) {
+                li++;
+                cur = startLetter(l, page);
+            }
+            items(page).forEach(it => cur.box.appendChild(cur.make(it)));
+            next = page.next || null;
+            busy = false;
+            if (finished()) {
+                if (io) io.disconnect();
+                wrap.remove();
+                return;
+            }
+            btn.textContent = 'Load more';
+            if (io) { io.unobserve(wrap); io.observe(wrap); }   // still in view: keep going
+        };
+        btn.addEventListener('click', more);
+        if ('IntersectionObserver' in window) {
+            io = new IntersectionObserver((ents) => {
+                if (ents.some(e => e.isIntersecting) && wrap.isConnected) more();
+            }, { root: els.body, rootMargin: '0px 0px 1200px 0px' });
+            io.observe(wrap);
+        }
+        return el;
     }
 
     // ------------------------------------------------------------ actions
@@ -621,7 +785,8 @@
 
     /**
      * Open the browser for a device ({id, display_name, library: {home}}).
-     * options: {togglePlay(), onStatus(status), status, playing, focusSearch}
+     * options: {togglePlay(), onStatus(status), status, playing, focusSearch,
+     *           at: {q, item, highlight, searchKey} (goTo)}
      */
     function open(dev, options = {}) {
         bind();
@@ -631,14 +796,319 @@
         if (options.status !== undefined) status(dev.id, options.status, options.playing);
         else renderNow();
         C.openModal('libraryModal');
-        if (!stack.length) start();
+        if (options.at) goTo(options.at);
+        else if (!stack.length) start();
         else renderChrome();
         if (options.focusSearch) setTimeout(() => { if (!els.input.disabled) els.input.focus(); }, 60);
+    }
+
+    // ------------------------------------------------- quick search (tile)
+    // The search field on the player tile. Suggestions come from the
+    // dashboard's index of the library (GET /suggest, utils/media_index.py,
+    // sub-millisecond on the server). The server is asked only once typing
+    // pauses for QUICK_DEBOUNCE_MS; meanwhile every keystroke narrows what's
+    // already on screen with the same rule the server uses (O(shown)), and
+    // answers are kept per query (LRU), so Backspace or retyping asks nothing.
+    const QUICK_DEBOUNCE_MS = 200;
+    const QUICK_CACHE = 60;
+    const QUICK_PRIME_MS = 5 * 60 * 1000;
+    const QUICK_SUB = { artist: 'Artist', composer: 'Composer' };
+
+    /** Every query word starts one of the item's words (the index's rule). */
+    function matchesAll(it, qw) {
+        const all = words(it.text).concat(words(it.text2));
+        return qw.every(q => all.some(w => w.startsWith(q)));
+    }
+
+    /** The title, with the start of each word a query word matched in bold. */
+    function marked(text, qw) {
+        const out = [];
+        const re = /[\p{L}\p{N}]+/gu;
+        let last = 0;
+        let m;
+        while ((m = re.exec(text))) {
+            const w = words(m[0])[0] || '';
+            const q = qw.filter(x => w.startsWith(x)).sort((a, b) => b.length - a.length)[0];
+            if (!q) continue;
+            out.push(text.slice(last, m.index), h('b', { text: m[0].slice(0, q.length) }));
+            last = m.index + Math.min(q.length, m[0].length);
+        }
+        out.push(text.slice(last));
+        return out.filter(Boolean);
+    }
+
+    /**
+     * Wire a tile's search field. cfg: {deviceId, anchor (the element the
+     * list hangs under), open(at | null), onStatus(status)}.
+     */
+    function attachQuick(input, cfg) {
+        const listId = `${input.id || 'lib-quick'}-list`;
+        const panel = h('div.lib-suggest', { id: listId, role: 'listbox', 'aria-label': 'Suggestions', hidden: true });
+        const cache = new Map();          // normalized query -> answer
+        let timer = null;
+        let asked = 0;                    // bumps per request; late answers are dropped
+        let primedAt = 0;
+        let shown = null;                 // {key, data}: what the list was built from
+        let searchKeyHint = null;
+        let options = [];                 // [{el, pick}]
+        let active = -1;
+        let listening = false;
+
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-autocomplete', 'list');
+        input.setAttribute('aria-expanded', 'false');
+        input.setAttribute('aria-controls', listId);
+        const url = (q) => `/api/device/${encodeURIComponent(cfg.deviceId)}/suggest${q ? `?q=${encodeURIComponent(q)}` : ''}`;
+        const typed = () => input.value.trim();
+        const keyOf = (q) => words(q).join(' ');
+
+        function remember(key, data) {
+            cache.delete(key);
+            cache.set(key, data);
+            if (cache.size > QUICK_CACHE) cache.delete(cache.keys().next().value);
+        }
+
+        function narrow(data, qw) {
+            return Object.assign({}, data, {
+                sections: (data.sections || []).map(sec => Object.assign({}, sec, { items: sec.items.filter(it => matchesAll(it, qw)) })),
+            });
+        }
+
+        // ---- the list
+        function place() {
+            if (panel.hidden) return;
+            const anchor = (cfg.anchor || input).getBoundingClientRect();
+            if (anchor.bottom < 0 || anchor.top > window.innerHeight) { close(); return; }
+            const vv = window.visualViewport;
+            const viewH = vv ? vv.height + vv.offsetTop : window.innerHeight;
+            const width = Math.min(Math.max(anchor.width, 340), window.innerWidth - 16);
+            const left = Math.min(Math.max(8, anchor.left), window.innerWidth - width - 8);
+            const topPx = anchor.bottom + 6;
+            panel.style.left = `${Math.round(left)}px`;
+            panel.style.top = `${Math.round(topPx)}px`;
+            panel.style.width = `${Math.round(width)}px`;
+            panel.style.maxHeight = `${Math.max(140, Math.round(viewH - topPx - 12))}px`;
+        }
+        const onOutside = (e) => {
+            if (!panel.contains(e.target) && !(cfg.anchor || input).contains(e.target)) close();
+        };
+        function listen(on) {
+            if (on === listening) return;
+            listening = on;
+            const m = on ? 'addEventListener' : 'removeEventListener';
+            window[m]('scroll', place, { capture: true, passive: true });
+            window[m]('resize', place);
+            if (window.visualViewport) {
+                window.visualViewport[m]('resize', place);
+                window.visualViewport[m]('scroll', place);
+            }
+            document[m]('pointerdown', onOutside, true);
+        }
+        function openList() {
+            if (!panel.isConnected) document.body.appendChild(panel);
+            panel.hidden = false;
+            input.setAttribute('aria-expanded', 'true');
+            listen(true);
+            place();
+        }
+        function close() {
+            if (panel.hidden) return;
+            panel.hidden = true;
+            input.setAttribute('aria-expanded', 'false');
+            input.removeAttribute('aria-activedescendant');
+            active = -1;
+            listen(false);
+        }
+
+        function setActive(i) {
+            if (active >= 0 && options[active]) options[active].el.classList.remove('is-active');
+            active = i;
+            const o = options[active];
+            if (!o) { input.removeAttribute('aria-activedescendant'); return; }
+            o.el.classList.add('is-active');
+            input.setAttribute('aria-activedescendant', o.el.id);
+            const pr = panel.getBoundingClientRect();
+            const r = o.el.getBoundingClientRect();
+            if (r.top < pr.top) panel.scrollTop -= pr.top - r.top + 4;
+            else if (r.bottom > pr.bottom) panel.scrollTop += r.bottom - pr.bottom + 4;
+        }
+
+        function option(content, pick, extra) {
+            const el = h('div.lib-sug-row', { id: `${listId}-${options.length}`, role: 'option' }, content, extra);
+            const n = options.length;
+            el.addEventListener('pointerdown', (e) => e.preventDefault());   // keep focus (and the keyboard) in the field
+            el.addEventListener('click', (e) => { if (!e.target.closest('.lib-sug-play')) pick(); });
+            el.addEventListener('pointermove', () => { if (active !== n) setActive(n); });
+            options.push({ el, pick });
+            return el;
+        }
+
+        function render(q, data, pending) {
+            const qw = words(q);
+            C.clear(panel);
+            options = [];
+            active = -1;
+            input.removeAttribute('aria-activedescendant');
+            if (data.search_key) searchKeyHint = data.search_key;
+            (data.sections || []).forEach(sec => {
+                if (!sec.items.length) return;
+                panel.appendChild(h('div.lib-sug-head', { role: 'presentation', text: sec.title || '' }));
+                sec.items.forEach(it => {
+                    const sub = QUICK_SUB[it.type] || it.text2 || '';
+                    panel.appendChild(option([
+                        cover(it, 'lib-thumb lib-sug-thumb', 36),
+                        h('span.lib-text', h('span.lib-title', ...marked(it.text, qw)), sub ? h('span.lib-sub', { text: sub }) : null),
+                    ], () => pick(it), it.play ? h('button.btn.btn-ghost.btn-icon.lib-sug-play', {
+                        type: 'button', tabindex: '-1', 'aria-label': `Play ${it.text}`, title: 'Play',
+                        onpointerdown: (e) => e.preventDefault(),
+                        onclick: (e) => playNow(it, e.currentTarget.closest('.lib-sug-row')),
+                    }, icon('play')) : null));
+                });
+            });
+            if (!options.length) {
+                panel.appendChild(h('div.lib-sug-empty', {
+                    text: pending ? 'Searching…'
+                        : (data.building && data.source !== 'index' ? 'Indexing the library…' : 'No matches in the library'),
+                }));
+            }
+            panel.appendChild(option([
+                h('span.lib-sug-icon', icon('search')),
+                h('span.lib-text', h('span.lib-title', { text: `Search for ${quoted(q)}` }),
+                    h('span.lib-sub', { text: 'All results, in the library browser' })),
+            ], searchAll)).classList.add('is-all');
+            panel.classList.toggle('is-pending', !!pending);
+            panel.scrollTop = 0;
+        }
+
+        // ---- what a pick does
+        function pick(it) {
+            const q = typed();
+            close();
+            const at = { q, searchKey: searchKeyHint };
+            if (it.browse) cfg.open(Object.assign(at, { item: it }));
+            else if (it.album && it.album.browse) cfg.open(Object.assign(at, { item: it.album, highlight: it.text }));
+            else cfg.open(Object.assign(at, { q: it.text }));   // a song the index can't place: search for it
+        }
+        function searchAll() {
+            const q = typed();
+            close();
+            cfg.open(q ? { q, searchKey: searchKeyHint } : null);
+        }
+        async function playNow(it, busyEl) {
+            if (busyEl) busyEl.classList.add('is-busy');
+            try {
+                const r = await C.postJSON(`/api/device/${encodeURIComponent(cfg.deviceId)}/play`, { token: it.play }, 30000);
+                if (r && r.success) {
+                    if (r.status && cfg.onStatus) cfg.onStatus(r.status);
+                    C.toast(doneMessage('play', it.text, 'Play'), 'success', 2600);
+                } else {
+                    C.toast((r && r.error) || 'The player didn’t play it', 'error');
+                }
+            } catch (err) {
+                C.toast(err.message || 'The player didn’t play it', 'error');
+            } finally {
+                if (busyEl) busyEl.classList.remove('is-busy');
+            }
+        }
+
+        // ---- asking the server (low-pass: once typing pauses)
+        async function ask(q, key) {
+            const my = ++asked;
+            let data;
+            try {
+                data = await C.fetchJSON(url(q), {}, 15000);
+            } catch (err) {
+                if (my !== asked || keyOf(typed()) !== key) return;
+                C.clear(panel).appendChild(h('div.lib-sug-empty', { text: err.message || 'The player didn’t answer' }));
+                options = [];
+                return;
+            }
+            if (data.source === 'index') remember(key, data);   // the player's own answers (no index yet) aren't kept
+            if (my !== asked || keyOf(typed()) !== key || document.activeElement !== input) return;
+            shown = { key, data };
+            render(typed(), data);
+            openList();
+        }
+
+        input.addEventListener('input', () => {
+            clearTimeout(timer);
+            const q = typed();
+            const key = keyOf(q);
+            if (!key) {
+                shown = null;
+                close();
+                return;
+            }
+            const hit = cache.get(key);
+            if (hit) {
+                remember(key, hit);
+                shown = { key, data: hit };
+                render(q, hit);
+                openList();
+                return;
+            }
+            // At once: what's on screen, narrowed. The server after a pause.
+            render(q, shown ? narrow(shown.data, words(q)) : { sections: [] }, true);
+            openList();
+            timer = setTimeout(() => ask(q, key), QUICK_DEBOUNCE_MS);
+        });
+
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (panel.hidden) {
+                    if (!typed()) return;
+                    openList();
+                }
+                const n = options.length;
+                if (!n) return;
+                setActive(e.key === 'ArrowDown' ? (active + 1) % n : (active <= 0 ? n - 1 : active - 1));
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (!panel.hidden && options[active]) options[active].pick();
+                else searchAll();
+            } else if (e.key === 'Escape') {
+                if (!panel.hidden) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    close();
+                } else if (input.value) {
+                    e.preventDefault();
+                    input.value = '';
+                    input.dispatchEvent(new Event('input'));
+                }
+            } else if (e.key === 'Tab') {
+                close();
+            }
+        });
+
+        input.addEventListener('focus', () => {
+            // Make sure the index is built (or being built) before the first query needs it
+            if (Date.now() - primedAt > QUICK_PRIME_MS) {
+                primedAt = Date.now();
+                C.fetchJSON(url(''), {}, 15000).then(d => { if (d && d.search_key) searchKeyHint = d.search_key; }).catch(() => {});
+            }
+            if (typed() && shown && shown.key === keyOf(typed())) {
+                render(typed(), shown.data);
+                openList();
+            }
+        });
+        input.addEventListener('focusout', (e) => {
+            // Keyboard focus left for something else (a tap outside is onOutside)
+            if (e.relatedTarget && !panel.contains(e.relatedTarget)) close();
+        });
+
+        return {
+            text: typed,
+            searchKey: () => searchKeyHint,
+            close,
+        };
     }
 
     window.MediaLibrary = {
         open,
         status,
+        attachQuick,
         isOpen: () => C.isModalOpen('libraryModal'),
     };
 })();

@@ -420,6 +420,58 @@
     background: transparent;
 }
 
+/* Library search in the tile's head: a field that suggests as you type
+   (MediaLibrary.attachQuick; the list is .lib-suggest) and the button that
+   opens the browser. A narrow card gives it a line of its own. */
+.media-search {
+    flex: 1 1 160px;
+    min-width: 140px;
+    max-width: 300px;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.media-search + .card-actions {
+    margin-left: 0;
+}
+
+.media-quick-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 30px;
+    padding: 0 10px;
+}
+
+.media-quick-input::-webkit-search-cancel-button {
+    cursor: pointer;
+}
+
+@media (pointer: coarse) {
+    .media-quick-input {
+        font-size: 16px;   /* iOS zooms into smaller fields */
+    }
+}
+
+@container (max-width: 519px) {
+    .media-card > .card-head {
+        flex-wrap: wrap;
+        row-gap: 8px;
+    }
+
+    .media-search {
+        order: 1;
+        flex-basis: 100%;
+        max-width: none;
+        margin-left: 0;
+    }
+
+    .media-search + .card-actions {
+        margin-left: auto;
+    }
+}
+
 .media-time {
     font-size: 11.5px;
     color: var(--text-3);
@@ -963,6 +1015,154 @@
     font-weight: 500;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
+}
+
+.lib-letter-all {
+    border-color: rgba(var(--accent-rgb), 0.35);
+    color: var(--accent);
+}
+
+/* Everything A-Z under the letters: a heading per letter that sticks while
+   its items scroll by */
+.lib-az {
+    margin-top: 10px;
+}
+
+.lib-az-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: 6px 0 2px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--surface-solid);
+    box-shadow: 0 6px 10px -8px rgba(0, 0, 0, 0.5);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--accent);
+}
+
+/* the song picked in the tile's search */
+.lib-row.is-found {
+    background: rgba(var(--accent-rgb), 0.12);
+    box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* The tile's search suggestions: a list under the field, on <body> (the
+   card clips) */
+.lib-suggest {
+    position: fixed;
+    z-index: 60;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-solid);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+}
+
+.lib-suggest[hidden] {
+    display: none;
+}
+
+.lib-sug-head {
+    padding: 8px 10px 4px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-3);
+}
+
+.lib-sug-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    padding: 4px 4px 4px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.lib-sug-row.is-active {
+    background: var(--surface-hover);
+}
+
+.lib-sug-row .lib-title b {
+    font-weight: 750;
+    color: var(--accent);
+}
+
+.lib-sug-thumb.lib-thumb {
+    width: 36px;
+    height: 36px;
+    border-radius: 6px;
+}
+
+.lib-sug-thumb.lib-thumb.is-round {
+    border-radius: 50%;
+}
+
+.lib-sug-play {
+    flex: none;
+}
+
+.lib-sug-icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    color: var(--text-3);
+}
+
+.lib-sug-row.is-all {
+    border-top: 1px solid var(--border);
+    border-radius: 0 0 8px 8px;
+    margin-top: 4px;
+}
+
+.lib-sug-row.is-busy {
+    animation: lib-pulse 0.9s ease-in-out infinite alternate;
+}
+
+.lib-sug-empty {
+    padding: 12px 10px;
+    font-size: 13px;
+    color: var(--text-3);
+}
+
+/* asking the server: a thin bar along the top */
+.lib-suggest.is-pending::before {
+    content: "";
+    position: sticky;
+    top: 0;
+    display: block;
+    height: 2px;
+    margin: -4px -4px 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    background-size: 50% 100%;
+    background-repeat: no-repeat;
+    animation: lib-sug-scan 0.9s linear infinite;
+}
+
+@keyframes lib-sug-scan {
+    from {
+        background-position: -50% 0;
+    }
+
+    to {
+        background-position: 150% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lib-suggest.is-pending::before {
+        animation: none;
+        background: rgba(var(--accent-rgb), 0.5);
+    }
 }
 
 /* an opened album / artist / playlist */

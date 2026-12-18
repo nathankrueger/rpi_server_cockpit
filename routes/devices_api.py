@@ -16,7 +16,7 @@ from utils.device_types import (
     parse_command_value,
     split_client_status,
 )
-from utils import bluos_utils, media_browse
+from utils import bluos_utils, media_browse, media_index
 
 devices_bp = Blueprint('devices', __name__)
 
@@ -142,6 +142,36 @@ def device_browse(device_id):
     except Exception as e:
         return jsonify({'success': False, 'error': f"The player didn't answer: {e}"}), 502
     return jsonify(page)
+
+
+@devices_bp.route('/api/device/<device_id>/suggest')
+def device_suggest(device_id):
+    """Quick-search suggestions for the tile's search field, from the
+    dashboard's index of the library (utils/media_index.py).
+
+    ?q= what's typed (none: just make sure the index is built or being built,
+    which the field asks on focus); ?n= results per kind (1-20, default a few
+    of each). Answers {q, source: index|player|null, building, count,
+    search_key, sections: [{title, kind, items}]}; a song's item carries its
+    `album` (an item) when the index knows it.
+    """
+    device, library, error = _library_device(device_id)
+    if error:
+        return error
+    query = (request.args.get('q') or '').strip()
+    if len(query) > media_browse.MAX_QUERY_LEN:
+        return jsonify({'success': False, 'error': 'Search is too long'}), 400
+    per_kind = None
+    if request.args.get('n'):
+        try:
+            n = max(1, min(media_index.MAX_PER_KIND, int(request.args['n'])))
+        except ValueError:
+            return jsonify({'success': False, 'error': 'n must be a number'}), 400
+        per_kind = {k: n for k in media_index.KINDS}
+    try:
+        return jsonify(media_index.suggest(device_id, device, library, query, per_kind))
+    except Exception as e:
+        return jsonify({'success': False, 'error': f"The player didn't answer: {e}"}), 502
 
 
 @devices_bp.route('/api/device/<device_id>/play', methods=['POST'])
