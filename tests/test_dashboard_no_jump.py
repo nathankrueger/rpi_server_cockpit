@@ -34,6 +34,7 @@ const tick = (i, n) => {
   s.cpu_percent = +(1 + (i * 7.3) % 30).toFixed(1);
   s.cpu_temp = 102 + (i % 4);
   s.cpu_per_core = [i % 9, (i * 3) % 40, 2, (i * 5) % 70];
+  s.load_avg = [+((i * 0.83) % 9).toFixed(2), +((i * 0.41) % 5).toFixed(2), 0.5];
   s.download_mbps = String((i * 1.37) % 12);
   s.ram_percent = 8 + (i % 3) * 0.4;
   s.top_cpu_processes = Array.from({length: n || 5}, (_, k) => ({name: names[(i + k) % names.length], pid: 100 + k,
@@ -84,6 +85,20 @@ check('scroll anchoring is off everywhere', [document.documentElement, document.
     r.querySelector('.proc-name').textContent === want[i].name
     && r.querySelector('.proc-val').textContent === want[i].cpu_percent.toFixed(1) + '%'
     && r.title === `${want[i].name} (pid ${want[i].pid})`), rows.map(r => r.textContent));
+}
+// the CPU card's load average: in place, amber from one per core, red from two
+{
+  const load = document.getElementById('cpu-load');
+  const stop = record(load);
+  __emit('system_stats', Object.assign(tick(2), {load_avg: [8.5, 4, 0.5]}));   // 4 cores
+  await wait(50);
+  const recs = stop();
+  const vals = ['cpu-load-1', 'cpu-load-5', 'cpu-load-15'].map(id => document.getElementById(id));
+  check('load shows 1, 5 and 15 minutes', vals.map(v => v.textContent).join(' ') === '8.50 4.00 0.50', vals.map(v => v.textContent));
+  check('load is colored per core', vals.map(v => v.parentElement.className).join('|') === 'load-val is-bad|load-val is-warn|load-val',
+    vals.map(v => v.parentElement.className));
+  check('load names the core count', /4 cores, so above 4\.00/.test(load.title), load.title);
+  check('load updates in place', recs.every(r => r.type !== 'childList'), recs.filter(r => r.type === 'childList').map(desc));
 }
 // fewer processes, then more again
 __emit('system_stats', tick(3, 3));

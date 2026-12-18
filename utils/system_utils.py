@@ -89,6 +89,12 @@ def get_system_stats():
     stats['cpu_percent'] = psutil.cpu_percent(interval=None)
     stats['cpu_per_core'] = psutil.cpu_percent(interval=None, percpu=True)
 
+    # Load average over 1, 5 and 15 minutes (reads /proc/loadavg; no subprocess)
+    try:
+        stats['load_avg'] = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        stats['load_avg'] = None
+
     # CPU Temperature (convert C to F)
     try:
         with open('/sys/class/thermal/thermal_zone0/temp', 'r') as f:

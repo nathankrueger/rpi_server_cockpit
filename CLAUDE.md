@@ -324,7 +324,7 @@ Hard-won details:
 
 ### WebSocket Events
 
-- `system_stats` - Pushed every 2s with CPU, RAM, disk, network stats
+- `system_stats` - Pushed every 2s with CPU, RAM, disk, network stats. `load_avg` is `[1m, 5m, 15m]` from `os.getloadavg()` (null if unavailable); the CPU card shows it under the percentage, amber at ≥1 per core and red at ≥2 (cores = `cpu_per_core.length`). Linux counts tasks waiting on the disk too, so a hung device raises it while CPU % stays low.
 - `service_status` - Pushed every 5s with service running states (includes remote machine status with `rm_` prefix)
 - `device_status` - Pushed every 2s with device status (BluOS players, etc.): state, track, volume, seek position, album art URL, online flag
 - `automation_update` - Real-time output streaming from automation scripts

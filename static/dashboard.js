@@ -2061,6 +2061,31 @@ function updateCpuCores(corePercentages) {
     });
 }
 
+/**
+ * Load average [1m, 5m, 15m]. Each value is amber at or above the core count
+ * (every core busy, more work waiting) and red at twice it. Linux counts
+ * tasks stuck waiting on the disk too, so a hung device shows up here even
+ * when CPU % is low.
+ */
+function updateCpuLoad(load, cores) {
+    ['cpu-load-1', 'cpu-load-5', 'cpu-load-15'].forEach((id, i) => {
+        const el = document.getElementById(id);
+        const v = Number(load[i]);
+        if (!el) return;
+        setText(el, isFinite(v) ? v.toFixed(2) : '—');
+        const sev = cores && isFinite(v) ? C.severity(v / cores * 100, 100, 200) : 'ok';
+        const box = el.parentElement;
+        const cls = sev === 'ok' ? 'load-val' : `load-val is-${sev}`;
+        if (box.className !== cls) box.className = cls;
+    });
+    const wrap = document.getElementById('cpu-load');
+    if (wrap && cores) {
+        const title = 'Load average over 1, 5 and 15 minutes: tasks running or waiting for a CPU or the disk. '
+            + `${cores} cores, so above ${cores.toFixed(2)} work is queueing.`;
+        if (wrap.title !== title) wrap.title = title;
+    }
+}
+
 // Text in place: rewrite the existing text node's value rather than replacing
 // it (textContent swaps the node out, and with it the browser's box for it).
 function setNodeText(el, text) {
@@ -2140,6 +2165,7 @@ function handleSystemStatsUpdate(stats) {
         C.sparkline(document.getElementById('cpu-spark'), history.cpu.values, { min: 0, max: 100, capacity: history.cpu.capacity });
     }
     if (stats.cpu_per_core) updateCpuCores(stats.cpu_per_core);
+    if (stats.load_avg) updateCpuLoad(stats.load_avg, stats.cpu_per_core ? stats.cpu_per_core.length : 0);
 
     const cpuTemp = stats.cpu_temp;
     const tempText = (cpuTemp !== null && cpuTemp !== undefined) ? `${Math.round(cpuTemp)} °F` : 'N/A';

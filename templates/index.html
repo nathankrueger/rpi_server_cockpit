@@ -94,6 +94,12 @@
                                 <div class="stat-number" id="cpu-value">—<span class="unit">%</span></div>
                                 <div class="stat-aside"><span class="stat-label">GPU</span> <span class="tnum" id="gpu-temp">—</span></div>
                             </div>
+                            <div class="cpu-load" id="cpu-load" title="Load average over 1, 5 and 15 minutes: tasks running or waiting for a CPU or the disk">
+                                <span class="stat-label">Load</span>
+                                <span class="load-val"><span class="tnum" id="cpu-load-1">—</span><span class="load-win">1m</span></span>
+                                <span class="load-val"><span class="tnum" id="cpu-load-5">—</span><span class="load-win">5m</span></span>
+                                <span class="load-val"><span class="tnum" id="cpu-load-15">—</span><span class="load-win">15m</span></span>
+                            </div>
                             <svg class="sparkline" id="cpu-spark" aria-hidden="true"></svg>
                             <div class="core-bars" id="cpu-cores-container"></div>
                         </div>

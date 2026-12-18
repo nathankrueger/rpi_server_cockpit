@@ -1630,6 +1630,36 @@
     font-size: 22px;
 }
 
+/* CPU load average: "Load 0.42 1m  0.38 5m  0.31 15m", tied to the number above */
+.cpu-load {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin-top: -4px;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.load-val .tnum {
+    color: var(--text);
+    font-weight: 560;
+}
+
+.load-win {
+    font-size: 11px;
+    color: var(--text-3);
+    margin-left: 3px;
+}
+
+.load-val.is-warn .tnum {
+    color: var(--warn);
+}
+
+.load-val.is-bad .tnum {
+    color: var(--bad);
+}
+
 .core-bars {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(18px, 1fr));
