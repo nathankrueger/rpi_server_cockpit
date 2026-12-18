@@ -12,10 +12,11 @@ from app_state import device_status_cache, device_art_urls, device_status_lock
 from utils.device_types import (
     run_command,
     get_status_for,
+    get_library,
     parse_command_value,
     split_client_status,
 )
-from utils import bluos_utils
+from utils import bluos_utils, media_browse
 
 devices_bp = Blueprint('devices', __name__)
 
@@ -32,6 +33,7 @@ def get_devices():
     """
     result = []
     for d in get_all_devices():
+        library = get_library(d)
         result.append({
             'id': d['id'],
             'type': d.get('type'),
@@ -40,6 +42,8 @@ def get_devices():
             'volume_max': int(d.get('volume_max', 60)),
             'volume_max_step': int(d.get('volume_max_step', 2)),
             'volume_tick_ms': int(d.get('volume_tick_ms', 250)),
+            # Library browser (Browse / Search on the tile): where it opens, or None.
+            'library': {'home': library['home']} if library else None,
         })
     return jsonify(result)
 
@@ -83,8 +87,12 @@ def device_command(device_id):
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 502
 
-    # Fetch fresh status for immediate feedback; tolerate a transient failure.
-    status = None
+    return jsonify({'success': True, 'status': _fresh_status(device_id, device)})
+
+
+def _fresh_status(device_id, device):
+    """Poll the device right after a command, for immediate UI feedback (and
+    the shared cache). None on a transient failure; the poller catches up."""
     try:
         raw_status = get_status_for(device)
         raw_status['online'] = True
@@ -92,10 +100,101 @@ def device_command(device_id):
         with device_status_lock:
             device_status_cache[device_id] = status
             device_art_urls[device_id] = art_url
+        return status
     except Exception:
-        pass
+        return None
 
-    return jsonify({'success': True, 'status': status})
+
+def _library_device(device_id):
+    """(device, library handlers, None) or (None, None, error response)."""
+    device = get_device_config(device_id)
+    if not device:
+        return None, None, (jsonify({'success': False, 'error': 'Unknown device'}), 404)
+    library = get_library(device)
+    if not library:
+        return None, None, (jsonify({'success': False, 'error': 'This device has no library to browse'}), 400)
+    return device, library, None
+
+
+@devices_bp.route('/api/device/<device_id>/browse')
+def device_browse(device_id):
+    """One page of the device's library (utils/media_browse.py for the shape).
+
+    ?key= a browse key from an earlier page (none = the top menu: sources);
+    ?q= search, with key = a source's search_key.
+    """
+    device, library, error = _library_device(device_id)
+    if error:
+        return error
+    key = request.args.get('key') or None
+    query = (request.args.get('q') or '').strip()
+    if key and len(key) > media_browse.MAX_KEY_LEN:
+        return jsonify({'success': False, 'error': 'Browse key too long'}), 400
+    if len(query) > media_browse.MAX_QUERY_LEN:
+        return jsonify({'success': False, 'error': 'Search is too long'}), 400
+    if query and not key:
+        return jsonify({'success': False, 'error': 'Search needs a source (key)'}), 400
+    try:
+        if query:
+            page = media_browse.search(device_id, device, library, key, query)
+        else:
+            page = media_browse.client_page(device_id, library['browse'](device, key, None), library['is_action'])
+    except Exception as e:
+        return jsonify({'success': False, 'error': f"The player didn't answer: {e}"}), 502
+    return jsonify(page)
+
+
+@devices_bp.route('/api/device/<device_id>/play', methods=['POST'])
+def device_play(device_id):
+    """Follow a play link from a library page. Body: {token} (an item's
+    `play` / `action`). Returns the fresh status, like /command."""
+    device, library, error = _library_device(device_id)
+    if error:
+        return error
+    data = request.get_json(silent=True)
+    token = data.get('token') if isinstance(data, dict) else None
+    path = media_browse.verify(device_id, 'act', token)
+    if path is None:
+        return jsonify({'success': False, 'error': 'That link is out of date: reopen the page and try again'}), 403
+    if not library['is_action'](path):
+        return jsonify({'success': False, 'error': 'Not a playback action'}), 400
+    try:
+        library['run'](device, path)
+    except Exception as e:
+        return jsonify({'success': False, 'error': f"The player didn't play it: {e}"}), 502
+    return jsonify({'success': True, 'status': _fresh_status(device_id, device)})
+
+
+@devices_bp.route('/api/device/<device_id>/browse_art')
+def device_browse_art(device_id):
+    """Artwork for a library item: ?t= its signed image link (so this only
+    fetches what a page listed), ?w= the width wanted in device pixels (the
+    player scales its own covers). image/* only, like /art."""
+    device, library, error = _library_device(device_id)
+    if error:
+        return error
+    image = media_browse.verify(device_id, 'img', request.args.get('t'))
+    if image is None:
+        return jsonify({'error': 'Unknown image'}), 404
+    try:
+        width = max(32, min(1024, int(request.args.get('w', '0')))) if request.args.get('w') else None
+    except ValueError:
+        width = None
+    url = library['image_url'](device, image, width)
+    if not url:
+        return jsonify({'error': 'Unknown image'}), 404
+    try:
+        data, content_type = bluos_utils.fetch_artwork(url)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 502
+    if not content_type.split(';', 1)[0].strip().lower().startswith('image/'):
+        return jsonify({'error': 'Artwork is not an image'}), 502
+    # The URL names the image (a signed link + size), so it can be cached;
+    # a server restart signs anew, i.e. new URLs.
+    return Response(data, content_type=content_type, headers={
+        'Cache-Control': 'private, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+    })
 
 
 @devices_bp.route('/api/device/<device_id>/art')

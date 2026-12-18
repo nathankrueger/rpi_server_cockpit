@@ -81,8 +81,22 @@ DEVICE_TYPES = {
                 dev['host'], _port(dev), _clamp_volume(dev, value)
             ),
         },
+        # Library browser (utils/media_browse.py): pages in bluos_utils.parse_browse's
+        # shape, play links limited to is_action, `home` = the source it opens on.
+        'library': {
+            'home': 'LocalMusic:',
+            'browse': lambda dev, key, query: bluos_utils.browse(dev['host'], _port(dev), key, query),
+            'run': lambda dev, path: bluos_utils.run_action(dev['host'], _port(dev), path),
+            'is_action': bluos_utils.is_action_path,
+            'image_url': lambda dev, image, width: bluos_utils.artwork_url(image, dev['host'], _port(dev), width),
+        },
     },
 }
+
+
+def get_library(device):
+    """The device type's library handlers, or None if it has no library."""
+    return (DEVICE_TYPES.get(device.get('type')) or {}).get('library')
 
 
 def get_status_for(device):

@@ -891,7 +891,12 @@ function renderBluosTile(device, groupName) {
         h('div.card-title', h('div.title-stack',
             groupName ? h('span.eyebrow', { text: groupName }) : null,
             h('span', { text: displayName(device) }))),
-        h('div.card-actions', h('span.chip', h('span.dot', { id: `device-${id}-indicator` }), h('span', { id: `device-${id}-state`, text: 'Connecting' }))));
+        h('div.card-actions',
+            device.library ? h('button.btn.btn-ghost.btn-icon.btn-sm.media-library-btn', {
+                type: 'button', id: `device-${id}-library`, 'aria-label': 'Browse and search the library', title: 'Browse & search the library',
+                onclick: () => openLibrary(id),
+            }, icon('search')) : null,
+            h('span.chip', h('span.dot', { id: `device-${id}-indicator` }), h('span', { id: `device-${id}-state`, text: 'Connecting' }))));
 
     const title = h('div.media-title', { id: `device-${id}-title`, text: '—' });
     const artist = h('div.media-artist', { id: `device-${id}-artist` });
@@ -1031,6 +1036,22 @@ function setBluosPlaying(id, playing) {
     const indicator = document.getElementById(`device-${id}-indicator`);
     if (indicator) indicator.className = 'dot ' + (playing ? 'ok live' : 'warn');
     setText(`device-${id}-state`, playing ? 'Playing' : 'Paused');
+    if (window.MediaLibrary) MediaLibrary.status(id, null, playing);
+}
+
+// Library browser (static/media-library.js): the player's library, TIDAL and
+// other sources, with search. Its footer mirrors the tile's now-playing.
+function openLibrary(id, focusSearch) {
+    const device = deviceById(id);
+    if (!device || !device.library || !window.MediaLibrary) return;
+    const pb = devicePlayback[id];
+    MediaLibrary.open(device, {
+        focusSearch: !!focusSearch,
+        status: lastDeviceStatus[id] || null,
+        playing: pb ? pb.playing : undefined,
+        togglePlay: () => toggleBluosPlay(id),
+        onStatus: (status) => updateDeviceTile(id, status),
+    });
 }
 
 function toggleBluosPlay(id) {
@@ -1130,6 +1151,7 @@ function updateBluosTile(id, s) {
         if (artistEl) setScrollingText(artistEl, '');
         setPlayIcon(playBtn, false);
         if (card) card.classList.add('is-offline');
+        if (window.MediaLibrary) MediaLibrary.status(id, s || { online: false }, false);
         return;
     }
     if (card) card.classList.remove('is-offline');
@@ -1146,6 +1168,7 @@ function updateBluosTile(id, s) {
 
     indicator.className = 'dot ' + (playing ? 'ok live' : 'warn');
     setText(`device-${id}-state`, playing ? 'Playing' : (s.state === 'stop' ? 'Stopped' : 'Paused'));
+    if (window.MediaLibrary) MediaLibrary.status(id, s, playing);
     if (titleEl) setScrollingText(titleEl, s.title || 'Nothing playing');
     if (artistEl) setScrollingText(artistEl, [s.artist, s.album].filter(Boolean).join(' — '));
     setPlayIcon(playBtn, playing);
@@ -2288,6 +2311,10 @@ C.registerCommands(() => {
     });
     devicesConfig.forEach(d => {
         cmds.push({ group: 'Devices', icon: 'music', title: `Play / pause ${displayName(d)}`, run: () => toggleBluosPlay(d.id) });
+        if (d.library) {
+            cmds.push({ group: 'Devices', icon: 'search', title: `Search ${displayName(d)} library`,
+                keywords: 'music browse album artist song track tidal play', run: () => openLibrary(d.id, true) });
+        }
     });
     return cmds;
 });

@@ -17,6 +17,16 @@ import xml.etree.ElementTree as ET
 
 DEFAULT_PORT = 11000
 DEFAULT_TIMEOUT = 5
+# A browse page is ~0.3s; queuing a whole genre/artist can take the player a while.
+BROWSE_TIMEOUT = 10
+ACTION_TIMEOUT = 20
+
+# Player paths the library browser may call. A browse page's play links
+# (playURL, autoplayURL) and a context menu's actionURL are all one of these:
+# queue/play, load a playlist, (un)favourite. Anything else the player lists
+# (/SetPreset overwrites a preset slot) isn't offered, and no link can reach
+# /Volume, so the volume_max cap holds.
+ACTION_PATHS = frozenset({'/Add', '/Play', '/Load', '/AddFavourite', '/DeleteFavourite', '/RemoveFavourite'})
 
 
 def _base_url(host, port=DEFAULT_PORT):
@@ -24,7 +34,11 @@ def _base_url(host, port=DEFAULT_PORT):
 
 
 def _get(host, port, path, params=None, timeout=DEFAULT_TIMEOUT):
-    """GET a BluOS endpoint and return the parsed XML root element."""
+    """GET a BluOS endpoint and return the parsed XML root element.
+
+    `path` may already carry a query string (a link from a browse page), in
+    which case `params` is left out.
+    """
     url = f"{_base_url(host, port)}{path}"
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
@@ -135,6 +149,130 @@ def back(host, port):
 def seek(host, port, secs):
     """Seek to an absolute position in seconds within the current track."""
     _get(host, port, '/Play', {'seek': int(secs)})
+
+
+# ------------------------------------------------------------------ library
+# The player's browse tree (/Browse?key=...) is what the BluOS app shows: a
+# page of items, each with a browseKey (open it), a playURL / autoplayURL
+# (play it; autoplay = this track, then the rest of the list), a
+# contextMenuKey (a page of actions: Play now, Shuffle, Add next, ...) and an
+# image. Library (the SMB share the player indexes), TIDAL, radio and the
+# rest all speak it, and a source's root page names its searchKey. Pages
+# longer than ~50 items carry a nextKey; some group items in <category>.
+
+
+def _attr_int(el, name):
+    value = el.get(name)
+    if value in (None, ''):
+        return None
+    try:
+        return int(float(value))
+    except ValueError:
+        return None
+
+
+def _browse_item(el):
+    return {
+        'text': el.get('text') or '',
+        'text2': el.get('text2') or None,
+        'type': el.get('type') or None,
+        'browse_key': el.get('browseKey') or None,
+        'context_key': el.get('contextMenuKey') or None,
+        'play_url': el.get('playURL') or None,
+        'autoplay_url': el.get('autoplayURL') or None,
+        'action_url': el.get('actionURL') or None,
+        'image': el.get('image') or None,
+        'duration': _attr_int(el, 'duration'),
+        'tracks': _attr_int(el, 'tracks'),
+    }
+
+
+def parse_browse(root):
+    """A /Browse response as a plain dict: page attributes plus `sections`,
+    each `{title, items}` in document order (loose items form an untitled
+    section; each <category> its own)."""
+    if root.tag != 'browse':
+        raise ValueError(f"Unexpected browse response <{root.tag}>")
+    sections = []
+    loose = None
+    for child in root:
+        if child.tag == 'item':
+            if loose is None:
+                loose = {'title': None, 'items': []}
+                sections.append(loose)
+            loose['items'].append(_browse_item(child))
+        elif child.tag == 'category':
+            loose = None
+            sections.append({'title': child.get('text') or None,
+                             'items': [_browse_item(i) for i in child.iter('item')]})
+    return {
+        'type': root.get('type') or None,
+        'service': root.get('serviceName') or None,
+        'search_key': root.get('searchKey') or None,
+        'play_url': root.get('playURL') or None,
+        'next_key': root.get('nextKey') or None,
+        'sections': [s for s in sections if s['items']],
+    }
+
+
+def _strip_own_origin(value, host, port):
+    """A link the player gave as an absolute URL to itself, as a path, so its
+    address never reaches the browser (images, play links)."""
+    base = _base_url(host, port)
+    if value and value.startswith(base + '/'):
+        return value[len(base):]
+    return value
+
+
+def browse(host, port=DEFAULT_PORT, key=None, query=None):
+    """One page of the player's browse tree. No key = its top menu (sources
+    and inputs); `query` goes with a source's searchKey."""
+    params = {}
+    if key:
+        params['key'] = key
+    if query:
+        params['q'] = query
+    page = parse_browse(_get(host, port, '/Browse', params, timeout=BROWSE_TIMEOUT))
+    page['play_url'] = _strip_own_origin(page['play_url'], host, port)
+    for section in page['sections']:
+        for item in section['items']:
+            for field in ('play_url', 'autoplay_url', 'action_url', 'image'):
+                item[field] = _strip_own_origin(item[field], host, port)
+    return page
+
+
+def is_action_path(url):
+    """True for a player-relative link to one of ACTION_PATHS."""
+    if not isinstance(url, str) or not url.startswith('/') or url.startswith('//'):
+        return False
+    parts = urllib.parse.urlsplit(url)
+    return not parts.scheme and not parts.netloc and parts.path in ACTION_PATHS
+
+
+def run_action(host, port, path):
+    """Follow a play/queue link from a browse page (see ACTION_PATHS)."""
+    if not is_action_path(path):
+        raise ValueError('Not a playback action')
+    req = urllib.request.Request(f"{_base_url(host, port)}{path}", headers={'User-Agent': 'rpi-dashboard'})
+    with urllib.request.urlopen(req, timeout=ACTION_TIMEOUT) as resp:
+        data = resp.read(1024 * 1024)
+    # The answer is a small XML note (<addsong>, <state>, ...) or an <error>.
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError:
+        return
+    if root.tag == 'error':
+        raise ValueError((root.text or '').strip() or 'The player refused')
+
+
+def artwork_url(image, host, port=DEFAULT_PORT, width=None):
+    """Absolute URL for a browse item's image. The player's own /Artwork
+    scales to `width` (a 300px cover is 7 KB at 100px instead of ~50 KB), which
+    is what keeps a page of thumbnails light on a phone."""
+    url = _normalize_image(image, host, port)
+    if url and width and url.startswith(f"{_base_url(host, port)}/Artwork?"):
+        url = f"{url}&width={int(width)}"
+    return url
 
 
 # Album art is tens to hundreds of KB; anything far beyond this is not artwork
