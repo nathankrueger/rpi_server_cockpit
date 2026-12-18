@@ -422,12 +422,28 @@
 
 /* Library search in the tile's head: a field that suggests as you type
    (MediaLibrary.attachQuick; the list is .lib-suggest) and the button that
-   opens the browser. A narrow card gives it a line of its own. */
+   opens the browser. It spans the controls' column: the icon + name before
+   it are at least as wide as the artwork (the same clamp() as .media-art,
+   and the head has the body's side padding), and its margin + the head's
+   gap make the body's 20px. A narrow card gives it a line of its own. */
+.media-head-id {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+@container (min-width: 520px) {
+    .media-head-id {
+        min-width: clamp(104px, 36%, 240px);
+    }
+}
+
 .media-search {
-    flex: 1 1 160px;
-    min-width: 140px;
-    max-width: 300px;
-    margin-left: auto;
+    flex: 1 1 0;
+    min-width: 160px;
+    margin-left: 10px;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -444,8 +460,82 @@
     padding: 0 10px;
 }
 
-.media-quick-input::-webkit-search-cancel-button {
+/* A search field with its round × (MediaLibrary's clearable(): the tile's
+   field and the browser's). The × shows while there's text, and lights up
+   in the accent under the pointer. */
+.lib-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.lib-field > .input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    padding-right: 32px;
+}
+
+.lib-field > .input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+}
+
+.lib-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    translate: 0 -50%;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--text-3);
+    color: var(--surface-solid);
     cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity var(--dur-fast), scale var(--dur-fast), background var(--dur-fast), color var(--dur-fast),
+        box-shadow var(--dur-fast);
+}
+
+.lib-field .lib-clear .icon {
+    position: static;
+    translate: none;
+    width: 12px;
+    height: 12px;
+    color: inherit;
+    stroke-width: 2.75;
+    pointer-events: none;
+}
+
+.lib-clear:hover {
+    background: var(--accent);
+    color: var(--accent-contrast);
+    scale: 1.1;
+    box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.18);
+}
+
+.lib-clear:active {
+    scale: 0.92;
+}
+
+.lib-clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* nothing typed: no × (it fades out, then stops taking clicks) */
+.lib-field > .input:placeholder-shown ~ .lib-clear {
+    opacity: 0;
+    scale: 0.6;
+    visibility: hidden;
+    transition: opacity var(--dur-fast), scale var(--dur-fast), visibility 0s var(--dur-fast);
 }
 
 @media (pointer: coarse) {
@@ -463,7 +553,6 @@
     .media-search {
         order: 1;
         flex-basis: 100%;
-        max-width: none;
         margin-left: 0;
     }
 
@@ -577,6 +666,41 @@
         height: 92vh;
         height: 92dvh;
     }
+}
+
+/* Back, named for where it goes ("‹ Albums"), in the icon chip's place */
+.lib-back {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 42%;
+    gap: 2px;
+    padding: 0 10px 0 5px;
+}
+
+.lib-back .icon {
+    flex: none;
+}
+
+.lib-back-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* the levels above, under the title: each goes straight back to it */
+.lib-crumb {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.lib-crumb:hover {
+    color: var(--text);
+    text-decoration: underline;
 }
 
 .lib-toolbar {
@@ -978,6 +1102,47 @@
     translate: 1px 0;
 }
 
+/* A letter page's bar (renderIndex): dialog chrome above the list, so the
+   letters never scroll away; All + one button per letter, as filters */
+.lib-azbar {
+    padding: 8px 20px;
+    border-bottom: 1px solid var(--divider);
+    container-type: inline-size;
+}
+
+.lib-azbar .lib-letters {
+    grid-template-columns: repeat(auto-fit, minmax(22px, 1fr));
+    gap: 3px;
+    padding: 0;
+}
+
+.lib-azbar .lib-letter {
+    height: 36px;
+    border-radius: 8px;
+    font-size: 13.5px;
+}
+
+.lib-azbar .lib-letter small {
+    font-size: 9.5px;
+}
+
+.lib-letter[aria-pressed="true"],
+.lib-letter[aria-pressed="true"]:hover {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-contrast);
+}
+
+.lib-letter[aria-pressed="true"] small {
+    color: inherit;
+    opacity: 0.75;
+}
+
+.lib-letter:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
 /* A-Z jump (the library's long lists come in sections) */
 .lib-letters {
     display: grid;
@@ -1018,14 +1183,21 @@
 }
 
 .lib-letter-all {
-    border-color: rgba(var(--accent-rgb), 0.35);
-    color: var(--accent);
+    grid-column: span 2;
 }
 
-/* Everything A-Z under the letters: a heading per letter that sticks while
+/* a phone: All takes one column, so # + A-Z fit two rows */
+@container (max-width: 480px) {
+    .lib-azbar .lib-letter-all {
+        grid-column: auto;
+        font-size: 12px;
+    }
+}
+
+/* The list under the bar: for All, a heading per letter that sticks while
    its items scroll by */
 .lib-az {
-    margin-top: 10px;
+    margin-top: 4px;
 }
 
 .lib-az-head {

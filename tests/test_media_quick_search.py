@@ -4,8 +4,9 @@ static/media-library.js) and the A-Z list under a letter page, on the REAL
 dashboard template in headless Chromium, with the library browser test's
 stubbed fetch and fake socket.io (tests/test_media_library_ui.py).
 
-The field: it sits left of the tile's search button (its own line in a narrow
-card); typing asks /suggest only once it pauses (one request for a word typed
+The field: it sits left of the tile's search button, over the controls'
+column (starting where they do, right of the artwork; a line of its own in a
+narrow card); typing asks /suggest only once it pauses (one request for a word typed
 at speed), narrowing what's on screen at once meanwhile, and answers are kept,
 so Backspace asks nothing; grouped suggestions with the typed part in bold;
 arrows, Enter, Escape; picking an album opens the browser on it with the full
@@ -14,8 +15,11 @@ its album with the song marked; a suggestion's play button plays it; Enter
 with nothing picked opens the full search; the index still building says so
 and isn't cached.
 
-The A-Z list: an All button, then every letter's items in order, with a
-heading per letter, paging within a letter.
+The letters of an A-Z page: a bar above the list (dialog chrome), All first
+and chosen; All lists every letter's items in order, a sticky heading per
+letter, paging within a letter; a letter filters to its own items under the
+same bar (not a level); All again is where it was; the shown filter again
+goes to its top.
 """
 import shutil
 
@@ -87,6 +91,11 @@ if (window.innerWidth >= 1000) {
   check('the field sits left of the search button, in the head', ir.right <= br.left + 1 && Math.abs((ir.top + ir.bottom) / 2 - (br.top + br.bottom) / 2) < 3
     && Math.abs((ir.top + ir.bottom) / 2 - (tr.top + tr.bottom) / 2) < 6, [ir.right, br.left, ir.top, br.top, tr.top]);
   check('...with room to type', ir.width >= 140, ir.width);
+  // over the controls' column: never past the artwork, starting where the controls do
+  const art = document.querySelector('#device-stereo .media-art').getBoundingClientRect();
+  const controls = document.querySelector('#device-stereo .media-seek-row').getBoundingClientRect();
+  check('the field starts where the controls do, right of the artwork', $('device-stereo').getBoundingClientRect().width >= 520
+    && Math.abs(ir.left - controls.left) <= 1 && ir.left >= art.right + 19, [ir.left, controls.left, art.right]);
 } else {
   const card = $('device-stereo').getBoundingClientRect();
   check('a narrow card gives it a line of its own, under the title', ir.top >= tr.bottom - 1 && ir.right <= br.left + 1
@@ -172,6 +181,29 @@ await until(() => toastSaid(/Playing “Stay”/));
 check('...and says so', toastSaid(/Playing “Stay”/));
 check('artists have no play button', !rows()[0].querySelector('.lib-sug-play'));
 
+// --- the round × inside the field
+const clearBtn = input.parentElement.querySelector('.lib-clear');
+// transitions don't advance under virtual time: end them (not the page's endless spinners)
+const settle = () => document.getAnimations().filter(a => a instanceof CSSTransition).forEach(a => a.finish());
+settle();
+const xr = clearBtn.getBoundingClientRect(), fr = input.getBoundingClientRect();
+check('a round × at the right end inside the field, while there is text', getComputedStyle(clearBtn).visibility === 'visible'
+  && xr.width === xr.height && getComputedStyle(clearBtn).borderRadius === '50%'
+  && xr.right <= fr.right - 2 && fr.right - xr.right <= 10 && Math.abs((xr.top + xr.bottom) / 2 - (fr.top + fr.bottom) / 2) < 1.5,
+  [xr.left, xr.right, fr.right, xr.top, fr.top]);
+input.focus();
+setTo('st');
+await until(() => shown());
+const pd = new PointerEvent('pointerdown', {bubbles: true, cancelable: true});
+clearBtn.dispatchEvent(pd);
+clearBtn.click();
+settle();
+check('pressing it clears the search and closes the list, the focus staying in the field', input.value === '' && !shown()
+  && document.activeElement === input && pd.defaultPrevented, [input.value, shown(), document.activeElement && document.activeElement.id]);
+check('with nothing typed it hides', getComputedStyle(clearBtn).visibility === 'hidden');
+setTo('st');
+await until(() => shown());
+
 // --- Escape, Enter for everything, the button
 input.dispatchEvent(key('Escape'));
 check('Escape closes the list, keeps the text', !shown() && input.value === 'st');
@@ -213,42 +245,51 @@ await until(() => $('device-stereo-library'));
 $('device-stereo-library').click();
 await until(() => body.querySelector('.lib-row'));
 Array.from(body.querySelectorAll('.lib-row-main')).find(b => b.textContent.includes('Albums')).click();
-await until(() => body.querySelector('.lib-letter'));
-const all = body.querySelector('.lib-letter-all');
-check('the letters start with All', all && all.textContent === 'AllA–Z');
-const az = body.querySelector('.lib-az');
-check('everything A-Z is listed under the letters', az && az.querySelector('.lib-section-title').textContent === 'All, A–Z'
-  && az.getBoundingClientRect().top >= body.querySelector('.lib-letters').getBoundingClientRect().bottom);
-// The list loads as it nears the screen (an IntersectionObserver); the button does the same
-for (let i = 0; i < 6 && az.querySelector('.lib-more button'); i++) {
-  await until(() => !az.querySelector('.lib-more button') || az.querySelector('.lib-more button').textContent === 'Load more', 1000);
-  const b = az.querySelector('.lib-more button');
+const bar = $('library-azbar');
+await until(() => !bar.hidden && bar.querySelector('.lib-letter'));
+const all = bar.querySelector('.lib-letter-all');
+check('the bar starts with All, chosen', all && all.textContent === 'All' && all.getAttribute('aria-pressed') === 'true');
+const az = () => Array.from(body.querySelectorAll('.lib-az')).find(e => !e.hidden);
+check('under it, everything A-Z', !!az());
+// The first letter comes at once; the rest as the reader nears the end (an
+// IntersectionObserver), or with the button
+await until(() => az().querySelector('.lib-tile'));
+for (let i = 0; i < 6 && az().querySelector('.lib-more button'); i++) {
+  await until(() => !az().querySelector('.lib-more button') || az().querySelector('.lib-more button').textContent === 'Load more', 1000);
+  const b = az().querySelector('.lib-more button');
   if (b) b.click();
   await wait(80);
 }
-await until(() => !az.querySelector('.lib-more'));
-const heads = Array.from(az.querySelectorAll('.lib-az-head')).map(e => e.textContent);
-const tiles = Array.from(az.querySelectorAll('.lib-tile-title')).map(e => e.textContent);
+await until(() => !az().querySelector('.lib-more'));
+const heads = Array.from(az().querySelectorAll('.lib-az-head')).map(e => e.textContent);
+const tiles = Array.from(az().querySelectorAll('.lib-tile-title')).map(e => e.textContent);
 check('a heading per letter, in order', heads.join(',') === 'A,B', heads);
 check('every item, each letter\'s pages in order', tiles.join(',') === 'Abbey Road,Aja,Amused to Death,Bitches Brew', tiles);
-check('the headings stick while their items scroll by', getComputedStyle(az.querySelector('.lib-az-head')).position === 'sticky');
+check('the headings stick while their items scroll by', getComputedStyle(az().querySelector('.lib-az-head')).position === 'sticky'
+  && getComputedStyle(az().querySelector('.lib-az-head')).top === '0px');
 check('each letter page asked once', ['|LM:A|', '|LM:A2|', '|LM:B|'].every(k => window.__gets.filter(g => g.endsWith(k)).length === 1),
   window.__gets.filter(g => g.includes('|LM:')));
-body.scrollTop = 0;
-// smooth scrolling doesn't advance under virtual time: same target, at once
+// A letter filters, and the bar stays: All is one tap away, nothing to go back from
+body.style.flex = '0 0 160px';   // short enough that the list scrolls
+body.scrollTop = 120;
+const allScroll = body.scrollTop;
+check('(the list scrolls)', allScroll > 50, allScroll);
+bar.querySelectorAll('.lib-letter')[2].click();
+await until(() => Array.from(az().querySelectorAll('.lib-tile-title')).map(e => e.textContent).join() === 'Bitches Brew');
+check('a letter shows just that letter, under the same bar', title() === 'Albums' && !bar.hidden
+  && bar.querySelector('[aria-pressed="true"] span').textContent === 'B' && body.scrollTop === 0);
+all.click();
+check('All again: the whole list, where it was', all.getAttribute('aria-pressed') === 'true'
+  && az().querySelectorAll('.lib-tile').length === 4 && body.scrollTop === allScroll, [body.scrollTop, allScroll]);
+// choosing the filter that's shown goes to its top (smooth scrolling doesn't
+// advance under virtual time: same target, at once)
 const scrollCalls = [];
 const realScrollTo = body.scrollTo.bind(body);
 body.scrollTo = (o) => { scrollCalls.push(o); realScrollTo(Object.assign({}, o, {behavior: 'auto'})); };
 all.click();
 await wait(100);
-check('...smoothly', scrollCalls.length === 1 && scrollCalls[0].behavior === 'smooth', scrollCalls);
-const box = body.getBoundingClientRect();
-check('All scrolls to the list', Math.abs(az.getBoundingClientRect().top - box.top) < 30 || body.scrollTop + body.clientHeight >= body.scrollHeight - 2,
-  [az.getBoundingClientRect().top, box.top, body.scrollTop]);
-// a letter still drills in
-body.querySelector('.lib-letter:not(.lib-letter-all)').click();
-await until(() => title() === 'A');
-check('a letter still opens just that letter', title() === 'A' && !body.querySelector('.lib-az'));
+check('the shown filter again: to its top, smoothly', scrollCalls.length === 1 && scrollCalls[0].behavior === 'smooth'
+  && body.scrollTop === 0, scrollCalls);
 """
 
 
@@ -259,5 +300,5 @@ def test_quick_search(tmp_path, width):
 
 
 @pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
-def test_a_to_z_under_the_letters(tmp_path):
+def test_letters_filter_the_list(tmp_path):
     _assert_all(_run(_render(tmp_path, test=AZ), 1240, 900))

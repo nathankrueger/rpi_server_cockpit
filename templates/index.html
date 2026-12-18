@@ -255,7 +255,7 @@
     <div id="libraryModal" class="modal modal-wide library-modal" role="dialog" aria-modal="true" aria-labelledby="library-title">
         <div class="modal-content">
             <div class="modal-header">
-                <button type="button" class="btn btn-ghost btn-icon lib-back" id="library-back" aria-label="Back" hidden><svg class="icon"><use href="#i-chevron-left"/></svg></button>
+                <button type="button" class="btn btn-sm lib-back" id="library-back" aria-label="Back" hidden><svg class="icon"><use href="#i-chevron-left"/></svg><span class="lib-back-label" id="library-back-label">Back</span></button>
                 <span class="icon-chip accent" id="library-icon"><svg class="icon"><use href="#i-music"/></svg></span>
                 <div class="modal-title-stack">
                     <span class="modal-title" id="library-title">Library</span>
@@ -271,6 +271,7 @@
                 <button type="submit" class="btn btn-primary" id="library-search-go"><svg class="icon"><use href="#i-search"/></svg>Search</button>
             </form>
             <div class="lib-sources" id="library-sources" role="group" aria-label="Source"></div>
+            <div class="lib-azbar" id="library-azbar" hidden></div>
             <div class="modal-body lib-body" id="library-body"></div>
             <div class="modal-footer lib-now" id="library-now">
                 <span class="lib-now-art"><svg class="icon"><use href="#i-music"/></svg><img id="library-now-art" alt="" hidden decoding="async"></span>

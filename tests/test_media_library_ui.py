@@ -160,36 +160,59 @@ check('sources are the player\'s folders, home first, inputs left out',
 check('the search field names the source', $('library-search').placeholder === 'Search Library');
 check('at the root: the player\'s name, no Back', $('library-subtitle').textContent === 'Living Room Stereo' && $('library-back').hidden);
 
-// --- drill down: Albums -> A-Z -> A (cover grid) -> next page
+// --- drill down: Albums -> the letter bar -> A (a filter: cover grid) -> next page
 rowNamed('Albums').click();
-await until(() => body.querySelector('.lib-letter'));
-check('A-Z sections as letters with counts, after an All button', texts('.lib-letter').join('|') === 'AllA–Z|A2|B1', texts('.lib-letter'));
-body.querySelector('.lib-letter:not(.lib-letter-all)').click();
-await until(() => body.querySelector('.lib-tile'));
-check('albums as a cover grid', texts('.lib-tile-title').slice(0, 2).join(',') === 'Abbey Road,Aja', texts('.lib-tile-title'));
-check('breadcrumb and Back', title() === 'A' && $('library-subtitle').textContent === 'Library › Albums' && !$('library-back').hidden,
-  [title(), $('library-subtitle').textContent]);
-const src = body.querySelector('.lib-tile img').getAttribute('src');
+const bar = $('library-azbar');
+const letterBtns = () => Array.from(bar.querySelectorAll('.lib-letter'));
+const pressed = () => letterBtns().filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.querySelector('span').textContent);
+// what's on screen: the shown filter's list (others keep theirs, hidden)
+const shown = sel => Array.from(body.querySelectorAll(sel)).filter(e => !e.closest('[hidden]'));
+const shownTexts = sel => shown(sel).map(e => e.textContent.trim());
+await until(() => !bar.hidden && bar.querySelector('.lib-letter'));
+check('A-Z sections as a bar of letters with counts, led by All', letterBtns().map(b => b.textContent).join('|') === 'All|A2|B1',
+  letterBtns().map(b => b.textContent));
+check('the bar is dialog chrome, above the list', !body.contains(bar) && bar.getBoundingClientRect().bottom <= body.getBoundingClientRect().top + 1);
+check('All is chosen first', pressed().join() === 'All', pressed());
+check('Back is named for where it goes', title() === 'Albums' && !$('library-back').hidden && $('library-icon').hidden
+  && $('library-back').textContent === 'Library' && $('library-back').getAttribute('aria-label') === 'Back to Library',
+  [title(), $('library-back').textContent]);
+letterBtns()[1].click();
+check('a letter is a filter: chosen, and not a level', pressed().join() === 'A' && title() === 'Albums' && !bar.hidden);
+await until(() => shown('.lib-tile').length);
+check('albums as a cover grid', shownTexts('.lib-tile-title').slice(0, 2).join(',') === 'Abbey Road,Aja', shownTexts('.lib-tile-title'));
+check('one letter has no letter heading', !shown('.lib-az-head').length);
+const src = shown('.lib-tile img')[0].getAttribute('src');
 check('covers ask the server for a thumbnail size', /&w=(64|96|128|192|256|384|512)$/.test(src), src);
-const moreBtn = body.querySelector('.lib-more button');
+const moreBtn = shown('.lib-more button')[0];
 if (moreBtn) moreBtn.click();
-await until(() => texts('.lib-tile-title').length === 3);
-check('the next page is appended, then the button goes', texts('.lib-tile-title').join(',') === 'Abbey Road,Aja,Amused to Death'
-  && !body.querySelector('.lib-more'), texts('.lib-tile-title'));
+await until(() => shownTexts('.lib-tile-title').length === 3);
+check('the next page is appended, then the button goes', shownTexts('.lib-tile-title').join(',') === 'Abbey Road,Aja,Amused to Death'
+  && !shown('.lib-more').length, shownTexts('.lib-tile-title'));
+letterBtns()[2].click();
+await until(() => shownTexts('.lib-tile-title').join() === 'Bitches Brew');
+check('another letter shows its own', pressed().join() === 'B' && shownTexts('.lib-tile-title').join() === 'Bitches Brew');
+const asked = k => window.__gets.filter(g => g.endsWith(k)).length;
+const aBefore = asked('|LM:A|');
+letterBtns()[1].click();
+check('back to a letter: its list as it was, asked for nothing', pressed().join() === 'A'
+  && shownTexts('.lib-tile-title').length === 3 && asked('|LM:A|') === aBefore);
 
 // --- play from a cover, posting exactly the page's link
-body.querySelectorAll('.lib-tile')[1].querySelector('.lib-tile-play').click();
+shown('.lib-tile')[1].querySelector('.lib-tile-play').click();
 await until(() => plays().length === 1);
 check('a cover\'s play button plays the album', plays()[0] === 'sig:/Add?album=Aja', plays());
 await until(() => toastSaid(/Playing “Aja”/));
 check('a toast says what is playing', toastSaid(/Playing “Aja”/));
 
 // --- the album page
-body.querySelector('.lib-grid').scrollIntoView();
+shown('.lib-grid')[0].scrollIntoView();
 body.scrollTop = 40;
 const gridScroll = body.scrollTop;
-body.querySelectorAll('.lib-tile-main')[1].click();
+shown('.lib-tile-main')[1].click();
 await until(() => body.querySelector('.lib-hero'));
+check('a level down: Back names the page it came from, the crumbs the ones above', title() === 'Aja'
+  && $('library-back').textContent === 'Albums' && $('library-subtitle').textContent === 'Library › Albums' && bar.hidden,
+  [title(), $('library-back').textContent, $('library-subtitle').textContent]);
 const heroSub = body.querySelector('.lib-hero-sub').textContent.replace(/\u00a0/g, ' ');
 check('album page: hero with title, artist, tracks and length', body.querySelector('.lib-hero-title').textContent === 'Aja'
   && heroSub === 'Steely Dan · 2 tracks · 13 min', heroSub);
@@ -226,10 +249,25 @@ check('the toast goes by the action\'s words ("Play all" is an add-last type)', 
 
 // --- Back keeps each page as it was
 $('library-back').click();
-check('Back shows the grid again at once, with the appended page and its scroll',
-  title() === 'A' && texts('.lib-tile-title').length === 3 && body.scrollTop === gridScroll, [title(), body.scrollTop, gridScroll]);
-$('library-back').click(); $('library-back').click();
-check('...back to the root', title() === 'Library' && $('library-back').hidden);
+check('Back shows the grid again at once, with its filter, the appended page and its scroll',
+  title() === 'Albums' && pressed().join() === 'A' && !bar.hidden && shownTexts('.lib-tile-title').length === 3
+  && body.scrollTop === gridScroll, [title(), pressed(), body.scrollTop, gridScroll]);
+$('library-back').click();
+check('...back to the root', title() === 'Library' && $('library-back').hidden && !$('library-icon').hidden && bar.hidden);
+
+// --- a crumb goes straight to its level; Backspace is Back
+rowNamed('Albums').click();
+await until(() => !bar.hidden);
+letterBtns()[1].click();
+await until(() => shown('.lib-tile-main').length > 1);
+shown('.lib-tile-main')[1].click();
+await until(() => body.querySelector('.lib-hero'));
+Array.from($('library-subtitle').querySelectorAll('.lib-crumb')).find(c => c.textContent === 'Library').click();
+check('the Library crumb goes straight to the Library', title() === 'Library');
+rowNamed('Albums').click();
+await until(() => !bar.hidden);
+$('libraryModal').querySelector('.modal-content').dispatchEvent(new KeyboardEvent('keydown', {key: 'Backspace', bubbles: true, cancelable: true}));
+check('Backspace goes back a level', title() === 'Library');
 
 // --- search: debounced, grouped, See all, clearing goes back
 const input = $('library-search');
@@ -259,7 +297,18 @@ check('no matches says so', body.querySelector('.empty-title').textContent === '
 input.focus();
 esc(input);
 check('Escape in the field clears the search and keeps the dialog', input.value === '' && title() === 'Library'
-  && Cockpit.isModalOpen('libraryModal'));
+  && Cockpit.isModalOpen('libraryModal'), [input.value, title(), Cockpit.isModalOpen('libraryModal')]);
+await wait(200);
+check('...after history catches up too', title() === 'Library' && Cockpit.isModalOpen('libraryModal'), [title(), Cockpit.isModalOpen('libraryModal')]);
+input.value = 'zzz';
+$('library-search-form').requestSubmit();
+await until(() => title() === '“zzz”' && body.querySelector('.empty-title'));
+const x = input.parentElement.querySelector('.lib-clear');
+check('the browser\'s field has the round × too', !!x && getComputedStyle(x).visibility === 'visible');
+x.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true}));
+x.click();
+check('pressing it clears the search and goes back', input.value === '' && title() === 'Library' && Cockpit.isModalOpen('libraryModal'),
+  [input.value, title()]);
 
 // --- other sources
 chips().find(c => c.textContent === 'TIDAL').click();
@@ -333,3 +382,78 @@ def _render(tmp_path, test=TEST, head=''):
 @pytest.mark.parametrize('width', [1240, 500])
 def test_library_browser(tmp_path, width):
     _assert_all(_run(_render(tmp_path), width, 900))
+
+
+HISTORY = r"""
+const $ = id => document.getElementById(id);
+const body = $('library-body');
+const until = async (fn, ms = 4000) => { for (let t = 0; t < ms; t += 20) { if (fn()) return true; await wait(20); } return false; };
+const title = () => $('library-title').textContent;
+const rowNamed = name => Array.from(body.querySelectorAll('.lib-row-main')).find(b => b.querySelector('.lib-title').textContent === name);
+const shown = sel => Array.from(body.querySelectorAll(sel)).filter(e => !e.closest('[hidden]'));
+const H = window.history;   // dashboard.js has a global `history` of its own
+const lvl = () => (H.state && H.state.cockpitLibrary) || 0;
+const goBack = async (want) => { H.back(); return until(want, 1000); };
+
+await until(() => $('device-stereo-library'));
+const start = H.length;
+$('device-stereo-library').click();
+await until(() => rowNamed('Albums'));
+check('opening adds a level to history', lvl() === 1 && H.length === start + 1, [lvl(), H.length - start]);
+rowNamed('Albums').click();
+await until(() => !$('library-azbar').hidden);
+$('library-azbar').querySelectorAll('.lib-letter')[1].click();
+await until(() => shown('.lib-tile-main').length > 1);
+check('a letter is a filter: no history entry', lvl() === 2, lvl());
+shown('.lib-tile-main')[1].click();
+await until(() => body.querySelector('.lib-hero'));
+check('each level is an entry', lvl() === 3 && title() === 'Aja', [lvl(), title()]);
+const hero = body.querySelector('.lib-hero');
+
+check('the browser\'s Back goes up a level', await goBack(() => title() === 'Albums') && lvl() === 2
+  && $('library-azbar').querySelector('[aria-pressed="true"] span').textContent === 'A', [title(), lvl()]);
+check('...and its Forward comes back to the same page, as it was', await (async () => { H.forward(); return until(() => title() === 'Aja', 1000); })()
+  && body.querySelector('.lib-hero') === hero && lvl() === 3);
+check('Back, Back: the Library', await goBack(() => title() === 'Albums') && await goBack(() => title() === 'Library') && lvl() === 1);
+check('Back at the top level closes the dialog', await goBack(() => !Cockpit.isModalOpen('libraryModal')) && lvl() === 0);
+check('and the page is where it was', H.length === start + 3 && Cockpit.isModalOpen('libraryModal') === false);
+
+// The dialog's own Back moves the page at once and history with it; its popstate is expected, not acted on
+$('device-stereo-library').click();
+check('reopening keeps the place and its level', title() === 'Library' && lvl() === 1);
+rowNamed('Albums').click();
+await until(() => !$('library-azbar').hidden);
+shown('.lib-tile-main')[0] || $('library-azbar').querySelectorAll('.lib-letter')[1].click();
+await until(() => shown('.lib-tile-main').length > 1);
+shown('.lib-tile-main')[1].click();
+await until(() => body.querySelector('.lib-hero'));
+check('three levels', lvl() === 3);
+$('library-back').click(); $('library-back').click();
+check('two clicks on Back: two levels, at once', title() === 'Library');
+await wait(200);
+check('history followed, and nothing went Forward on its own', title() === 'Library' && lvl() === 1 && Cockpit.isModalOpen('libraryModal'),
+  [title(), lvl()]);
+
+// Closing with the X (or Escape) takes the dialog's levels off history
+rowNamed('Albums').click();
+await until(() => !$('library-azbar').hidden);
+check('a level again', lvl() === 2);
+document.querySelector('#libraryModal .modal-close').click();
+await until(() => lvl() === 0, 1000);
+check('closing takes its levels off history', !Cockpit.isModalOpen('libraryModal') && lvl() === 0, lvl());
+await wait(200);
+check('...and that doesn\'t reopen or close anything', !Cockpit.isModalOpen('libraryModal'));
+
+// Opened at a song from the tile's search: home › search › album, three levels
+$('device-stereo-library').click();
+check('reopened at its place', title() === 'Albums' && lvl() === 2, [title(), lvl()]);
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_browser_back_goes_up_a_level(tmp_path):
+    """Each level of the browser is a history entry: the browser's own Back
+    (a trackpad swipe, a mouse's back button, ⌘[, Android's back) goes up a
+    level and past the top closes the dialog; Forward comes back; the dialog's
+    own Back and its X keep history in step."""
+    _assert_all(_run(_render(tmp_path, test=HISTORY), 1240, 900))

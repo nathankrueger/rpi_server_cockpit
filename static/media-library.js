@@ -14,10 +14,16 @@
  * server signed (POST /play {token}), so the browser never builds a player URL.
  *
  * The dialog keeps its place between openings (same player): each page in
- * the stack keeps its DOM and scroll position, so Back is instant.
+ * the stack keeps its DOM and scroll position, so Back is instant. Back is
+ * the labelled button in the head ("‹ Albums"), a crumb under the title, or
+ * the browser's own Back (each level is a history entry: a trackpad swipe, a
+ * mouse's back button, ⌘[, Android's back), which past the top level closes
+ * the dialog.
  *
- * A letter page (the A-Z buttons of Artists, Albums, Songs...) also lists
- * everything A-Z under the buttons, a letter at a time as the reader scrolls.
+ * A letter page (the A-Z sections of Artists, Albums, Songs...) puts its
+ * letters in a bar above the list, as filters: All (everything A-Z, a letter
+ * at a time as the reader scrolls) or one letter. Choosing one isn't a level,
+ * so the bar never needs a way back.
  *
  * The search field on the player tile (attachQuick) suggests as you type,
  * from the dashboard's index of the library (/suggest, utils/media_index.py),
@@ -39,7 +45,8 @@
     let els = null;
     let device = null;
     let opts = {};
-    let stack = [];          // [{key, q?, kind?, title, item?, page?, el?, scroll?, failed?}]
+    let stack = [];          // [{key, q?, kind?, title, item?, page?, el?, bar?, scroll?, failed?}]
+    let ahead = [];          // levels the browser's Back left, for its Forward (top last)
     let sources = [];        // [{key, text}]
     let source = null;
     let seq = 0;             // bumps on every navigation; late answers are dropped
@@ -98,6 +105,33 @@
             h('span.lib-cover-ph', icon(PLACEHOLDER[it.type] || 'music')), img);
     }
 
+    /**
+     * A round × at the right end inside a search field. It clears the field
+     * and dispatches `input`, so the field's own handlers do the rest (the
+     * tile's list closes, the dialog goes back from its results), and the
+     * focus stays in the field. CSS shows it only while there's text
+     * (:placeholder-shown), so a value set from code needs nothing.
+     */
+    function clearable(input) {
+        let wrap = input.parentElement;
+        if (!wrap || !wrap.classList.contains('lib-field')) {
+            wrap = h('span.lib-field');
+            input.replaceWith(wrap);
+            wrap.appendChild(input);
+        }
+        if (wrap.querySelector('.lib-clear')) return;
+        wrap.appendChild(h('button.lib-clear', {
+            type: 'button', tabindex: '-1', 'aria-label': 'Clear search', title: 'Clear',
+            // keep the focus (and a phone's keyboard) in the field
+            onpointerdown: (e) => e.preventDefault(),
+            onclick: () => {
+                input.value = '';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.focus({ preventScroll: true });
+            },
+        }, icon('x')));
+    }
+
     // ---------------------------------------------------------------- DOM
     function bind() {
         if (els) return;
@@ -106,6 +140,8 @@
             modal: $('libraryModal'),
             content: $('libraryModal').querySelector('.modal-content'),
             back: $('library-back'),
+            backLabel: $('library-back-label'),
+            azbar: $('library-azbar'),
             icon: $('library-icon'),
             title: $('library-title'),
             subtitle: $('library-subtitle'),
@@ -119,7 +155,8 @@
             nowSub: $('library-now-sub'),
             nowPlay: $('library-now-play'),
         };
-        els.back.addEventListener('click', back);
+        els.back.addEventListener('click', () => back());
+        clearable(els.input);
         els.form.addEventListener('submit', (e) => {
             e.preventDefault();
             runSearch(els.input.value);
@@ -147,18 +184,28 @@
                 e.preventDefault();
                 e.stopPropagation();
                 closeSheet();
+            } else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && stack.length > 1
+                && !e.target.closest('input, textarea, select, [contenteditable]')) {
+                e.preventDefault();
+                back();
             }
         });
         els.modal.addEventListener('modal:close', () => {
             clearTimeout(searchTimer);
             closeSheet(true);
+            // Closed some other way than the browser's Back: take its levels off history
+            if (histDepth) {
+                try { travel(0); } catch (e) { histDepth = 0; }
+            }
         });
+        window.addEventListener('popstate', onPopState);
         els.nowPlay.addEventListener('click', () => { if (opts.togglePlay) opts.togglePlay(); });
     }
 
     function reset(dev) {
         device = dev;
         stack = [];
+        ahead = [];
         sources = [];
         source = null;
         seq++;
@@ -173,12 +220,38 @@
     function renderChrome() {
         const cur = top();
         const depth = stack.length;
-        els.back.hidden = depth <= 1;
-        els.icon.hidden = depth > 1;
+        const parent = depth > 1 ? stack[depth - 2] : null;
+        els.back.hidden = !parent;
+        els.icon.hidden = !!parent;
+        if (parent) {
+            // Named for where it goes: "‹ Albums"
+            if (els.backLabel) els.backLabel.textContent = parent.title;
+            els.back.setAttribute('aria-label', `Back to ${parent.title}`);
+            els.back.title = `Back to ${parent.title}`;
+        }
         els.title.textContent = cur ? cur.title : (source ? source.text : 'Library');
-        els.subtitle.textContent = depth > 1
-            ? stack.slice(Math.max(0, depth - 3), -1).map(e => e.title).join(' › ')
-            : (device ? C.humanizeName(device.display_name || device.id) : '');
+        C.clear(els.subtitle);
+        if (depth > 2) {
+            // The way here (Back names the last step), each a way straight back to it
+            const first = Math.max(0, depth - 3);
+            stack.slice(first, -1).forEach((e, i) => {
+                if (i) els.subtitle.append(' › ');
+                els.subtitle.appendChild(h('button.lib-crumb', {
+                    type: 'button', text: e.title, title: `Back to ${e.title}`, onclick: () => upTo(first + i + 1),
+                }));
+            });
+        } else {
+            els.subtitle.textContent = device ? C.humanizeName(device.display_name || device.id) : '';
+        }
+        // A letter page's bar (renderIndex): dialog chrome, so it never scrolls away
+        const bar = cur && cur.el && cur.bar ? cur.bar : null;
+        if (!els.azbar) {
+            // a page from before the bar existed (its HTML outlived a server update)
+        } else if (els.azbar.firstChild !== bar) {
+            C.clear(els.azbar);
+            if (bar) els.azbar.appendChild(bar);
+        }
+        if (els.azbar) els.azbar.hidden = !bar;
         const key = searchKey();
         const name = source ? source.text : 'the library';
         els.input.disabled = !key && depth > 0 && !!(stack[0] && stack[0].page);
@@ -307,6 +380,7 @@
         if (at.item && at.item.browse) {
             stack.push({ key: at.item.browse, title: at.item.text, item: at.item, highlight: at.highlight || null });
         }
+        ahead = [];
         renderSources();
         if (top().el) {
             mount(top().el, 0);
@@ -314,6 +388,7 @@
         } else {
             load(top());
         }
+        syncHistory();
     }
 
     function switchSource(key) {
@@ -325,8 +400,10 @@
         els.input.value = '';
         source = src;
         stack = [{ key, title: src.text }];
+        ahead = [];
         renderSources();
         load(top());
+        syncHistory();
     }
 
     async function load(entry) {
@@ -370,20 +447,120 @@
         if (cur) cur.scroll = els.body.scrollTop;
         closeSheet(true);
         stack.push(entry);
+        ahead = [];
         load(entry);
+        syncHistory();
+    }
+
+    /** A level already in the stack: its page as it was left, or loaded. */
+    function show(entry) {
+        if (entry.el) {
+            mount(entry.el, entry.scroll);
+            renderChrome();
+        } else {
+            load(entry);
+        }
+    }
+
+    /** Pop to level d (1 = the source's own page); what's popped is kept for Forward. */
+    function popTo(d) {
+        if (d < 1 || d >= stack.length) return;
+        closeSheet(true);
+        top().scroll = els.body.scrollTop;
+        while (stack.length > d) ahead.push(stack.pop());
+        seq++;   // drop a load still in flight
+        show(top());
+    }
+
+    /** Back to level d: the page at once, and history follows. */
+    function upTo(d) {
+        if (d < 1 || d >= stack.length) return;
+        popTo(d);
+        syncHistory();
     }
 
     function back() {
-        if (stack.length <= 1) return;
-        closeSheet(true);
-        stack.pop();
-        seq++;   // drop a load still in flight
-        const cur = top();
-        if (cur.el) {
-            mount(cur.el, cur.scroll);
-            renderChrome();
-        } else {
-            load(cur);
+        upTo(stack.length - 1);
+    }
+
+    // ------------------------------------------------- the browser's Back
+    // Each level is a history entry ({cockpitLibrary: level}), pushed while
+    // the dialog is open, so the browser's own Back goes up a level, and Back
+    // at the top level closes the dialog; Forward returns to a level Back
+    // left. The entries carry only a level, so what's at a level can change
+    // under them (a new search, another source). The dialog's own Back moves
+    // the page at once and then history. history.go() is async, so its
+    // popstate is expected (and skipped), and history isn't touched again
+    // until it lands: a pushState meanwhile would land relative to where
+    // history was, not where it's going. So one go() in flight at a time.
+    // window.history, always: dashboard.js has a global `history` of its own
+    // (the stat sparklines), which shadows it for every script on the page.
+    const HIST = 'cockpitLibrary';
+    const EXPECT_MS = 1000;  // a go() that never landed doesn't hold history up for good
+    let histDepth = 0;       // levels in history while open (once a go() in flight lands)
+    let expect = [];         // where our own go()s land (0: below the dialog's levels)
+    let expectAt = 0;
+    const level = () => Math.max(1, stack.length);
+    // A reload while the dialog was open lands on one of its levels: the page
+    // starts with the dialog closed, so that entry is the page's own now.
+    try {
+        if (window.history.state && window.history.state[HIST]) window.history.replaceState(null, '');
+    } catch (e) { /* no history */ }
+
+    function travel(to) {
+        expect.push(to);
+        expectAt = performance.now();
+        window.history.go(to - histDepth);
+        histDepth = to;
+    }
+
+    function syncHistory() {
+        if (!els || !C.isModalOpen('libraryModal')) return;
+        if (expect.length) {
+            if (performance.now() - expectAt < EXPECT_MS) return;   // onPopState syncs once it lands
+            expect = [];
+        }
+        const want = level();
+        try {
+            while (histDepth < want) {
+                histDepth++;
+                window.history.pushState({ [HIST]: histDepth }, '');
+            }
+            if (histDepth > want) travel(want);
+        } catch (e) {
+            /* no history here (a sandbox): the dialog's own Back still works */
+        }
+    }
+
+    function onPopState(e) {
+        const d = (e.state && e.state[HIST]) || 0;
+        if (expect.length) {
+            if (expect.shift() === d) {
+                if (!expect.length) syncHistory();   // whatever changed while it was in flight
+                return;
+            }
+            expect = [];   // not ours after all: the user went on
+        }
+        if (!els || !C.isModalOpen('libraryModal')) return;
+        if (!d) {
+            // Back past the top level
+            histDepth = 0;
+            C.closeModal('libraryModal');
+            return;
+        }
+        histDepth = d;
+        if (d < stack.length) {
+            popTo(d);
+        } else if (d > level()) {
+            // Forward: the levels Back left
+            if (ahead.length) {
+                closeSheet(true);
+                top().scroll = els.body.scrollTop;
+                while (stack.length < d && ahead.length) stack.push(ahead.pop());
+                seq++;
+                show(top());
+            }
+            if (level() < d) travel(level());   // nothing (more) to go forward to: stay
         }
     }
 
@@ -405,13 +582,16 @@
         }
         closeSheet(true);
         stack.push({ kind: 'search', key, q, title: quoted(q) });
+        ahead = [];
         load(top());
+        syncHistory();
     }
 
     // ------------------------------------------------------------- render
     function renderPage(entry) {
         const page = entry.page || {};
         const root = h('div.lib-page');
+        entry.bar = null;
         const hero = renderHero(entry);
         if (hero) root.appendChild(hero);
         const sections = (page.sections || []).filter(s => s.items && s.items.length);
@@ -423,12 +603,67 @@
                     h('div', { text: 'The player listed nothing for this page.' })));
             return root;
         }
+        const letters = sections.length === 1 && !page.next
+            && layoutFor(sections[0].type || page.type, sections[0].items) === 'letters'
+            ? sections[0].items.filter(i => i.browse) : [];
+        if (letters.length > 1) {
+            renderIndex(entry, sections[0].items, root);
+            return root;
+        }
         sections.forEach(sec => root.appendChild(renderSection(entry, sec, page)));
         if (page.next) root.appendChild(renderMore(entry));
-        const letters = sections.length === 1 && layoutFor(sections[0].type || page.type, sections[0].items) === 'letters'
-            ? sections[0].items.filter(i => i.browse) : [];
-        if (letters.length > 1) root.appendChild(renderAZ(letters));
         return root;
+    }
+
+    /**
+     * A page of A-Z sections (the Library's Artists, Albums, Songs,
+     * Composers): its letters go in a bar above the list (entry.bar: dialog
+     * chrome, renderChrome mounts it, so it never scrolls away), as filters
+     * for what's under it: All (everything A-Z, renderAZ) or one letter.
+     * Choosing one isn't a level: Back still goes up from the page, and the
+     * bar is always there to choose another. Each filter keeps its list and
+     * scroll while the page lives; choosing the one shown goes to its top.
+     */
+    function renderIndex(entry, all, root) {
+        const ALL = '';
+        const letters = all.filter(i => i.browse);
+        const panels = new Map();   // filter -> {el, scroll}
+        let cur = null;
+        const choose = (key) => {
+            if (key === cur) {
+                els.body.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+            }
+            const was = panels.get(cur);
+            if (was) {
+                was.scroll = els.body.scrollTop;
+                was.el.hidden = true;
+            }
+            let p = panels.get(key);
+            if (!p) {
+                p = { el: key === ALL ? renderAZ(letters) : renderAZ(letters.filter(l => l.browse === key), false), scroll: 0 };
+                panels.set(key, p);
+                root.appendChild(p.el);
+            }
+            p.el.hidden = false;
+            cur = key;
+            bar.querySelectorAll('.lib-letter').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.key === key)));
+            if (root.isConnected) els.body.scrollTop = p.scroll;
+        };
+        const button = (key, it) => h('button.lib-letter', {
+            type: 'button',
+            class: key === ALL ? 'lib-letter-all' : '',
+            dataset: { key },
+            disabled: key === null,
+            'aria-pressed': 'false',
+            'aria-label': key === ALL ? 'All, A to Z' : (it.text2 ? `${it.text}: ${it.text2}` : it.text),
+            title: key === ALL ? 'Everything, A to Z' : (it.text2 ? `${it.text} · ${it.text2}` : it.text),
+            onclick: () => choose(key),
+        }, h('span', { text: key === ALL ? 'All' : it.text }), it && it.text2 ? h('small', { text: it.text2 }) : null);
+        const bar = h('div.lib-letters', { role: 'toolbar', 'aria-label': 'Show' },
+            button(ALL, null), all.map(it => button(it.browse || null, it)));
+        entry.bar = bar;
+        choose(ALL);
     }
 
     function renderHero(entry) {
@@ -471,17 +706,6 @@
         const body = layout === 'letters' ? h('div.lib-letters')
             : layout === 'grid' ? h('div.lib-grid') : h('div.lib-list');
         const make = (it) => (layout === 'letters' ? letter(it) : layout === 'grid' ? tile(it) : row(it, showThumbs));
-        if (layout === 'letters' && sec.items.filter(i => i.browse).length > 1) {
-            body.appendChild(h('button.lib-letter.lib-letter-all', {
-                type: 'button', 'aria-label': 'All, A to Z: scroll to the full list',
-                onclick: () => {
-                    const az = body.closest('.lib-page').querySelector('.lib-az');
-                    if (!az) return;
-                    const box = els.body.getBoundingClientRect();
-                    els.body.scrollTo({ top: els.body.scrollTop + az.getBoundingClientRect().top - box.top, behavior: 'smooth' });
-                },
-            }, h('span', { text: 'All' }), h('small', { text: 'A–Z' })));
-        }
         sec.items.forEach(it => body.appendChild(make(it)));
         // "Load more" appends to the last section with the same layout
         entry.append = (more) => more.forEach(it => body.appendChild(make(it)));
@@ -578,17 +802,17 @@
     }
 
     /**
-     * Everything on a letter page, A-Z, under its letter buttons: each letter's
-     * own page(s), fetched in order as the reader nears the end (a letter
-     * heading that sticks while its items scroll by). The player's pages, so
-     * its sort order; nothing is fetched until it's about to be seen.
+     * The list under a letter bar: each letter's own page(s), in order, the
+     * first at once and the rest as the reader nears the end, with a heading per letter that
+     * sticks while its items scroll by (`heads`; one letter needs none). The
+     * player's pages, so its sort order; nothing is fetched until it's about
+     * to be seen.
      */
-    function renderAZ(letters) {
+    function renderAZ(letters, heads = true) {
         const body = h('div.lib-az-body');
         const btn = h('button.btn.btn-sm', { type: 'button' }, 'Load more');
         const wrap = h('div.lib-more', btn);
-        const el = h('section.lib-section.lib-az',
-            h('div.lib-section-head', h('span.lib-section-title', { text: 'All, A–Z' })), body, wrap);
+        const el = h('section.lib-section.lib-az', body, wrap);
         let li = 0;          // next letter to start
         let next = null;     // the current letter's next page
         let cur = null;      // {list, make}
@@ -600,7 +824,8 @@
             const layout = layoutFor(page.type, list) === 'grid' ? 'grid' : 'list';
             const thumbs = layout === 'list' && list.some(i => i.image) && new Set(list.map(i => i.image)).size > 1;
             const box = layout === 'grid' ? h('div.lib-grid') : h('div.lib-list');
-            body.append(h('div.lib-az-head', { text: l.text }), box);
+            if (heads) body.append(h('div.lib-az-head', { text: l.text }));
+            body.append(box);
             return { box, make: (it) => (layout === 'grid' ? tile(it) : row(it, thumbs)) };
         };
         const more = async () => {
@@ -638,6 +863,7 @@
             }, { root: els.body, rootMargin: '0px 0px 1200px 0px' });
             io.observe(wrap);
         }
+        more();   // the first page is what the filter shows: at once
         return el;
     }
 
@@ -799,6 +1025,7 @@
         if (options.at) goTo(options.at);
         else if (!stack.length) start();
         else renderChrome();
+        syncHistory();
         if (options.focusSearch) setTimeout(() => { if (!els.input.disabled) els.input.focus(); }, 60);
     }
 
@@ -854,6 +1081,7 @@
         let active = -1;
         let listening = false;
 
+        clearable(input);
         input.setAttribute('role', 'combobox');
         input.setAttribute('aria-autocomplete', 'list');
         input.setAttribute('aria-expanded', 'false');

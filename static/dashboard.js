@@ -915,10 +915,12 @@ function renderBluosTile(device, groupName) {
     }
 
     const head = h('div.card-head',
-        h('span.icon-chip', icon('music')),
-        h('div.card-title', h('div.title-stack',
-            groupName ? h('span.eyebrow', { text: groupName }) : null,
-            h('span', { text: displayName(device) }))),
+        // as wide as the artwork, so the search starts where the controls do
+        h('div.media-head-id',
+            h('span.icon-chip', icon('music')),
+            h('div.card-title', h('div.title-stack',
+                groupName ? h('span.eyebrow', { text: groupName }) : null,
+                h('span', { text: displayName(device) })))),
         search,
         h('div.card-actions',
             h('span.chip', h('span.dot', { id: `device-${id}-indicator` }), h('span', { id: `device-${id}-state`, text: 'Connecting' }))));
