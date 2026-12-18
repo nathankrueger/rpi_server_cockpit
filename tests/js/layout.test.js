@@ -71,3 +71,13 @@ test('heights snap to whole rows, never below the minimum', () => {
     // a legacy 4px-snapped saved height lands on the row grid
     assert.equal(snapHeight(364, 72) % 40, 0);
 });
+
+test('a phone-width drag picks half or full, whichever is nearer', () => {
+    const { narrowSpan } = L.utils;
+    assert.equal(narrowSpan(100, 360), 6);
+    assert.equal(narrowSpan(180, 360), 6);
+    assert.equal(narrowSpan(269, 360), 6);
+    assert.equal(narrowSpan(270, 360), 12, 'three quarters of the way is the switch');
+    assert.equal(narrowSpan(360, 360), 12);
+    assert.equal(narrowSpan(500, 360), 12, 'dragged past the edge');
+});

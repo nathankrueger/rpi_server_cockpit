@@ -2286,6 +2286,13 @@ input[type="range"] {
     .widget-grid > * {
         grid-column: 1 / -1;
     }
+
+    /* A phone width the user picked by resizing (half or full: data-ws and
+       --w-sm from layout.js). Outranks the full-width default above and a
+       page's own phone default, like the dashboard's paired service tiles. */
+    .widget-grid > .widget[data-ws] {
+        grid-column: span var(--w-sm, 12);
+    }
 }
 
 /* Widget with a user-set height: content scrolls inside instead of growing */

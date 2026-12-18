@@ -23,8 +23,11 @@
  * so the Settings / edit-bar "Reset layout" can clear a page by prefix.
  *
  * Widths are stored in 12-column units. Narrow containers fall back via CSS
- * container queries: --w-md (computed here) below 1020px, full width below
- * 600px — so a layout arranged on a desktop still reads well on a phone.
+ * container queries: --w-md (computed here) below 1020px, and below 600px
+ * (a phone) full width, or the page's own phone default (service tiles pair
+ * up), so a layout arranged on a desktop still reads well on a phone.
+ * Resizing a phone-width grid picks half or full width: saved as `ws` (6 or
+ * 12) beside w/h, applied as data-ws + --w-sm, and only below 600px.
  *
  * Nested arrangeables (e.g. reorderable rows inside a reorderable group card,
  * or sensor tiles inside the sensors widget) work because the innermost
@@ -58,6 +61,14 @@
     const ROW_H = 40;
 
     // ------------------------------------------------------------ pure utils
+
+    /**
+     * Span picked by dragging in a narrow (phone) grid: half or full width,
+     * whichever the item's new width is nearer to.
+     */
+    function narrowSpan(widthPx, gridWidthPx) {
+        return widthPx < gridWidthPx * 0.75 ? 6 : 12;
+    }
 
     /** Column span to use when the grid container is "medium" width. */
     function mediumSpan(w) {
@@ -154,7 +165,7 @@
             const d = (opts.defaultSize && opts.defaultSize(id, el)) || {};
             const w = d.w || parseInt(el.dataset.w, 10) || 4;
             const hh = d.h || (el.dataset.defaultH ? parseInt(el.dataset.defaultH, 10) : null);
-            return { w: w, h: hh || null };
+            return { w: w, h: hh || null, ws: null };
         }
 
         function sizeOf(el) {
@@ -163,6 +174,7 @@
             return {
                 w: saved && saved.w ? saved.w : def.w,
                 h: saved && saved.h !== undefined ? saved.h : def.h,
+                ws: saved && (saved.ws === 6 || saved.ws === 12) ? saved.ws : null,
             };
         }
 
@@ -174,6 +186,14 @@
             const w = clamp(size.w || 4, 1, COLS);
             el.style.setProperty('--w', String(w));
             el.style.setProperty('--w-md', String(mediumSpan(w)));
+            // phone width: only when chosen; otherwise the page's CSS decides
+            if (size.ws === 6 || size.ws === 12) {
+                el.style.setProperty('--w-sm', String(size.ws));
+                el.dataset.ws = String(size.ws);
+            } else {
+                el.style.removeProperty('--w-sm');
+                delete el.dataset.ws;
+            }
             if (size.h) {
                 const hh = snapHeight(size.h, minH);
                 el.style.height = hh + 'px';
@@ -247,7 +267,7 @@
             const colW = (width - gap * (cols - 1)) / cols;
             const narrow = width <= 600;
             const medium = !narrow && width <= 1020;
-            return { gap: gap, cols: cols, colW: colW, narrow: narrow, medium: medium };
+            return { gap: gap, cols: cols, colW: colW, width: width, narrow: narrow, medium: medium };
         }
 
         function badge(el, text) {
@@ -261,7 +281,7 @@
         }
 
         function describe(size, metrics) {
-            const cols = metrics && metrics.narrow ? 'full' : (size.w + '/' + COLS);
+            const cols = metrics && metrics.narrow ? (size.ws === 6 ? 'half' : 'full') : (size.w + '/' + COLS);
             if (!size.h) return cols + ' · auto height';
             const rows = snapHeight(size.h, minH) / ROW_H;
             return cols + ' · ' + rows + (rows === 1 ? ' row' : ' rows');
@@ -288,6 +308,8 @@
             const rect = el.getBoundingClientRect();
             const m = gridMetrics();
             const cur = sizeOf(el);
+            // the phone width it shows now (the page's default when none was chosen)
+            const shownWs = m.narrow ? narrowSpan(rect.width, m.width) : cur.ws;
             rs = {
                 el: el,
                 grip: grip,
@@ -298,13 +320,16 @@
                 m: m,
                 startW: cur.w,
                 startH: cur.h,
-                size: { w: cur.w, h: cur.h },
+                startWs: cur.ws,
+                shownWs: shownWs,
+                size: { w: cur.w, h: cur.h, ws: cur.ws },
+                movedX: false,
                 movedY: false,
             };
             try { grip.setPointerCapture(e.pointerId); } catch (_) { /* synthetic */ }
             el.classList.add('is-resizing');
             doc.body.classList.add('is-resizing');
-            badge(el, describe(rs.size, m));
+            badge(el, describe({ w: cur.w, h: cur.h, ws: shownWs }, m));
             win.addEventListener('pointermove', onGripMove);
             win.addEventListener('pointerup', onGripUp);
             win.addEventListener('pointercancel', onGripCancel);
@@ -317,7 +342,12 @@
             const dy = e.clientY - rs.y;
             const m = rs.m;
             let w = rs.size.w;
-            if (!m.narrow) {
+            let ws = rs.startWs;
+            if (Math.abs(dx) > 6) rs.movedX = true;
+            if (m.narrow) {
+                // a phone: half or full width (a vertical drag leaves it as it was)
+                if (rs.movedX) ws = narrowSpan(rs.rect.width + dx, m.width);
+            } else {
                 const span = spanForWidth(rs.rect.width + dx, m.colW, m.gap, 1, m.cols);
                 // At medium width spans are coarse (4/6/12); map back to 12-col units
                 w = clamp(m.medium ? (span <= 4 ? 3 : span <= 6 ? 6 : 12) : span, minW, COLS);
@@ -325,9 +355,9 @@
             if (Math.abs(dy) > 6) rs.movedY = true;
             let hh = rs.startH;
             if (rs.movedY) hh = Math.min(4000, snapHeight(rs.rect.height + dy, minH));
-            rs.size = { w: w, h: hh };
+            rs.size = { w: w, h: hh, ws: ws };
             applySize(rs.el, rs.size);
-            badge(rs.el, describe(rs.size, m));
+            badge(rs.el, describe({ w: w, h: hh, ws: ws || rs.shownWs }, m));
             notifyResize(rs.el);
         }
 
@@ -345,7 +375,7 @@
             if (commit) {
                 setSize(d.el, d.size);
             } else {
-                applySize(d.el, { w: d.startW, h: d.startH });
+                applySize(d.el, { w: d.startW, h: d.startH, ws: d.startWs });
             }
             if (opts.onResize) opts.onResize(d.el);
         }
@@ -360,12 +390,13 @@
 
         function setSize(el, size) {
             const id = getId(el);
-            if (size.h) size = { w: size.w, h: snapHeight(size.h, minH) };
+            const ws = size.ws === 6 || size.ws === 12 ? size.ws : null;
+            const hh = size.h ? snapHeight(size.h, minH) : null;
             const def = defaultSize(el);
-            if (size.w === def.w && (size.h || null) === (def.h || null)) {
+            if (size.w === def.w && hh === (def.h || null) && !ws) {
                 delete state.sizes[id];
             } else {
-                state.sizes[id] = { w: size.w, h: size.h || null };
+                state.sizes[id] = ws ? { w: size.w, h: hh, ws: ws } : { w: size.w, h: hh };
             }
             persist();
             applySize(el, sizeOf(el));
@@ -391,11 +422,12 @@
             const el = grip.parentElement;
             if (!el || el.parentElement !== container) return;
             const cur = sizeOf(el);
+            const narrow = gridMetrics().narrow;
             let next = null;
-            if (e.key === 'ArrowLeft') next = { w: clamp(cur.w - 1, minW, COLS), h: cur.h };
-            else if (e.key === 'ArrowRight') next = { w: clamp(cur.w + 1, minW, COLS), h: cur.h };
-            else if (e.key === 'ArrowUp') next = { w: cur.w, h: snapHeight(snapHeight(cur.h || el.getBoundingClientRect().height, minH) - ROW_H, minH) };
-            else if (e.key === 'ArrowDown') next = { w: cur.w, h: Math.min(4000, snapHeight(cur.h || el.getBoundingClientRect().height, minH) + ROW_H) };
+            if (e.key === 'ArrowLeft') next = narrow ? { w: cur.w, h: cur.h, ws: 6 } : { w: clamp(cur.w - 1, minW, COLS), h: cur.h, ws: cur.ws };
+            else if (e.key === 'ArrowRight') next = narrow ? { w: cur.w, h: cur.h, ws: 12 } : { w: clamp(cur.w + 1, minW, COLS), h: cur.h, ws: cur.ws };
+            else if (e.key === 'ArrowUp') next = { w: cur.w, h: snapHeight(snapHeight(cur.h || el.getBoundingClientRect().height, minH) - ROW_H, minH), ws: cur.ws };
+            else if (e.key === 'ArrowDown') next = { w: cur.w, h: Math.min(4000, snapHeight(cur.h || el.getBoundingClientRect().height, minH) + ROW_H), ws: cur.ws };
             else if (e.key === 'Backspace' || e.key === 'Delete') {
                 e.preventDefault();
                 resetSize(el);
@@ -463,6 +495,7 @@
         flag: flag,
         utils: {
             mediumSpan: mediumSpan,
+            narrowSpan: narrowSpan,
             spanForWidth: spanForWidth,
             snap: snap,
             snapHeight: snapHeight,

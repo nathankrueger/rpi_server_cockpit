@@ -455,6 +455,75 @@ check('section collapse is per device class', localStorage.getItem('cockpit.layo
   && localStorage.getItem('cockpit.layout.full.dashboard.flag.section.system.collapsed') === null);
 """
 
+PHONE_WIDTH_TEST = r"""
+const card = id => document.querySelector(`[data-widget-id="${id}"]`);
+for (let i = 0; i < 40 && !card('svc:alpha'); i++) await wait(50);
+Cockpit.setEditing(true);
+flush();
+await frame();
+const sys = document.getElementById('system-grid');
+const gap = parseFloat(getComputedStyle(sys).columnGap);
+const full = sys.clientWidth, half = (sys.clientWidth - gap) / 2;
+const W = id => card(id).getBoundingClientRect().width;
+const near = (a, b) => Math.abs(a - b) < 1.5;
+const LSK = k => JSON.parse(localStorage.getItem(k) || 'null');
+const phoneSizes = key => (LSK(`cockpit.layout.compact.dashboard.${key}`) || {sizes: {}}).sizes;
+async function dragGrip(id, dx, dy, during) {
+  const g = card(id).querySelector(':scope > .resize-grip');
+  const s = center(g);
+  ptr('pointerdown', g, s.x, s.y);
+  for (let i = 1; i <= 6; i++) { ptr('pointermove', g, s.x + dx * i / 6, s.y + dy * i / 6); await frame(); }
+  if (during) during(card(id));
+  ptr('pointerup', g, s.x + dx, s.y + dy);
+  flush();
+  await frame();
+}
+check('phone: a stat card starts full width', near(W('stat:cpu'), full), {w: W('stat:cpu'), full});
+let badge = null;
+await dragGrip('stat:cpu', -full * 0.4, 0, el => { badge = (el.querySelector('.size-badge') || {}).textContent; });
+check('dragging the grip left makes it half width', near(W('stat:cpu'), half), {w: W('stat:cpu'), half});
+check('the badge says so while dragging', /^half/.test(badge || ''), badge);
+check('saved as the phone layout\'s phone width', (phoneSizes('system')['stat:cpu'] || {}).ws === 6, phoneSizes('system'));
+check('the desktop layout is untouched', localStorage.getItem('cockpit.layout.full.dashboard.system') === null);
+await dragGrip('stat:ram', -full * 0.4, 0);
+check('two half-width cards share a row', near(card('stat:cpu').getBoundingClientRect().top, card('stat:ram').getBoundingClientRect().top)
+  && near(W('stat:ram'), half));
+await dragGrip('stat:cpu', full * 0.4, 0);
+check('dragging right makes it full width again', near(W('stat:cpu'), full) && phoneSizes('system')['stat:cpu'].ws === 12,
+  {w: W('stat:cpu'), saved: phoneSizes('system')['stat:cpu']});
+const diskW = W('stat:disk');
+await dragGrip('stat:disk', 0, 80);
+check('a vertical drag leaves the width alone', near(W('stat:disk'), diskW) && !(phoneSizes('system')['stat:disk'] || {}).ws,
+  phoneSizes('system')['stat:disk']);
+// service tiles pair up on a phone by default; a tile can be made full width, and reset back
+check('a service tile starts half width (the dashboard\'s phone default)', near(W('svc:alpha'), (document.getElementById('services-grid').clientWidth - gap) / 2));
+await dragGrip('svc:alpha', full * 0.45, 0);
+check('a service tile can be made full width', near(W('svc:alpha'), document.getElementById('services-grid').clientWidth),
+  {w: W('svc:alpha'), saved: phoneSizes('services')['svc:alpha']});
+card('svc:alpha').querySelector(':scope > .resize-grip').dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+flush();
+check('double-click resets it to the phone default', near(W('svc:alpha'), (document.getElementById('services-grid').clientWidth - gap) / 2)
+  && !card('svc:alpha').hasAttribute('data-ws') && !phoneSizes('services')['svc:alpha']);
+// the keyboard: arrows pick half / full on a phone
+const kg = card('stat:conn').querySelector(':scope > .resize-grip');
+kg.focus();
+kg.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}));
+flush();
+check('ArrowLeft on a phone grip makes it half width', near(W('stat:conn'), half));
+kg.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+flush();
+check('ArrowRight makes it full width', near(W('stat:conn'), full));
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_phone_widgets_resize_to_half_or_full(tmp_path):
+    """On a phone every widget used to be full width (service tiles half),
+    whatever the grip did; now a horizontal drag picks half or full."""
+    page = _render_dashboard(tmp_path, PHONE_WIDTH_TEST)
+    _assert_all(_run(page, 600, 2400))  # 600px: compact class, a phone-width grid
+
+
 GROUP_ROWS_TEST = r"""
 const WIDE = %(wide)s;
 if (!WIDE) {  // a phone-width page: automation rows stack their name line over the run line

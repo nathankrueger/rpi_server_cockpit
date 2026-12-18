@@ -1374,8 +1374,42 @@
 }
 
 /* ---------------------------------------------------------------- stats */
+.stat-card {
+    container-type: inline-size;
+}
+
 .stat-card .card-body {
     gap: 12px;
+}
+
+/* A narrow stat card (half width on a phone): the title drops its icon,
+   a chip that still doesn't fit goes under the title instead of cutting it
+   to "C…", an aside that doesn't fit goes under the number, and download /
+   upload stack instead of running off the card. (Qualified selectors: the
+   base rules come later in this file.) */
+@container (max-width: 220px) {
+    .stat-card .card-head {
+        flex-wrap: wrap;
+        row-gap: 6px;
+    }
+
+    .stat-card .card-title > .icon {
+        display: none;
+    }
+
+    .stat-card .card-actions {
+        margin-left: auto;
+    }
+
+    .stat-card .stat-row {
+        flex-wrap: wrap;
+        row-gap: 4px;
+    }
+
+    .stat-card .net-pair {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+    }
 }
 
 .stat-row {
