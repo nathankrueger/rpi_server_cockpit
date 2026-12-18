@@ -1080,6 +1080,7 @@
         let options = [];                 // [{el, pick}]
         let active = -1;
         let listening = false;
+        let handedOff = false;            // the browser was opened from here: the focus it gives back mustn't reopen the list
 
         clearable(input);
         input.setAttribute('role', 'combobox');
@@ -1209,18 +1210,31 @@
         }
 
         // ---- what a pick does
-        function pick(it) {
-            const q = typed();
+        /** Into the browser. The list goes, and stays gone when the dialog
+         * closes and gives the focus back; typing or a click in the field
+         * brings it back. */
+        function handOff(at) {
+            clearTimeout(timer);
+            asked++;   // an answer still on its way is for a list no one's looking at
             close();
-            const at = { q, searchKey: searchKeyHint };
-            if (it.browse) cfg.open(Object.assign(at, { item: it }));
-            else if (it.album && it.album.browse) cfg.open(Object.assign(at, { item: it.album, highlight: it.text }));
-            else cfg.open(Object.assign(at, { q: it.text }));   // a song the index can't place: search for it
+            handedOff = true;
+            cfg.open(at);
+        }
+        function pick(it) {
+            const at = { q: typed(), searchKey: searchKeyHint };
+            if (it.browse) handOff(Object.assign(at, { item: it }));
+            else if (it.album && it.album.browse) handOff(Object.assign(at, { item: it.album, highlight: it.text }));
+            else handOff(Object.assign(at, { q: it.text }));   // a song the index can't place: search for it
         }
         function searchAll() {
             const q = typed();
-            close();
-            cfg.open(q ? { q, searchKey: searchKeyHint } : null);
+            handOff(q ? { q, searchKey: searchKeyHint } : null);
+        }
+        /** The list as it was for what's typed, if there's one. */
+        function reopen() {
+            if (!typed() || !shown || shown.key !== keyOf(typed())) return;
+            render(typed(), shown.data);
+            openList();
         }
         async function playNow(it, busyEl) {
             if (busyEl) busyEl.classList.add('is-busy');
@@ -1260,6 +1274,7 @@
 
         input.addEventListener('input', () => {
             clearTimeout(timer);
+            handedOff = false;
             const q = typed();
             const key = keyOf(q);
             if (!key) {
@@ -1316,10 +1331,16 @@
                 primedAt = Date.now();
                 C.fetchJSON(url(''), {}, 15000).then(d => { if (d && d.search_key) searchKeyHint = d.search_key; }).catch(() => {});
             }
-            if (typed() && shown && shown.key === keyOf(typed())) {
-                render(typed(), shown.data);
-                openList();
+            if (handedOff) {
+                handedOff = false;   // the browser closing: the focus comes back, the list doesn't
+                return;
             }
+            reopen();
+        });
+        input.addEventListener('pointerdown', () => {
+            // A click in the field: its list again (the focus may already be here)
+            handedOff = false;
+            if (document.activeElement === input && panel.hidden) reopen();
         });
         input.addEventListener('focusout', (e) => {
             // Keyboard focus left for something else (a tap outside is onOutside)

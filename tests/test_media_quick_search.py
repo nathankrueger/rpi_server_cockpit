@@ -10,7 +10,9 @@ narrow card); typing asks /suggest only once it pauses (one request for a word t
 at speed), narrowing what's on screen at once meanwhile, and answers are kept,
 so Backspace asks nothing; grouped suggestions with the typed part in bold;
 arrows, Enter, Escape; picking an album opens the browser on it with the full
-search under it (Back = the search, Back = the library); picking a song opens
+search under it (Back = the search, Back = the library), and closing the
+browser gives the field its focus back without its list (a click in the
+field brings it back); picking a song opens
 its album with the song marked; a suggestion's play button plays it; Enter
 with nothing picked opens the full search; the index still building says so
 and isn't cached.
@@ -158,6 +160,13 @@ check('Back again is the library', title() === 'Library' && $('library-back').hi
 await until(() => document.querySelectorAll('#library-sources .lib-source').length > 1);
 check('with the source chips', document.querySelector('#library-sources .lib-source').textContent === 'Library');
 Cockpit.closeModal('libraryModal');
+check('closing the browser gives the field its focus back, not its list', document.activeElement === input && !shown(),
+  [document.activeElement && document.activeElement.id, shown()]);
+await wait(300);
+check('...and nothing brings the list back later (a pause that was pending)', !shown());
+input.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+check('a click in the field shows its list again', shown());
+input.dispatchEvent(key('Escape'));
 
 // --- a song opens its album, marked
 input.focus();
@@ -168,15 +177,19 @@ await until(() => body.querySelector('.lib-row.is-found'));
 const found = body.querySelector('.lib-row.is-found');
 check('picking a song opens its album with the song marked', title() === 'Aja' && found
   && found.querySelector('.lib-title').textContent === '1. Black Cow', found && found.textContent);
+found.querySelector('.lib-row-main').click();
+await until(() => plays().length === 1);
+check('playing a track there keeps the browser open', Cockpit.isModalOpen('libraryModal') && !shown());
 Cockpit.closeModal('libraryModal');
+check('...and closing it doesn\'t bring the suggestions back', !Cockpit.isModalOpen('libraryModal') && !shown());
 
 // --- play from a suggestion
 input.focus();
 setTo('st');
 await until(() => shown() && names().length === 4);
 rows()[3].querySelector('.lib-sug-play').click();
-await until(() => plays().length === 1);
-check('a suggestion\'s play button plays it, posting its link', plays()[0] === 'sig:/Add?playnow=stay' && !Cockpit.isModalOpen('libraryModal'), plays());
+await until(() => plays().length === 2);
+check('a suggestion\'s play button plays it, posting its link', plays()[1] === 'sig:/Add?playnow=stay' && !Cockpit.isModalOpen('libraryModal'), plays());
 await until(() => toastSaid(/Playing “Stay”/));
 check('...and says so', toastSaid(/Playing “Stay”/));
 check('artists have no play button', !rows()[0].querySelector('.lib-sug-play'));
