@@ -399,6 +399,27 @@
     color: var(--text-3);
 }
 
+/* Volume: solid fill = the real volume, faint stretch = where the thumb is
+   reaching while the rate limit catches up (setupVolumeSlew in dashboard.js).
+   At rest --fill-lo == --fill-hi, so it's the ordinary fill. */
+.range.media-volume::-webkit-slider-runnable-track {
+    background: linear-gradient(90deg,
+        var(--accent) 0 var(--fill-lo, var(--fill)),
+        rgba(var(--accent-rgb), 0.32) var(--fill-lo, var(--fill)) var(--fill-hi, var(--fill)),
+        var(--track) var(--fill-hi, var(--fill)) 100%);
+}
+
+.range.media-volume::-moz-range-track {
+    background: linear-gradient(90deg,
+        var(--accent) 0 var(--fill-lo, var(--fill)),
+        rgba(var(--accent-rgb), 0.32) var(--fill-lo, var(--fill)) var(--fill-hi, var(--fill)),
+        var(--track) var(--fill-hi, var(--fill)) 100%);
+}
+
+.range.media-volume::-moz-range-progress {
+    background: transparent;
+}
+
 .media-time {
     font-size: 11.5px;
     color: var(--text-3);

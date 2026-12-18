@@ -952,8 +952,14 @@ function setRangeFill(range) {
 }
 
 // Rate-limited ("lowpass") volume — "release stops the climb".
-// The thumb crawls under the finger at a capped step rate while dragging and
-// freezes on release, so an errant fling can't blast the volume.
+// While dragging, the thumb stays under the finger (where you're reaching)
+// and the fill is the real volume, climbing toward it at the capped step rate;
+// the stretch between them is drawn faint. On release the climb freezes where
+// it got to and the thumb flies back to the real volume over VOLUME_FLY_MS
+// (eased) instead of jumping, so an errant fling can't blast the stereo and
+// the slider never claims a level it isn't at once you let go.
+const VOLUME_FLY_MS = 500;
+
 function setupVolumeSlew(device, slider, valLabel) {
     const id = device.id;
     const state = {
@@ -964,16 +970,94 @@ function setupVolumeSlew(device, slider, valLabel) {
         slider,
         valLabel,
         maxStep: device.volume_max_step || 2,
+        flight: null,
     };
     deviceVolumeState[id] = state;
 
-    const startDrag = () => { state.dragging = true; };
+    // Solid fill up to the lower of the real volume and the thumb, faint up to
+    // the higher (.media-volume in dashboard.css). Writes only what changed, so
+    // a status poll with nothing new touches nothing.
+    const vars = {};
+    const setVar = (name, value) => {
+        if (vars[name] === value) return;
+        vars[name] = value;
+        slider.style.setProperty(name, value);
+    };
+    const paint = () => {
+        const max = parseFloat(slider.max) || 100;
+        const pct = (v) => `${Math.max(0, Math.min(100, (v / max) * 100)).toFixed(2)}%`;
+        const thumb = parseFloat(slider.value) || 0;
+        setVar('--fill', pct(state.applied));
+        setVar('--fill-lo', pct(Math.min(state.applied, thumb)));
+        setVar('--fill-hi', pct(Math.max(state.applied, thumb)));
+        const label = String(state.applied);
+        if (valLabel.textContent !== label) valLabel.textContent = label;
+    };
+    const showThumb = (v) => {
+        if (slider.value !== String(v)) slider.value = String(v);
+    };
+
+    const stopFlight = () => {
+        const f = state.flight;
+        if (!f) return;
+        state.flight = null;
+        cancelAnimationFrame(f.raf);
+        clearTimeout(f.timer);
+        slider.step = '1';
+    };
+    const land = () => {
+        if (!state.flight) return;
+        stopFlight();
+        showThumb(state.applied);
+        paint();
+    };
+    const flyBack = () => {
+        stopFlight();
+        const from = parseFloat(slider.value) || 0;
+        const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (Math.abs(from - state.applied) < 1 || reduce) {
+            showThumb(state.applied);
+            paint();
+            return;
+        }
+        slider.step = 'any';   // glide through fractional positions, not 1-step jumps
+        const t0 = performance.now();
+        const f = state.flight = { raf: 0, timer: 0 };
+        const step = () => {
+            if (state.flight !== f) return;
+            const t = Math.min(1, (performance.now() - t0) / VOLUME_FLY_MS);
+            const eased = 1 - Math.pow(1 - t, 3);
+            // aimed at the live value, so a status update mid-flight just steers it
+            slider.value = String(from + (state.applied - from) * eased);
+            paint();
+            if (t < 1) f.raf = requestAnimationFrame(step);
+            else land();
+        };
+        f.raf = requestAnimationFrame(step);
+        f.timer = setTimeout(land, VOLUME_FLY_MS + 200);   // rAF stalls in a background tab
+    };
+
+    // A status from the player (dashboard.js only calls this while the user
+    // isn't dragging and no volume send is in flight).
+    state.reflect = (v) => {
+        state.applied = v;
+        state.intended = v;
+        if (!state.flight) showThumb(v);
+        paint();
+    };
+
+    const startDrag = () => {
+        stopFlight();          // grabbed mid-flight: the finger takes over
+        state.dragging = true;
+    };
     slider.addEventListener('pointerdown', startDrag);
     slider.addEventListener('touchstart', startDrag, { passive: true });
+    slider.addEventListener('keydown', stopFlight);
 
     slider.addEventListener('input', () => {
         // Capture the target only; the tick decides how fast `applied` follows.
-        state.intended = parseInt(slider.value, 10);
+        state.intended = Math.round(parseFloat(slider.value) || 0);
+        paint();
         if (!state.dragging) {
             // keyboard arrows: no drag in progress, so step the same capped amount
             state.dragging = true;
@@ -982,34 +1066,29 @@ function setupVolumeSlew(device, slider, valLabel) {
     });
 
     const endDrag = () => {
-        // Freeze the climb where it reached.
-        state.intended = state.applied;
+        if (!state.dragging) return;   // pointerup, touchend and mouseup all land here
         state.dragging = false;
-        slider.value = state.applied;
-        valLabel.textContent = state.applied;
-        setRangeFill(slider);
+        state.intended = state.applied;    // freeze the climb where it reached
+        flyBack();
     };
     slider.addEventListener('pointerup', endDrag);
     slider.addEventListener('touchend', endDrag);
     slider.addEventListener('mouseup', endDrag);
     slider.addEventListener('pointercancel', endDrag);
+    // A release off the slider ends the drag too, so the climb can't run on
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
 
     const tickMs = device.volume_tick_ms || 250;
     state.tick = setInterval(() => {
-        if (!state.dragging || state.sending) return;
-        if (state.applied === state.intended) {
-            slider.value = state.applied;
-            setRangeFill(slider);
-            return;
-        }
+        if (!state.dragging || state.sending || state.applied === state.intended) return;
         const dir = state.intended > state.applied ? 1 : -1;
         const step = Math.min(state.maxStep, Math.abs(state.intended - state.applied));
         state.applied += dir * step;
-        slider.value = state.applied;           // thumb crawls under the finger
-        valLabel.textContent = state.applied;
-        setRangeFill(slider);
+        paint();                 // the fill climbs toward the thumb
         sendVolume(id);
     }, tickMs);
+    paint();
 }
 
 function sendVolume(id) {
@@ -1142,7 +1221,6 @@ function updateBluosTile(id, s) {
     const art = document.getElementById(`device-${id}-art`);
     const backdrop = document.getElementById(`device-${id}-backdrop`);
     const volume = document.getElementById(`device-${id}-volume`);
-    const volVal = document.getElementById(`device-${id}-vol-val`);
 
     if (!s || s.online === false) {
         indicator.className = 'dot bad';
@@ -1208,12 +1286,7 @@ function updateBluosTile(id, s) {
     // Volume — reflect the device value only when the user isn't controlling it
     const vstate = deviceVolumeState[id];
     if (volume && vstate && !vstate.dragging && !vstate.sending) {
-        const v = s.volume != null ? s.volume : 0;
-        vstate.applied = v;
-        vstate.intended = v;
-        volume.value = String(v);
-        setRangeFill(volume);
-        if (volVal) volVal.textContent = String(v);
+        vstate.reflect(s.volume != null ? s.volume : 0);
     }
 }
 

@@ -309,7 +309,8 @@ check('the palette offers "Search … library"', cmdTitles.includes('Search Livi
 """
 
 
-def _render(tmp_path):
+def _render(tmp_path, test=TEST, head=''):
+    """index.html with the stubbed fetch/socket, `head` scripts and `test` run after load."""
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(ROOT / 'templates')))
     html = env.get_template('index.html').render(
         versioned_static=lambda f: (STATIC / f).as_uri(),
@@ -318,9 +319,9 @@ def _render(tmp_path):
         boot=None,
     )
     html = re.sub(r'<script[^>]*socket\.io\.min\.js[^>]*></script>', '', html)
-    html = html.replace('<head>', '<head>' + STUB % {'fix': json.dumps(FIX)} + HELPERS, 1)
+    html = html.replace('<head>', '<head>' + STUB % {'fix': json.dumps(FIX)} + HELPERS + head, 1)
     html = html.replace('</body>', '<script>window.addEventListener("load", () => setTimeout(async () => {\n'
-                                   f'try {{ {TEST} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
+                                   f'try {{ {test} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
                                    'finish(); }, 600));</script></body>', 1)
     page = tmp_path / 'index.html'
     page.write_text(html)
