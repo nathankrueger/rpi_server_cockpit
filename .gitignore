@@ -17,6 +17,8 @@ timeseries.journal.jsonl.tmp
 config/notifications.json
 config/ambient_weather.json
 config/ambient_weather.json.tmp
+config/wunderground.json
+config/wunderground.json.tmp
 notify_state.json
 notify_state.json.*
 host_state.json

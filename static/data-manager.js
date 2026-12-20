@@ -796,7 +796,8 @@
             { group: 'Data', icon: 'pencil', title: 'Rename or merge a node', keywords: 'alias', run: () => open('nodes') },
             { group: 'Data', icon: 'clock', title: 'Data retention policy', keywords: 'prune cleanup delete old', run: () => open('retention') },
             { group: 'Data', icon: 'archive', title: 'Backups & data activity', keywords: 'journal backup', run: () => open('activity') },
-            { group: 'Data', icon: 'cloud-sun', title: 'Weather station (Ambient Weather)', subtitle: 'Data sources', keywords: 'ambient weather awn wunderground underground pws station source connect', run: () => open('sources') },
+            { group: 'Data', icon: 'cloud-sun', title: 'Weather station (Ambient Weather)', subtitle: 'Data sources', keywords: 'ambient weather awn pws station source connect', run: () => open('sources') },
+            { group: 'Data', icon: 'cloud', title: 'Weather station (Weather Underground)', subtitle: 'Data sources', keywords: 'weather underground wunderground wu pws davis station source connect', run: () => open('sources') },
         ]);
     }
 

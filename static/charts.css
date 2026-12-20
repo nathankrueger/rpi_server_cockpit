@@ -2777,6 +2777,12 @@ button.series-pill-formula:focus-visible {
     min-width: 0;
 }
 
+.station-node-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 2px;
+}
+
 .source-fields-head .spacer,
 .source-foot .spacer {
     flex: 1;
@@ -2890,6 +2896,46 @@ button.series-pill-formula:focus-visible {
     color: var(--bad);
 }
 
+.source-card.is-compact {
+    padding-top: 12px;
+    padding-bottom: 12px;
+}
+
+.source-open {
+    flex: 0 0 auto;
+}
+
+.station-seen.is-warn {
+    color: var(--warn);
+}
+
+.station-remove {
+    color: var(--text-3);
+}
+
+.station-remove:hover {
+    color: var(--bad);
+}
+
+.station-waiting {
+    margin: 0;
+}
+
+.source-add {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.source-add .field-inline {
+    flex-wrap: wrap;
+}
+
+.source-add .input {
+    flex: 1 1 200px;
+    max-width: 320px;
+}
+
 @media (max-width: 520px) {
     .source-head > .icon-chip,
     .source-title .hint {
@@ -2906,5 +2952,18 @@ button.series-pill-formula:focus-visible {
 
     .source-fields {
         grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* the node line, then its buttons under it */
+    .station-node {
+        flex-wrap: wrap;
+    }
+
+    .station-node-text {
+        flex-basis: calc(100% - 30px);
+    }
+
+    .station-node-actions {
+        margin-left: 16px;
     }
 }

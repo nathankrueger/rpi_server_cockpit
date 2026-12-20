@@ -1,0 +1,8 @@
+{
+  "_comment": "Weather Underground source (timeseries/wunderground.py): your own station's readings from wunderground.com. Normally written by Charts → Data → Sources; this file is gitignored because it holds your key. Get the key on https://www.wunderground.com/member/api-keys (Weather Underground gives keys to members whose station uploads to it). stations: your station ID(s) (on the station's page, e.g. KMTKALIS335), each optionally with the readings to record (keys from utils/wunderground.py CATALOG); without fields, the station's default readings are recorded.",
+  "enabled": true,
+  "api_key": "your-api-key",
+  "stations": {
+    "KXXXXXXX123": {}
+  }
+}
