@@ -19,6 +19,7 @@ import shutil
 import pytest
 
 from tests.test_layout import FIXTURES, _render_dashboard
+from tests.scroll_clamp import CLAMP_LIKE_WEBKIT
 from tests.test_sortable import _run, _assert_all
 
 CHROMIUM = shutil.which('chromium') or shutil.which('chromium-browser')
@@ -116,6 +117,7 @@ await wait(50);
 check('and recovers', procs.querySelectorAll('.proc').length === 5 && !procs.querySelector('.subtle'));
 
 // scrolled to the bottom, ticks never move what the reader sees
+__CLAMP__
 scrollTo(0, 1e6);
 await wait(200);
 check('page is scrollable', scrollY > 100, {y: scrollY, h: document.documentElement.scrollHeight, inner: innerHeight});
@@ -149,4 +151,4 @@ def test_dashboard_tick_never_moves_the_page(tmp_path, height):
     fixtures = copy.deepcopy(FIXTURES)
     fixtures['/api/system']['top_cpu_processes'] = PROCS
     seed = f'window.__fix = {__import__("json").dumps(fixtures)};'
-    _assert_all(_run(_render_dashboard(tmp_path, TEST, seed_js=seed, fixtures=fixtures), 500, height))
+    _assert_all(_run(_render_dashboard(tmp_path, TEST.replace('__CLAMP__', CLAMP_LIKE_WEBKIT), seed_js=seed, fixtures=fixtures), 500, height))

@@ -24,6 +24,7 @@ import shutil
 import jinja2
 import pytest
 
+from tests.scroll_clamp import CLAMP_LIKE_WEBKIT
 from tests.test_sortable import HELPERS, _run, _assert_all
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -107,6 +108,7 @@ check('scroll anchoring is off', getComputedStyle(document.documentElement).over
     recs.filter(r => !(r.type === 'attributes' && r.attributeName === 'title')).length === 0,
     recs.slice(0, 8).map(r => r.type + ':' + (r.attributeName || '') + ':' + (r.target.className || r.target.nodeName)));
 }
+__CLAMP__
 scrollTo(0, 1e6);
 await wait(200);
 const bottom = scrollY;
@@ -146,6 +148,25 @@ for (let round = 0; round < 6; round++) {
 phase = 'idle';
 await wait(8000);                                   // the page's own intervals keep running
 check('scroll position never moves on its own', moves.length === 0, moves.slice(0, 20));
+// New numbers are written into the nodes already there: nothing is removed.
+window.__round = 7;
+window.__failing = window.__degraded = false;
+for (const [sel, fn] of [['#claude-usage-content', () => updateClaudeUsage()], ['#weather-stats', () => updateWeather()],
+                         ['#weather-forecast', () => updateWeather()], ['#stock-legend', () => updateStockChart()],
+                         ['#digital-time', () => updateClock()], ['#sensor-data', () => updateSensorDisplay()]]) {
+  const el = document.querySelector(sel);
+  const removed = [];
+  const edits = [];
+  const mo = new MutationObserver(rs => rs.forEach(r => {
+    r.removedNodes.forEach(n => { if (n.nodeType === 1) removed.push(n.className || n.nodeName); });
+    edits.push(r.type);
+  }));
+  mo.observe(el, {subtree: true, childList: true, characterData: true, attributes: true});
+  await Promise.race([fn(), wait(1500)]);
+  await wait(300);
+  mo.disconnect();
+  check(`${sel}: a refresh with new values removes no element`, removed.length === 0 && el.children.length > 0, removed);
+}
 """
 
 
@@ -156,8 +177,9 @@ def _render(tmp_path):
         url_for=lambda *a, **k: (STATIC / k.get('filename', '')).as_uri(),
         server_hostname='pi5server')
     html = html.replace('<head>', '<head>' + STUB.replace('__FIX__', json.dumps(_fixtures())) + HELPERS, 1)
+    test = TEST.replace('__CLAMP__', CLAMP_LIKE_WEBKIT)
     html = html.replace('</body>', '<script>window.addEventListener("load", () => setTimeout(async () => {\n'
-                                   f'try {{ {TEST} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
+                                   f'try {{ {test} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
                                    'finish(); }, 100));</script></body>', 1)
     page = tmp_path / 'monitor.html'
     page.write_text(html)

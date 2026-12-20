@@ -3,7 +3,7 @@
  *
  * Provides window.Cockpit:
  *   prefs/theme     theme, accent, background effect (incl. matrix rain), density
- *   dom helpers     h(), icon(), clear()
+ *   dom helpers     h(), icon(), clear(), morph()
  *   format          bytes, duration, relative time, humanizeName, severity
  *   ui              toast(), openModal()/closeModal(), confirm(), setConnection()
  *   settings        the Settings dialog shell: tabs + the global Appearance panel
@@ -238,7 +238,7 @@
         'downsampleAlgorithm', 'selectedSensors', 'sensorUpdateInterval', 'sensorMinmaxHours',
         'stockSymbols', 'stockNames', 'stockDateRange', 'stockMaxDataPoints', 'weatherLocation',
         'automationOutputFontSize', 'cockpit.confirmStops', 'cockpit.clock24h', 'cockpit.clockSeconds',
-        'cockpit.charts.range',
+        'cockpit.charts.range', 'monitor.sensorColors',
     ]);
     const SYNC_PREFIXES = ['cockpit.layout.', 'cockpit.history.'];
 
@@ -505,6 +505,51 @@
     function clear(el) {
         while (el && el.firstChild) el.removeChild(el.firstChild);
         return el;
+    }
+
+    /**
+     * Put `next` (freshly built nodes, e.g. from h()) into `parent` by editing
+     * what's there: a text node's value is set in place, an element of the same
+     * tag (and data-key) keeps its node and gets the new attributes and
+     * children, anything else is inserted before the old node, and only the
+     * leftovers are removed, last. So a refresh never empties a container
+     * while it rebuilds it: iOS clamped the scroll position to the page's
+     * momentarily shorter height whenever a periodic update did
+     * clear-then-refill (Monitor's Claude card, 2026-12-20: the reader at the
+     * bottom of the page moved up ~225px every minute), and an update whose
+     * text didn't change touches nothing. Event handlers aren't copied: use
+     * it for displays, or give interactive elements a data-key per instance.
+     */
+    function morph(parent, next) {
+        next = (Array.isArray(next) ? next : [next]).filter(n => n !== null && n !== undefined && n !== false)
+            .map(n => (n instanceof Node ? n : document.createTextNode(String(n))));
+        next.forEach((want, i) => {
+            const have = parent.childNodes[i];
+            if (!have) parent.appendChild(want);
+            else if (sameNode(have, want)) patchNode(have, want);
+            else parent.insertBefore(want, have);
+        });
+        while (parent.childNodes.length > next.length) parent.removeChild(parent.lastChild);
+        return parent;
+    }
+
+    function sameNode(a, b) {
+        if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
+        return a.nodeType !== 1 || a.getAttribute('data-key') === b.getAttribute('data-key');
+    }
+
+    function patchNode(have, want) {
+        if (have.nodeType !== 1) {
+            if (have.nodeValue !== want.nodeValue) have.nodeValue = want.nodeValue;
+            return;
+        }
+        for (const { name, value } of Array.from(want.attributes)) {
+            if (have.getAttribute(name) !== value) have.setAttribute(name, value);
+        }
+        for (const { name } of Array.from(have.attributes)) {
+            if (!want.hasAttribute(name)) have.removeAttribute(name);
+        }
+        morph(have, Array.from(want.childNodes));
     }
 
     // ------------------------------------------------------------- format
@@ -843,6 +888,77 @@
         set(line, 'd', d);
         set(area, 'd', `${d}L${W} ${H}L${x0.toFixed(2)} ${H}Z`);
     }
+
+    // ------------------------------------------------------------- color picker
+    /**
+     * A popover by `anchor` for picking a color: the chart palette (in the
+     * user's palette), a custom color, or Default (null). Used by a chart
+     * series' swatch (Edit chart) and a Monitor sensor tile's swatch.
+     * opts: {value, onChange(color | null), label, host (appended to; default
+     * <body>)}. Opening it again on the same anchor closes it; so do a click
+     * elsewhere, Escape (focus back on the anchor) and a page scroll.
+     */
+    const colorPicker = (function () {
+        let cur = null;     // {el, anchor}
+
+        function close() {
+            if (!cur) return;
+            cur.el.remove();
+            cur = null;
+        }
+
+        function open(anchor, opts) {
+            opts = opts || {};
+            const again = cur && cur.anchor === anchor;
+            close();
+            if (again) return;
+            const current = String(opts.value || '').toLowerCase();
+            let el = null;
+            const mark = (color) => el.querySelectorAll('.color-option').forEach(b =>
+                b.setAttribute('aria-pressed', b.dataset.color === String(color || '').toLowerCase() ? 'true' : 'false'));
+            const apply = (color) => {
+                if (opts.onChange) opts.onChange(color);
+                mark(color);
+            };
+            const done = () => { close(); if (anchor.focus) anchor.focus({ preventScroll: true }); };
+            const custom = h('input.color-custom', { type: 'color', title: 'Custom color', 'aria-label': 'Custom color' });
+            custom.value = /^#[0-9a-f]{6}$/.test(current) ? current : '#888888';
+            custom.addEventListener('input', () => apply(custom.value));
+            el = h('div.color-picker', { role: 'dialog', 'aria-label': opts.label || 'Color' },
+                h('div.color-options',
+                    seriesColors().map((c, i) => h('button.color-option', {
+                        type: 'button', title: `Palette color ${i + 1}`, 'aria-label': `Palette color ${i + 1}`,
+                        dataset: { color: c.toLowerCase() }, style: { background: c },
+                        'aria-pressed': c.toLowerCase() === current ? 'true' : 'false',
+                        onclick: () => { apply(c); done(); },
+                    }))),
+                h('div.color-picker-foot',
+                    h('label.color-custom-label', custom, h('span', { text: 'Custom' })),
+                    h('button.btn.btn-ghost.btn-xs', { type: 'button', onclick: () => { apply(null); done(); } }, icon('rotate-ccw'), 'Default')));
+            el.addEventListener('click', e => e.stopPropagation());
+            el.addEventListener('keydown', e => {
+                if (e.key === 'Escape') { e.stopPropagation(); done(); }
+            });
+            (opts.host || document.body).appendChild(el);
+            // under the anchor, kept on screen (above it when there's no room below)
+            const r = anchor.getBoundingClientRect();
+            const w = el.offsetWidth;
+            const hgt = el.offsetHeight;
+            const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
+            const below = r.bottom + 8;
+            el.style.left = `${left}px`;
+            el.style.top = `${below + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 8) : below}px`;
+            cur = { el, anchor };
+            const first = el.querySelector('.color-option[aria-pressed="true"]') || el.querySelector('.color-option');
+            if (first) first.focus({ preventScroll: true });
+        }
+
+        document.addEventListener('click', (e) => {
+            if (cur && !cur.el.contains(e.target) && !cur.anchor.contains(e.target)) close();
+        });
+        window.addEventListener('scroll', () => close(), { passive: true });
+        return { open, close, isOpen: () => !!cur };
+    })();
 
     /** Fixed-capacity numeric history (for sparklines). */
     class Series {
@@ -2898,11 +3014,11 @@
     window.closeModal = function (id) { closeModal(id || document.querySelector('.modal.open')); };
 
     window.Cockpit = {
-        store, h, icon, clear,
+        store, h, icon, clear, morph,
         formatBytes, formatDuration, formatAgo, formatClock, humanizeName, severity,
         toast, openModal, closeModal, isModalOpen, confirm: confirmDialog,
         setConnection, fetchJSON, postJSON, plotly,
-        sparkline, Series,
+        sparkline, Series, colorPicker,
         prefs, applyTheme, colors, cssVar, hexToRgb, seriesColors, plotlyTheme,
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,

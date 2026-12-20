@@ -86,7 +86,11 @@ let sensorMinmaxHours = DEFAULT_SENSOR_MINMAX_HOURS;
 let sensorIntervalId = null;
 let sensorUpdateInProgress = false; // Guard against concurrent requests
 let sensorSorter = null;            // drag-to-reorder controller (static/sortable.js)
-const sensorSparks = {};            // id -> [values] for the tile sparklines
+const sensorSparks = {};            // id -> {t: [epoch s], v: [values]} for the tile charts
+let sensorSparkWindow = null;       // {start, end} (epoch s) the tile charts span
+const sensorThresholds = {};        // id -> [{op, value, name, firing}]: the alert lines on its chart
+let sensorLayout = null;            // the tiles' sizes (Layout, resize only: order is selectedSensors)
+const SENSOR_COLORS_KEY = 'monitor.sensorColors';   // {id: '#rrggbb'}, picked per tile (synced)
 const lastMinmax = {};              // id -> last good min/max (a failed lookup keeps it)
 let monitorGrid = null;
 
@@ -209,14 +213,14 @@ function updateClock() {
     const hh = h24 ? String(hours).padStart(2, '0') : String(hours);
     const mm = String(now.getMinutes()).padStart(2, '0');
     const ss = String(now.getSeconds()).padStart(2, '0');
-    // filter: native append() would print a null child as the text "null"
-    C.clear(el).append(...[
+    // In place, every second: no clear-then-refill (see Cockpit.morph)
+    C.morph(el, [
         `${hh}:${mm}`,
         seconds ? h('span.clock-seconds', { text: `:${ss}` }) : null,
         suffix ? h('span.clock-suffix', { text: suffix }) : null,
-    ].filter(Boolean));
-    document.getElementById('date-display').textContent =
-        now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    ]);
+    setIf(document.getElementById('date-display'), 'textContent',
+        now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
 
     const secondsDegrees = now.getSeconds() * 6;
     const minutesDegrees = now.getMinutes() * 6 + now.getSeconds() * 0.1;
@@ -257,7 +261,8 @@ function weatherIconFor(code, isDay) {
 
 function setWeatherIcon(name) {
     const wrap = document.getElementById('weather-icon');
-    C.clear(wrap).appendChild(icon(name));
+    if (wrap.dataset.kind === name && wrap.firstChild) return;
+    C.morph(wrap, icon(name));
     wrap.dataset.kind = name;
 }
 
@@ -306,29 +311,28 @@ function renderWeather(data) {
     document.getElementById('weather-location-text').textContent = data.location;
     setWeatherIcon(weatherIconFor(data.weather_code, data.is_day));
 
+    // Refreshed in place (Cockpit.morph): emptying these, even for a moment,
+    // let iOS clamp the scroll position of a reader at the bottom of the page.
     const stats = document.getElementById('weather-stats');
-    C.clear(stats);
     const stat = (iconName, label, value) => value === null || value === undefined ? null
         : h('div.wstat', icon(iconName), h('span.wstat-label', { text: label }), h('span.wstat-val.tnum', { text: value }));
-    stats.append(...[
+    C.morph(stats, [
         stat('thermometer', 'Feels like', data.feels_like !== null && data.feels_like !== undefined ? `${Math.round(data.feels_like)}°` : null),
         stat('arrow-up', 'High / low', data.high !== null && data.high !== undefined ? `${Math.round(data.high)}° / ${Math.round(data.low)}°` : null),
         stat('droplet', 'Humidity', data.humidity !== null && data.humidity !== undefined ? `${data.humidity}%` : null),
         stat('wind', 'Wind', data.wind_mph !== null && data.wind_mph !== undefined ? `${Math.round(data.wind_mph)} mph ${data.wind_dir || ''}`.trim() : null),
-    ].filter(Boolean));
+    ]);
 
-    const fc = document.getElementById('weather-forecast');
-    C.clear(fc);
-    (data.forecast || []).forEach((day, i) => {
+    C.morph(document.getElementById('weather-forecast'), (data.forecast || []).map((day, i) => {
         const d = new Date(`${day.date}T12:00:00`);
         const label = i === 0 ? 'Today' : d.toLocaleDateString(undefined, { weekday: 'short' });
-        fc.appendChild(h('div.fday', { title: day.condition || '' },
+        return h('div.fday', { title: day.condition || '' },
             h('span.fday-name', { text: label }),
             icon(weatherIconFor(day.weather_code, true)),
             h('span.fday-temps.tnum',
                 h('b', { text: `${Math.round(day.high)}°` }),
-                h('span', { text: `${Math.round(day.low)}°` }))));
-    });
+                h('span', { text: `${Math.round(day.low)}°` })));
+    }));
 }
 
 // ============================================================ status
@@ -481,14 +485,13 @@ function drawStockChart() {
     }
 
     const traces = [];
-    const legend = document.getElementById('stock-legend');
-    C.clear(legend);
+    const legendItems = [];
     symbols.forEach((symbol, i) => {
         const d = stockData[symbol];
         const color = colors[i % colors.length];
         const name = names[symbol] || symbol;
         if (!d || !d.cumulative_return) {
-            legend.appendChild(h('span.legend-item.is-missing', { title: d && d.error ? d.error : 'No data' },
+            legendItems.push(h('span.legend-item.is-missing', { title: d && d.error ? d.error : 'No data' },
                 h('span.legend-swatch', { style: { background: color } }), h('span', { text: name }), h('span.legend-val', { text: 'n/a' })));
             return;
         }
@@ -502,11 +505,13 @@ function drawStockChart() {
             line: { width: 2, color, shape: 'linear' },
         });
         const last = d.cumulative_return[d.cumulative_return.length - 1];
-        legend.appendChild(h('span.legend-item', { title: symbol },
+        legendItems.push(h('span.legend-item', { title: symbol },
             h('span.legend-swatch', { style: { background: color } }),
             h('span.legend-name', { text: name }),
             h('span', { class: `legend-val ${last >= 0 ? 'up' : 'down'}`, text: `${last >= 0 ? '+' : ''}${last.toFixed(2)}%` })));
     });
+
+    C.morph(document.getElementById('stock-legend'), legendItems);   // in place: see Cockpit.morph
 
     const theme = C.plotlyTheme();
     const layout = Object.assign(theme, {
@@ -575,8 +580,10 @@ function buildClaudeUsageItem(limit) {
             h('div.claude-usage-label', { text: C.humanizeName(limit.label) }),
             h('div.claude-usage-remaining.tnum', { text: `${remaining}% left` })),
         h('div.meter.claude-usage-bar', h('div.meter-fill.claude-usage-bar-fill', { style: { width: `${used}%` } })));
+    // Always there (hidden without a reset time), so a window starting or
+    // ending doesn't change the card's height and move the page under it
     const resetText = formatClaudeReset(limit.resets_at);
-    if (resetText) item.appendChild(h('div.claude-usage-reset', { text: resetText }));
+    item.appendChild(h('div', { class: `claude-usage-reset${resetText ? '' : ' is-empty'}`, text: resetText || '\u00a0' }));
     return item;
 }
 
@@ -606,7 +613,6 @@ async function updateClaudeUsage(force = false) {
     }
 
     card.style.display = '';
-    C.clear(container);
 
     // The usage API rate limits aggressively; while it is doing so, gray the button out
     // so a frustrated click can't extend the lockout.
@@ -616,17 +622,20 @@ async function updateClaudeUsage(force = false) {
     const button = document.getElementById('claude-usage-refresh');
     if (button) button.classList.toggle('disabled', claudeUsageBlockedUntil > Date.now());
 
+    // The rows are refreshed in place (Cockpit.morph), never cleared and
+    // rebuilt: emptying them for even a moment let iOS clamp the scroll
+    // position of a reader at the bottom of the page, who then jumped up by
+    // the card's height every minute (2026-12-20).
     if (!data.available) {
-        container.appendChild(h('div.claude-usage-message', icon('alert-circle'), h('span', { text: describeClaudeUsageError(data) })));
+        C.morph(container, h('div.claude-usage-message', icon('alert-circle'), h('span', { text: describeClaudeUsageError(data) })));
         return true;
     }
 
     const limits = data.limits || [];
     if (limits.length === 0) {
-        container.appendChild(h('div.claude-usage-message', { text: 'No limits reported' }));
+        C.morph(container, h('div.claude-usage-message', { text: 'No limits reported' }));
         return true;
     }
-    limits.forEach(limit => container.appendChild(buildClaudeUsageItem(limit)));
 
     // Server fell back to the last good reading (rate limit, network blip, ...). Numbers
     // are real but not current, so say so rather than passing them off as live.
@@ -638,8 +647,11 @@ async function updateClaudeUsage(force = false) {
     const staleText = data.stale
         ? `${describeClaudeUsageError(data)} · showing ${asOf ? `reading from ${asOf}` : 'last reading'}`
         : 'Live';
-    container.appendChild(h('div', { class: `claude-usage-stale${data.stale ? '' : ' is-fresh'}`, title: data.stale ? staleText : '' },
-        icon('history'), h('span', { text: staleText })));
+    C.morph(container, [
+        ...limits.map(buildClaudeUsageItem),
+        h('div', { class: `claude-usage-stale${data.stale ? '' : ' is-fresh'}`, title: data.stale ? staleText : '' },
+            icon('history'), h('span', { text: staleText })),
+    ]);
     return true;
 }
 
@@ -714,20 +726,43 @@ function buildSensorView(sensor, minmax, rangeLabel) {
 const TREND_ICONS = { up: 'arrow-up', down: 'arrow-down', flat: 'arrow-right' };
 
 function createSensorTile(id) {
-    const svgNS = 'http://www.w3.org/2000/svg';
-    const spark = document.createElementNS(svgNS, 'svg');
-    spark.setAttribute('class', 'sparkline sensor-spark');
-    spark.setAttribute('aria-hidden', 'true');
+    const swatch = h('button.sensor-swatch', {
+        type: 'button', title: 'Line color',
+        onclick: (e) => { e.stopPropagation(); openSensorColor(swatch, id); },
+    });
     const item = h('div.sensor-item', { dataset: { sortId: id } },
         h('button.drag-handle', { type: 'button', title: 'Drag to reorder', 'aria-label': 'Drag to reorder sensor' }),
-        h('span.sensor-name'),
+        h('div.sensor-head', swatch, h('span.sensor-name')),
         h('div.sensor-value-row',
             h('span.sensor-value.tnum'),
             h('span.sensor-units'),
             h('div.sensor-trend')),
         h('div.sensor-minmax.tnum'),
-        spark);
+        sensorChartSkeleton());
+    applySensorColor(item, id);
     return item;
+}
+
+/**
+ * A tile's chart: the last min/max window of readings against time, its two
+ * bounds on a tiny y axis, start / middle / now under it, and a dashed line at
+ * each alert threshold set on the sensor. It fills whatever height the tile
+ * has (a tile can be resized), so it's HTML around an SVG that stretches.
+ */
+function sensorChartSkeleton() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'sparkline sensor-spark');
+    svg.setAttribute('viewBox', `0 0 100 ${SENSOR_CHART_H}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const area = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    area.setAttribute('class', 'area');
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    line.setAttribute('class', 'line');
+    svg.append(area, line);
+    return h('div.sensor-chart.is-empty', { 'aria-hidden': 'true' },
+        h('div.sensor-y', h('span.sensor-y-max'), h('span.sensor-y-min')),
+        h('div.sensor-plot', svg),
+        h('div.sensor-x', h('span.sensor-x-start'), h('span.sensor-x-mid'), h('span.sensor-x-end')));
 }
 
 /** Write a view's values into an existing tile (text only — names come from config). */
@@ -742,6 +777,9 @@ function updateSensorTile(item, view) {
     const nameEl = item.querySelector('.sensor-name');
     setIf(nameEl, 'textContent', view.name);
     setIf(nameEl, 'title', view.category ? `${view.name} · ${view.category}` : view.name);
+    const swatch = item.querySelector('.sensor-swatch');
+    if (swatch.getAttribute('aria-label') !== `Line color for ${view.name}`) swatch.setAttribute('aria-label', `Line color for ${view.name}`);
+    if (item.dataset.units !== (view.units || '')) item.dataset.units = view.units || '';
 
     setIf(item.querySelector('.sensor-value'), 'textContent', view.hasData ? view.value : 'No data');
     setIf(item.querySelector('.sensor-units'), 'textContent', view.hasData ? view.units : '');
@@ -750,8 +788,7 @@ function updateSensorTile(item, view) {
     setIf(trendEl, 'className', 'sensor-trend' + (view.trend ? ` trend-${view.trend}` : ''));
     if (trendEl.dataset.trend !== (view.trend || '')) {
         trendEl.dataset.trend = view.trend || '';
-        C.clear(trendEl);
-        if (view.trend) trendEl.appendChild(icon(TREND_ICONS[view.trend]));
+        C.morph(trendEl, view.trend ? icon(TREND_ICONS[view.trend]) : []);
     }
     setIf(trendEl, 'hidden', !view.trend);
     setIf(trendEl, 'title', view.trend ? `Trend over the last ${sensorMinmaxHours}h` : '');
@@ -762,7 +799,7 @@ function updateSensorTile(item, view) {
     const lines = view.minmax || [' '];
     if (minmaxEl.dataset.text !== lines.join('|')) {
         minmaxEl.dataset.text = lines.join('|');
-        minmaxEl.replaceChildren(...lines.map(line => h('span', { text: line })));
+        C.morph(minmaxEl, lines.map(line => h('span', { text: line })));
     }
     setIf(minmaxEl.style, 'visibility', view.minmax ? '' : 'hidden');
 
@@ -771,14 +808,185 @@ function updateSensorTile(item, view) {
     drawSensorSpark(item, view.id);
 }
 
+const SENSOR_CHART_H = 40;   // the plot's SVG units (it stretches to the tile)
+
+/** A step of 1, 2, 2.5 or 5 × 10^k, about `raw` (axis bounds land on it). */
+function niceStep(raw) {
+    const p = Math.pow(10, Math.floor(Math.log10(raw)));
+    const f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+
+/**
+ * The y range of a tile's chart: its readings, plus any alert threshold no
+ * further outside them than their own spread (one far off would flatten the
+ * line to nothing; its rule still shows on Charts), widened to round numbers.
+ */
+function sensorAxis(values, thresholds) {
+    let lo = Math.min(...values);
+    let hi = Math.max(...values);
+    const slack = Math.max(hi - lo, Math.abs(hi) * 0.01, 0.1);
+    const shown = thresholds.filter(t => t.value >= lo - slack && t.value <= hi + slack);
+    shown.forEach(t => { lo = Math.min(lo, t.value); hi = Math.max(hi, t.value); });
+    if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+    const step = niceStep((hi - lo) / 2);
+    const top = Math.ceil(hi / step - 1e-9) * step;
+    let bottom = Math.floor(lo / step + 1e-9) * step;
+    if (top - bottom < 1e-9) bottom = top - step;
+    return { lo: bottom, hi: top, shown };
+}
+
+const fmtAxis = v => String(+v.toFixed(4));
+
+function fmtAxisTime(sec, spanHours) {
+    const d = new Date(sec * 1000);
+    return spanHours <= 36 ? d.toLocaleTimeString([], { hour: 'numeric' }) : d.toLocaleDateString([], { weekday: 'short' });
+}
+
+function setAttr(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+}
+
+/** Draw (or update in place) a tile's chart from sensorSparks / sensorThresholds. */
 function drawSensorSpark(item, id) {
-    const svg = item.querySelector('.sensor-spark');
-    if (svg) C.sparkline(svg, sensorSparks[id] || [], { height: 28 });
+    const chart = item.querySelector('.sensor-chart');
+    if (!chart) return;
+    const data = sensorSparks[id];
+    const win = sensorSparkWindow;
+    const pts = [];
+    if (data && win) data.t.forEach((t, i) => { if (typeof data.v[i] === 'number' && isFinite(data.v[i])) pts.push([t, data.v[i]]); });
+    const line = chart.querySelector('path.line');
+    const area = chart.querySelector('path.area');
+    const empty = pts.length < 2;
+    if (chart.classList.contains('is-empty') !== empty) chart.classList.toggle('is-empty', empty);
+    if (empty) {
+        setAttr(line, 'd', '');
+        setAttr(area, 'd', '');
+        syncThresholdLines(chart, [], 0, 1, item.dataset.units);
+        return;
+    }
+    const { lo, hi, shown } = sensorAxis(pts.map(p => p[1]), sensorThresholds[id] || []);
+    const W = 100;
+    const H = SENSOR_CHART_H;
+    const span = Math.max(1, win.end - win.start);
+    const x = t => Math.max(0, Math.min(W, ((t - win.start) / span) * W));
+    const y = v => H * (1 - (v - lo) / (hi - lo));
+    // A silence longer than four of the chart's steps is a gap, not a slope
+    const gap = (span / 40) * 4;
+    let d = '';
+    let fill = '';
+    let segStart = 0;
+    const closeSeg = (end) => {
+        if (end - segStart < 1) return;
+        const seg = pts.slice(segStart, end + 1);
+        const path = seg.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(2)} ${y(p[1]).toFixed(2)}`).join('');
+        d += path;
+        fill += `${path}L${x(seg[seg.length - 1][0]).toFixed(2)} ${H}L${x(seg[0][0]).toFixed(2)} ${H}Z`;
+    };
+    for (let i = 1; i < pts.length; i++) {
+        if (pts[i][0] - pts[i - 1][0] > gap) { closeSeg(i - 1); segStart = i; }
+    }
+    closeSeg(pts.length - 1);
+    setAttr(line, 'd', d);
+    setAttr(area, 'd', fill);
+
+    setIf(chart.querySelector('.sensor-y-max'), 'textContent', fmtAxis(hi));
+    setIf(chart.querySelector('.sensor-y-min'), 'textContent', fmtAxis(lo));
+    const hours = span / 3600;
+    setIf(chart.querySelector('.sensor-x-start'), 'textContent', fmtAxisTime(win.start, hours));
+    setIf(chart.querySelector('.sensor-x-mid'), 'textContent', fmtAxisTime((win.start + win.end) / 2, hours));
+    setIf(chart.querySelector('.sensor-x-end'), 'textContent', 'now');
+    syncThresholdLines(chart, shown, lo, hi, item.dataset.units);
+}
+
+/** One dashed line per alert threshold in range, kept in place across redraws. */
+function syncThresholdLines(chart, shown, lo, hi, units) {
+    const plot = chart.querySelector('.sensor-plot');
+    const lines = Array.from(plot.querySelectorAll('.sensor-threshold'));
+    shown.forEach((t, i) => {
+        let el = lines[i];
+        if (!el) { el = h('div.sensor-threshold'); plot.insertBefore(el, plot.firstChild); }   // under the line
+        setIf(el.style, 'top', `${((1 - (t.value - lo) / (hi - lo)) * 100).toFixed(2)}%`);
+        if (el.classList.contains('is-firing') !== t.firing) el.classList.toggle('is-firing', t.firing);
+        setIf(el, 'title', `${t.name}: ${t.op} ${fmtAxis(t.value)}${units ? ` ${units}` : ''}${t.firing ? ' (firing)' : ''}`);
+    });
+    lines.slice(shown.length).forEach(el => el.remove());
+}
+
+// ---- tile colors: a palette color by position, or the one picked for the sensor
+function sensorColors() {
+    const all = C.store.getJSON(SENSOR_COLORS_KEY, {});
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+}
+
+function sensorColor(id) {
+    const picked = sensorColors()[id];
+    if (typeof picked === 'string' && /^#[0-9a-f]{6}$/i.test(picked)) return picked;
+    const palette = C.seriesColors();
+    const i = Math.max(0, [...selectedSensorIds].indexOf(id));
+    return palette[i % palette.length];
+}
+
+function applySensorColor(item, id) {
+    const rgb = C.hexToRgb(sensorColor(id));
+    const value = rgb ? `${rgb.r}, ${rgb.g}, ${rgb.b}` : '';
+    if (item.style.getPropertyValue('--spark-rgb') !== value) {
+        if (value) item.style.setProperty('--spark-rgb', value);
+        else item.style.removeProperty('--spark-rgb');
+    }
+}
+
+function recolorSensorTiles() {
+    document.querySelectorAll('#sensor-data > .sensor-item').forEach(el => applySensorColor(el, el.dataset.sortId));
+}
+
+function openSensorColor(anchor, id) {
+    C.colorPicker.open(anchor, {
+        value: sensorColor(id),
+        label: 'Line color',
+        onChange: (color) => {
+            const all = sensorColors();
+            if (color) all[id] = color;
+            else delete all[id];
+            if (Object.keys(all).length) C.store.setJSON(SENSOR_COLORS_KEY, all);
+            else C.store.remove(SENSOR_COLORS_KEY);
+            recolorSensorTiles();
+        },
+    });
+}
+
+document.addEventListener('cockpit:theme', () => recolorSensorTiles());
+
+/** Alert thresholds (above / below) per sensor, from the notification rules. Optional: no rules, no lines. */
+async function updateSensorRules() {
+    let res;
+    try {
+        res = await C.fetchJSON('/api/notify/rules', {}, 15000);
+    } catch (error) {
+        return false;    // keep the lines already drawn
+    }
+    const next = {};
+    (res && res.rules || []).forEach(r => {
+        const c = r.condition || {};
+        if (r.enabled === false || r.error || (c.op !== 'above' && c.op !== 'below') || typeof c.value !== 'number') return;
+        (r.series || []).forEach(id => {
+            const state = ((r.status || {})[id] || {}).state;
+            const firing = state === 'firing' || state === 'clearing';
+            const list = next[id] || (next[id] = []);
+            const same = list.find(t => t.op === c.op && t.value === c.value);
+            if (same) same.firing = same.firing || firing;
+            else list.push({ op: c.op, value: c.value, name: r.name || 'Alert', firing });
+        });
+    });
+    Object.keys(sensorThresholds).forEach(k => delete sensorThresholds[k]);
+    Object.assign(sensorThresholds, next);
+    return true;
 }
 
 function onSensorsReordered(ids) {
     selectedSensorIds = new Set(Sortable.utils.reorderSubset([...selectedSensorIds], ids));
     saveSensorSettings();
+    recolorSensorTiles();    // a tile's default color follows its place
 }
 
 /**
@@ -820,16 +1028,34 @@ function renderSensorTiles(container, views) {
         if (!el.classList.contains('sensor-item') || !wanted.has(el.dataset.sortId)) el.remove();
     });
 
+    if (!sensorLayout) {
+        // Each tile's size (corner grip): width in the card's 12 columns, height
+        // in rows; half or full width on a phone. Order stays selectedSensors.
+        sensorLayout = Layout.attach(container, {
+            key: 'sensor-tiles',
+            itemSelector: '.sensor-item',
+            getId: el => el.dataset.sortId,
+            reorder: false,
+            defaultSize: () => ({ w: 2 }),
+            minW: 2,
+            minH: 120,
+        });
+    }
+    let created = false;
     const ordered = Sortable.utils.sortByOrder(views, [...selectedSensorIds], v => v.id);
     ordered.forEach((view, i) => {
         let item = existing.get(view.id);
-        if (!item) item = createSensorTile(view.id);
+        if (!item) { item = createSensorTile(view.id); created = true; }
         updateSensorTile(item, view);
         // Only move a tile that's out of place: moving a node drops keyboard
         // focus from its drag handle, and this runs every refresh.
         const slot = container.children[i] || null;
         if (slot !== item) container.insertBefore(item, slot);
     });
+    if (created) {
+        sensorLayout.apply();       // the new tiles' grips and saved sizes
+        recolorSensorTiles();       // default colors follow the tiles' places
+    }
     const meta = document.getElementById('sensor-meta');
     if (meta) meta.textContent = `${views.length} selected`;
 }
@@ -882,21 +1108,22 @@ async function updateSensorDisplay() {
 /** Sparkline history for the sensor tiles (cheap: ~40 points per sensor, once a minute). */
 async function updateSensorSparks() {
     if (!selectedSensorIds.size) return;
-    try {
-        const now = Date.now() / 1000;
-        const data = await C.postJSON('/api/timeseries/data/batch', {
-            timeseries_ids: [...selectedSensorIds],
-            start: now - sensorMinmaxHours * 3600,
-            end: now,
-            max_datapoints: 40,
-        }, 30000);
-        data.forEach(series => {
-            sensorSparks[series.id] = (series.data || []).map(p => p.value).filter(v => typeof v === 'number');
+    const now = Date.now() / 1000;
+    const start = now - sensorMinmaxHours * 3600;
+    const [sparks] = await Promise.all([
+        C.postJSON('/api/timeseries/data/batch', {
+            timeseries_ids: [...selectedSensorIds], start, end: now, max_datapoints: 40,
+        }, 30000).catch((error) => { console.warn('Sensor charts unavailable:', error.message); return null; }),
+        updateSensorRules(),
+    ]);
+    if (sparks) {
+        sensorSparkWindow = { start, end: now };
+        sparks.forEach(series => {
+            const pts = (series.data || []).filter(p => typeof p.value === 'number');
+            sensorSparks[series.id] = { t: pts.map(p => p.timestamp), v: pts.map(p => p.value) };
         });
-        document.querySelectorAll('#sensor-data > .sensor-item').forEach(item => drawSensorSpark(item, item.dataset.sortId));
-    } catch (error) {
-        console.warn('Sensor sparklines unavailable:', error.message);
     }
+    document.querySelectorAll('#sensor-data > .sensor-item').forEach(item => drawSensorSpark(item, item.dataset.sortId));
 }
 
 /** Sensor selection checkboxes in the settings dialog */

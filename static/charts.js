@@ -1222,65 +1222,25 @@ function deleteChart(chartId) {
 }
 
 // ------------------------------------------------------------ series color picker
-let colorPicker = null; // {el, chartId, seriesId, anchor}
-
 function closeColorPicker() {
-    if (colorPicker) {
-        colorPicker.el.remove();
-        colorPicker = null;
-    }
+    C.colorPicker.close();
 }
 
-/** Popover by a series swatch: the chart palette, a custom color, or back to the default. */
+/** Popover by a series swatch (Cockpit.colorPicker): the chart palette, a custom color, or back to the default. */
 function openColorPicker(anchor, chartId, seriesId) {
-    const reopen = colorPicker && colorPicker.anchor === anchor;
-    closeColorPicker();
-    if (reopen) return; // a second click on the same swatch closes it
     const config = chartConfigs.find(c => c.id === chartId);
     if (!config) return;
-    const current = seriesColor(config, seriesId).toLowerCase();
-    const apply = (color) => {
-        setSeriesColor(chartId, seriesId, color);
-        anchor.style.background = seriesColor(chartConfigs.find(c => c.id === chartId) || config, seriesId);
-        el.querySelectorAll('.color-option').forEach(b => b.setAttribute('aria-pressed', b.dataset.color === (color || '').toLowerCase() ? 'true' : 'false'));
-    };
-    const custom = h('input.color-custom', { type: 'color', title: 'Custom color', 'aria-label': 'Custom color' });
-    custom.value = current;
-    custom.addEventListener('input', () => apply(custom.value));
-    const el = h('div.color-picker', { role: 'dialog', 'aria-label': 'Series color' },
-        h('div.color-options',
-            C.seriesColors().map((c, i) => h('button.color-option', {
-                type: 'button', title: `Palette color ${i + 1}`, 'aria-label': `Palette color ${i + 1}`,
-                dataset: { color: c.toLowerCase() }, style: { background: c },
-                'aria-pressed': c.toLowerCase() === current ? 'true' : 'false',
-                onclick: () => { apply(c); closeColorPicker(); },
-            }))),
-        h('div.color-picker-foot',
-            h('label.color-custom-label', custom, h('span', { text: 'Custom' })),
-            h('button.btn.btn-ghost.btn-xs', { type: 'button', onclick: () => { apply(null); closeColorPicker(); } }, icon('rotate-ccw'), 'Default')));
-    el.addEventListener('click', e => e.stopPropagation());
-    el.addEventListener('keydown', e => {
-        if (e.key === 'Escape') { e.stopPropagation(); closeColorPicker(); anchor.focus(); }
+    C.colorPicker.open(anchor, {
+        value: seriesColor(config, seriesId),
+        label: 'Series color',
+        // on the overlay itself, not inside the scrolling, edge-faded dialog body
+        host: document.getElementById('manage-charts-modal'),
+        onChange: (color) => {
+            setSeriesColor(chartId, seriesId, color);
+            anchor.style.background = seriesColor(chartConfigs.find(c => c.id === chartId) || config, seriesId);
+        },
     });
-    // On the overlay itself (not inside the scrolling, edge-faded dialog body),
-    // positioned under the swatch and kept on screen.
-    const overlay = document.getElementById('manage-charts-modal');
-    overlay.appendChild(el);
-    const r = anchor.getBoundingClientRect();
-    const w = el.offsetWidth;
-    const hgt = el.offsetHeight;
-    const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
-    const below = r.bottom + 8;
-    el.style.left = `${left}px`;
-    el.style.top = `${below + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 8) : below}px`;
-    colorPicker = { el, chartId, seriesId, anchor };
-    const first = el.querySelector('.color-option[aria-pressed="true"]') || el.querySelector('.color-option');
-    if (first) first.focus();
 }
-
-document.addEventListener('click', (e) => {
-    if (colorPicker && !colorPicker.el.contains(e.target)) closeColorPicker();
-});
 
 function renameChart(chartId, newName) {
     const config = chartConfigs.find(c => c.id === chartId);

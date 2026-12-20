@@ -441,6 +441,13 @@
 .claude-usage-reset {
     font-size: 11.5px;
     color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.claude-usage-reset.is-empty {
+    visibility: hidden;
 }
 
 .claude-usage-message,
@@ -476,10 +483,24 @@
 }
 
 /* -------------------------------------------------------------- sensors */
-.sensor-data-container {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+/* The tiles are a widget grid of their own (layout.js, resize only): each
+   tile's width is a span of the card's 12 columns (2 by default), its height
+   whole rows; on a phone, full width or half (the grip picks). */
+.sensor-data-container.widget-grid {
     gap: 10px;
+}
+
+/* A narrow card that isn't a phone (a desktop card made half width): two a row */
+@container widgets (min-width: 401px) and (max-width: 600px) {
+    .sensor-grid > .sensor-item:not([data-ws]) {
+        grid-column: span 6;
+    }
+}
+
+@container widgets (max-width: 600px) {
+    .widget-grid > .sensor-item[data-ws] {
+        grid-column: span var(--w-sm, 12);
+    }
 }
 
 .sensor-item {
@@ -500,14 +521,48 @@
     border-color: var(--border-strong);
 }
 
+.sensor-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding-right: 16px;   /* the drag handle */
+}
+
 .sensor-name {
+    min-width: 0;
     font-size: 12px;
     font-weight: 560;
     color: var(--text-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    padding-right: 16px;
+}
+
+/* The tile's color, and the button that picks it (Cockpit.colorPicker) */
+.sensor-swatch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 9px;
+    height: 9px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: rgb(var(--spark-rgb, var(--accent-rgb)));
+    cursor: pointer;
+    transition: box-shadow var(--dur-fast);
+}
+
+.sensor-swatch::after {   /* a finger-sized target */
+    content: '';
+    position: absolute;
+    inset: -8px;
+}
+
+.sensor-swatch:hover,
+.sensor-swatch:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--surface-sunken), 0 0 0 3.5px rgb(var(--spark-rgb, var(--accent-rgb)));
 }
 
 .sensor-value-row {
@@ -563,10 +618,110 @@
     overflow: hidden;
 }
 
-.sensor-spark {
-    height: 28px;
-    margin: 6px -4px 0;
-    --spark-rgb: var(--accent-rgb);
+/* The chart (monitor.js drawSensorSpark): y bounds on the left, times under
+   it; it takes whatever height the tile has left, so a taller tile gets a
+   taller chart. */
+.sensor-chart {
+    flex: 1 1 auto;
+    min-height: 54px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    column-gap: 5px;
+    row-gap: 3px;
+    margin-top: 6px;
+    font-size: 9.5px;
+    line-height: 1;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+}
+
+.sensor-y {
+    grid-row: 1;
+    grid-column: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: flex-end;
+    margin: -4px 0;        /* each label centred on its edge of the plot */
+    white-space: nowrap;
+}
+
+.sensor-plot {
+    grid-row: 1;
+    grid-column: 2;
+    position: relative;
+    min-height: 0;
+    border-left: 1px solid var(--divider);
+    border-bottom: 1px solid var(--divider);
+}
+
+.sensor-plot .sensor-spark {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.sensor-x {
+    grid-row: 2;
+    grid-column: 2;
+    position: relative;
+    height: 10px;
+    white-space: nowrap;
+}
+
+.sensor-x > span {
+    position: absolute;
+    top: 0;
+}
+
+.sensor-x-start {
+    left: 0;
+}
+
+.sensor-x-mid {
+    left: 50%;
+    transform: translateX(-50%);
+}
+
+.sensor-x-end {
+    right: 0;
+}
+
+.sensor-chart.is-empty .sensor-y,
+.sensor-chart.is-empty .sensor-x {
+    visibility: hidden;
+}
+
+/* An alert threshold: there, but quiet enough not to hide the line */
+.sensor-threshold {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 0;
+    border-top: 1px dashed rgba(var(--spark-rgb, var(--accent-rgb)), 0.7);
+    pointer-events: none;
+}
+
+.sensor-threshold.is-firing {
+    border-top-color: var(--bad);
+}
+
+/* resizing (layout.js) */
+.sensor-item > .resize-grip {
+    border-bottom-right-radius: var(--radius);
+}
+
+@media (hover: hover) {
+    .sensor-item:hover > .resize-grip {
+        opacity: 0.55;
+    }
+}
+
+.sensor-item.is-resizing {
+    border-color: rgba(var(--accent-rgb), 0.6);
+    transition: none;
 }
 
 .sensor-item.sensor-no-data {

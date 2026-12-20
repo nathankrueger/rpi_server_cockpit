@@ -21,6 +21,7 @@ import shutil
 import jinja2
 import pytest
 
+from tests.scroll_clamp import CLAMP_LIKE_WEBKIT
 from tests.test_sortable import HELPERS, _run, _assert_all
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -61,6 +62,7 @@ STUB = r"""
 
 TEST = r"""
 await wait(2500);
+__CLAMP__
 scrollTo(0, 1e6);
 await wait(300);
 const startY = scrollY;
@@ -106,7 +108,7 @@ def _render(tmp_path):
         server_hostname='pi5server')
     html = html.replace('<head>', '<head>' + STUB.replace('__SERIES__', json.dumps(SERIES)) + HELPERS, 1)
     html = html.replace('</body>', '<script>window.addEventListener("load", () => setTimeout(async () => {\n'
-                                   f'try {{ {TEST} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
+                                   f'try {{ {TEST.replace("__CLAMP__", CLAMP_LIKE_WEBKIT)} }} catch (e) {{ check("exception", false, String(e && e.stack || e)); }}\n'
                                    'finish(); }, 100));</script></body>', 1)
     page = tmp_path / 'charts.html'
     page.write_text(html)
