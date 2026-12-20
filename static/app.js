@@ -1480,17 +1480,33 @@
     // scrolls under it (.is-stuck, styled in app.css). Rubber-banding past
     // the top (negative scrollY on iOS) still reads as "at the top". The
     // class only changes when crossing the top, so a scroll costs one read.
-    const headerEdge = {
+    // The screen's edges: is anything scrolled under the top (the header, the
+    // status bar band) or the bottom (the phone tab bar, the home indicator
+    // band)? Clear at the page's ends, frosted where content is beneath
+    // (issue #16; .screen-edge in app.css). Classes only change when an end
+    // is crossed. Rubber-banding past an end counts as that end.
+    const screenEdges = {
         start() {
             const header = document.querySelector('.app-header');
-            if (!header) return;
+            const tabbar = document.querySelector('.tabbar');
+            const bandTop = document.querySelector('.screen-edge-top');
+            const bandBottom = document.querySelector('.screen-edge-bottom');
+            const set = (el, cls, on) => { if (el && el.classList.contains(cls) !== on) el.classList.toggle(cls, on); };
             const update = () => {
-                const stuck = window.scrollY > 0;
-                if (header.classList.contains('is-stuck') !== stuck) header.classList.toggle('is-stuck', stuck);
+                const y = window.scrollY;
+                const atTop = y <= 0;
+                const atEnd = y + window.innerHeight >= document.documentElement.scrollHeight - 2;
+                set(header, 'is-stuck', !atTop);
+                set(bandTop, 'is-stuck', !atTop);
+                set(tabbar, 'is-at-end', atEnd);
+                set(bandBottom, 'is-at-end', atEnd);
             };
             update();   // a restored scroll position
             window.addEventListener('scroll', update, { passive: true });
             window.addEventListener('pageshow', update);
+            window.addEventListener('resize', update);
+            // the page growing or shrinking moves its end without a scroll
+            if (window.ResizeObserver) new ResizeObserver(update).observe(document.body);
         },
     };
 
@@ -3033,7 +3049,7 @@
     function boot() {
         safeArea.start();
         applyTheme();
-        headerEdge.start();
+        screenEdges.start();
         wireShell();
         scrollFades.start();
         freshness.start();

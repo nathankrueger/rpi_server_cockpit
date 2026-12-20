@@ -423,6 +423,56 @@ a {
     -webkit-mask-image: radial-gradient(ellipse at 50% 0%, #000 0%, transparent 70%);
 }
 
+/* The screen's edges at the end of the page (issue #16). An iPhone home-screen
+   app gets iOS's own blur (its "scroll edge effect") under the status bar and
+   the home indicator, whether or not anything is scrolled there, and the page
+   can't turn it off. Over the matrix rain it reads as a smudge. So while the
+   page is at that end, the band is a flat --bg: a blur of a flat color looks
+   like nothing, and a fixed element with an opaque color at the edge is also
+   what makes WebKit tint that edge with a solid color instead of blurring.
+   Once content scrolls under an edge the band goes (the header / tab bar
+   frosts it), after the frost has faded in. The aurora is a smooth gradient,
+   so a blur of it shows nothing and a flat band would only cut its glow off.
+   Zero high where there are no insets (desktop, a browser tab). */
+.screen-edge {
+    position: fixed;
+    left: 0;
+    right: 0;
+    z-index: 51;
+    display: none;
+    background-color: var(--bg);
+    transition: visibility 0s linear var(--dur);
+}
+
+.screen-edge-top {
+    top: 0;
+    height: var(--safe-top);
+}
+
+.screen-edge-bottom {
+    bottom: 0;
+    height: var(--safe-bottom);
+    visibility: hidden;
+}
+
+[data-bg="matrix"] .screen-edge,
+[data-bg="none"] .screen-edge {
+    display: block;
+}
+
+.screen-edge-top.is-stuck {
+    visibility: hidden;
+}
+
+.screen-edge-bottom.is-at-end {
+    visibility: visible;
+    transition-delay: 0s;
+}
+
+.screen-edge-top:not(.is-stuck) {
+    transition-delay: 0s;
+}
+
 /* ------------------------------------------------------- 3. App shell */
 .app-header {
     position: sticky;
@@ -607,10 +657,21 @@ a {
         z-index: 50;
         height: calc(var(--tabbar-h) + var(--safe-bottom));
         padding: 6px max(10px, var(--safe-right)) var(--safe-bottom) max(10px, var(--safe-left));
-        background: var(--header-bg);
+        background-color: var(--header-bg);
         -webkit-backdrop-filter: saturate(160%) blur(16px);
         backdrop-filter: saturate(160%) blur(16px);
         border-top: 1px solid var(--divider);
+        transition: background-color var(--dur), border-color var(--dur),
+            -webkit-backdrop-filter var(--dur), backdrop-filter var(--dur);
+    }
+
+    /* Clear at the end of the page, where only the background is under it
+       (the header does the same at the top). */
+    .tabbar.is-at-end {
+        background-color: transparent;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        border-top-color: transparent;
     }
 
     .tabbar a,

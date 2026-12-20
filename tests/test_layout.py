@@ -618,6 +618,63 @@ def test_header_is_clear_at_the_top(tmp_path):
     _assert_all(_run(page, 1240, 700))
 
 
+EDGES_SEED = "localStorage.setItem('cockpit.bg', 'matrix');"
+
+EDGES_TEST = r"""
+const root = document.documentElement;
+root.style.setProperty('--safe-top', '40px');
+root.style.setProperty('--safe-bottom', '30px');
+const spacer = document.createElement('div');
+spacer.style.height = '2000px';
+document.querySelector('main').appendChild(spacer);
+window.dispatchEvent(new Event('resize'));
+const header = document.querySelector('.app-header');
+const tabbar = document.querySelector('.tabbar');
+const bandTop = document.querySelector('.screen-edge-top');
+const bandBottom = document.querySelector('.screen-edge-bottom');
+const clear = c => /rgba\(.*,\s*0\)$/.test(c) || c === 'transparent';
+const frosted = el => { const cs = getComputedStyle(el); return /blur/.test(cs.backdropFilter || cs.webkitBackdropFilter) && !clear(cs.backgroundColor); };
+const shown = el => { const cs = getComputedStyle(el); return cs.display !== 'none' && cs.visibility === 'visible'; };
+const end = () => root.scrollHeight - innerHeight;
+const scrollTo = async y => { window.scrollTo(0, y); window.dispatchEvent(new Event('scroll')); await frame(); flush(); };
+const bg = getComputedStyle(document.body).backgroundColor;
+flush();
+check('at the top: a flat band under the status bar, the page color', shown(bandTop)
+  && bandTop.getBoundingClientRect().height === 40 && bandTop.getBoundingClientRect().top === 0
+  && getComputedStyle(bandTop).backgroundColor === getComputedStyle(root).getPropertyValue('--bg').trim().replace(/^#(..)(..)(..)$/, (m, r, g, b) => `rgb(${parseInt(r, 16)}, ${parseInt(g, 16)}, ${parseInt(b, 16)})`),
+  [getComputedStyle(bandTop).backgroundColor, getComputedStyle(root).getPropertyValue('--bg'), bandTop.getBoundingClientRect().height]);
+check('…over the header, which is clear', +getComputedStyle(bandTop).zIndex > +getComputedStyle(header).zIndex && !frosted(header));
+check('…while the tab bar, with content under it, is frosted', getComputedStyle(tabbar).display === 'flex' && frosted(tabbar) && !shown(bandBottom));
+await scrollTo(300);
+check('mid-page: header and tab bar frosted, no bands', frosted(header) && frosted(tabbar) && !shown(bandTop) && !shown(bandBottom));
+await scrollTo(end());
+const cs = getComputedStyle(tabbar);
+check('at the end: the tab bar is clear', !frosted(tabbar) && clear(cs.backgroundColor) && clear(cs.borderTopColor), [cs.backgroundColor, cs.backdropFilter]);
+check('…with a flat band over the home indicator', shown(bandBottom) && Math.round(bandBottom.getBoundingClientRect().bottom) === innerHeight
+  && bandBottom.getBoundingClientRect().height === 30);
+check('…and the header frosted', frosted(header) && !shown(bandTop));
+spacer.style.height = '3000px';
+window.dispatchEvent(new Event('resize'));
+await frame(); flush();
+check('the page growing moves its end without a scroll', frosted(tabbar) && !shown(bandBottom));
+await scrollTo(end() + 50);
+check('past the end (rubber band) counts as the end', !frosted(tabbar));
+await scrollTo(0);
+check('back at the top', !frosted(header) && shown(bandTop) && frosted(tabbar));
+root.setAttribute('data-bg', 'aurora');
+check('no bands over the aurora (a blur of a gradient shows nothing)', getComputedStyle(bandTop).display === 'none' && getComputedStyle(bandBottom).display === 'none');
+root.style.removeProperty('--safe-top');
+root.setAttribute('data-bg', 'matrix');
+check('no insets (desktop, a browser tab): nothing to see', bandTop.getBoundingClientRect().height === 0);
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+def test_screen_edges_are_clear_at_the_ends(tmp_path):
+    page = _render_dashboard(tmp_path, EDGES_TEST, EDGES_SEED)
+    _assert_all(_run(page, 600, 700))   # <=760: the phone tab bar
+
+
 PHONE_SEED = """
 localStorage.setItem('cockpit.layout.full.dashboard.services', JSON.stringify({
   order: ['svc:beta', 'svc:alpha'], sizes: {'svc:alpha': {w: 6, h: null}}}));
