@@ -274,7 +274,8 @@
      */
     function placeCard(s, geo, hit, p, cw, ch) {
         const gap = s.mode === 'touch' ? 22 : 16;
-        const maxL = geo.width - EDGE - cw;
+        const W = geo.room || geo.width;
+        const maxL = W - EDGE - cw;
         const dots = hit.rows.filter(r => r.py != null).map(r => ({ l: r.x - 7, r: r.x + 7, t: r.py - 7, b: r.py + 7 }));
         const topY = geo.T + 4;
         const botY = geo.B - ch - 4;
@@ -285,7 +286,7 @@
         };
         const clear = c => c && !dots.some(d => rectsOverlap(d, { l: c.l, r: c.l + cw, t: c.t, b: c.t + ch }));
         const other = s.side === 'right' ? 'left' : 'right';
-        const farL = hit.x > geo.width / 2 ? EDGE : Math.max(EDGE, maxL);
+        const farL = hit.x > W / 2 ? EDGE : Math.max(EDGE, maxL);
         const corners = s.mode === 'touch' || p.y > (geo.T + geo.B) / 2
             ? [{ l: farL, t: topY }, { l: farL, t: botY }]
             : [{ l: farL, t: botY }, { l: farL, t: topY }];
@@ -354,9 +355,16 @@
         });
 
         // The card's size depends on the text just written: one measurement
-        // of a small, layout-contained box.
-        const cw = s.card.offsetWidth;
-        const ch = s.card.offsetHeight;
+        // of a small, layout-contained box. offset* round to whole pixels
+        // (a 136.4px card reads 136, and placed flush with the edge it stuck
+        // out 0.4px); +1 covers that. Not getBoundingClientRect: it includes
+        // the card's scale while it animates in.
+        const cw = s.card.offsetWidth + 1;
+        const ch = s.card.offsetHeight + 1;
+        // Room for it: the figure, but only as far as the chart div shows it
+        // (a figure drawn wider than its div, e.g. before a resize lands, is
+        // clipped there, and a card placed in the clipped strip was cut off).
+        geo.room = Math.max(0, Math.min(geo.width, gr.right - cr.left));
         const spot = placeCard(s, geo, hit, p, cw, ch);
         const prev = s.cardSpot;
         if (s.visible && !glide && prev && (Math.abs(prev.l - spot.l) > cw / 2 || Math.abs(prev.t - spot.t) > ch / 2)) {
