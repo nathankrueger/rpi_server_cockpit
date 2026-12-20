@@ -91,6 +91,10 @@ await until(() => Cockpit.isModalOpen('formula-modal') && body().querySelector('
 check('Edit chart → New formula seeds A and B with the chart’s series', JSON.stringify(letters()) === JSON.stringify([['A', 'Inside'], ['B', 'Outside']]), letters());
 check('the formula starts as A - B', document.getElementById('formula-expr').value === 'A - B');
 check('it stacks over Manage charts', Cockpit.isModalOpen('manage-charts-modal'));
+document.getElementById('formula-modal').click();
+document.getElementById('manage-charts-modal').click();
+await wait(50);
+check('a click outside closes neither (only the X does)', Cockpit.isModalOpen('formula-modal') && Cockpit.isModalOpen('manage-charts-modal'));
 await until(() => document.querySelector('#formula-preview .fx-now-val'));
 const pv = req('/api/timeseries/derived/preview')[0];
 check('the preview asks the server for that draft', pv && pv.body.expr === 'A - B' && pv.body.inputs.A === 'inside' && pv.body.inputs.B === 'outside' && pv.body.hours === 24, pv && pv.body);

@@ -698,11 +698,14 @@
         }
     });
 
-    // click on the backdrop (not the dialog) closes it
+    // click on the backdrop (not the dialog) closes it, except a dialog marked
+    // data-dismiss="x" (an editor, where a stray click would throw work away:
+    // only its X, its own buttons and Escape close it)
     document.addEventListener('click', (e) => {
         const modal = e.target;
         if (modal && modal.classList && modal.classList.contains('modal') && modal.classList.contains('open')) {
             if (modal.id === 'confirmModal') return; // must answer
+            if (modal.dataset.dismiss === 'x') return;
             if (modal.id === 'settingsModal') window.closeSettingsModal();
             else closeModal(modal);
         }

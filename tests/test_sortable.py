@@ -374,7 +374,12 @@ check('expand persisted', saved('B').collapsed === false);
   check('Default clears the override', !saved('A').colors, saved('A'));
   check('...and repaints in the palette color', plot.data[0].line.color.toLowerCase() === Cockpit.seriesColors()[0].toLowerCase(),
     plot.data[0].line.color);
-  closeManageChartsModal();
+  document.getElementById('manage-charts-modal').click();   // the backdrop
+  await frame();
+  check('a click outside the dialog leaves it open', Cockpit.isModalOpen('manage-charts-modal'));
+  document.querySelector('#manage-charts-modal .modal-close').click();
+  await frame();
+  check('its X closes it', !Cockpit.isModalOpen('manage-charts-modal'));
   await updateCharts(true);
   await frame();
 }
