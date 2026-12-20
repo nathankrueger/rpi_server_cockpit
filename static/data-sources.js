@@ -57,7 +57,7 @@
                 h('li', 'Sign in to wunderground.com and open ', link(url, 'your API keys page'), '; generate a key if there isn’t one. Keys are for members whose station uploads to Weather Underground.'),
                 h('li', { text: 'Your station ID is on your station’s page and under My Devices (e.g. KMTKALIS335).' }),
                 h('li', { text: 'Enter both here. The key stays on this server; only the readings reach your browser.' })],
-            historyHint: 'Weather Underground keeps your stations’ past readings at their own interval (usually 5 minutes), one request per day. Fetching again is harmless: nothing is doubled. A year takes about 15 minutes.',
+            historyHint: 'Weather Underground keeps your stations’ past readings at their own interval (usually 5 minutes), one request per day, out of what polling leaves of the day’s requests (it waits if they run out). Fetching again is harmless: nothing is doubled. A year takes about 15 minutes.',
         },
     };
 
@@ -194,6 +194,7 @@
             (st.devices || []).map(d => [d.id, d.node, d.name, d.location, d.software, !!d.missing, d.setup, d.node_fixed,
                 d.fields.map(f => f.key + (f.recording ? '+' : '-')), (c.setup[d.id] || {}).error || null]),
             st.backfill ? [st.backfill.running, st.backfill.error, st.backfill.finished_at] : null,
+            st.poll ? [st.poll.minutes, st.poll.saved, st.poll.min, st.poll.default] : null, c.pollError || null, c.busy === 'poll',
         ]);
     }
 
@@ -304,6 +305,7 @@
         }
         (st.devices || []).forEach(d => parts.push(d.setup ? station(c, d) : setupStation(c, d)));
         if (T.stationField && st.enabled) parts.push(addStation(c));
+        if (st.enabled && st.poll) parts.push(pollRow(c));
         if (st.enabled && (st.devices || []).some(d => d.setup)) parts.push(history(c));
         parts.push(foot(c));
         return box(...parts.filter(Boolean));
@@ -813,6 +815,67 @@
         draw(c, true);
     }
 
+    // ------------------------------------------------------------ polling period (Weather Underground)
+    function pollRow(c) {
+        const p = c.st.poll;
+        const n = Math.max(1, (c.st.stations || []).length);
+        const input = h('input.input.tnum.source-poll-minutes', {
+            type: 'number', min: String(p.min), max: String(p.max), step: '1', inputmode: 'numeric',
+            'aria-label': 'Minutes between checks', disabled: c.busy === 'poll',
+        });
+        input.value = c.pollDraft != null ? c.pollDraft : String(p.minutes);
+        input.addEventListener('input', () => { c.pollDraft = input.value; });
+        input.addEventListener('change', () => savePoll(c, input.value));
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); savePoll(c, input.value); }
+            if (e.key === 'Escape' && c.pollDraft != null) { e.preventDefault(); e.stopPropagation(); c.pollDraft = null; c.pollError = null; draw(c, true); }
+        });
+        const usage = h('span.hint.source-poll-usage');
+        const patch = () => {
+            const q = c.st.poll;
+            if (!q) return;
+            const text = `${plural(q.per_day, 'request', 'requests')} a day of the ${q.max_per_day.toLocaleString()} Weather Underground allows `
+                + `(${q.used_24h.toLocaleString()} in the last 24 hours). Every ${plural(q.min, 'minute', 'minutes')} at the fastest `
+                + `with ${plural(n, 'station', 'stations')}${q.saved == null ? '' : `; ${q.default} is the default`}.`;
+            if (usage.textContent !== text) usage.textContent = text;
+        };
+        patch();
+        c.patchers.push(patch);
+        return h('div.source-poll',
+            h('div.field-row',
+                h('div.field-text', h('span.field-label', { text: 'Check for new readings' }), usage),
+                h('div.field-inline',
+                    h('span.subtle', { text: 'every' }), input, h('span.subtle', { text: 'min' }),
+                    p.saved != null ? h('button.btn.btn-ghost.btn-sm.source-poll-default', {
+                        type: 'button', disabled: !!c.busy, title: `Back to every ${p.default} minutes`, onclick: () => savePoll(c, null),
+                    }, 'Default') : null)),
+            c.pollError ? callout('bad', 'alert-circle', c.pollError) : null);
+    }
+
+    async function savePoll(c, value) {
+        if (c.busy) return;
+        const minutes = value === null ? null : Number(String(value).trim());
+        if (minutes !== null && String(value).trim() === '') return;
+        if (minutes !== null && minutes === c.st.poll.minutes && c.st.poll.saved != null) {
+            c.pollDraft = null;
+            c.pollError = null;
+            draw(c, true);
+            return;
+        }
+        c.busy = 'poll';
+        c.pollError = null;
+        draw(c, true);
+        try {
+            setStatus(c, await send('PUT', urlOf(c), { poll_minutes: minutes }));
+            c.pollDraft = null;
+            C.toast(`Checking every ${plural(c.st.poll.minutes, 'minute', 'minutes')}`, 'success', 2500);
+        } catch (e) {
+            c.pollError = e.message;
+        }
+        c.busy = null;
+        draw(c, true);
+    }
+
     // ------------------------------------------------------------ history
     function history(c) {
         const T = TYPES[c.st.type];
@@ -836,7 +899,10 @@
                         text = h('span.source-history-text.subtle.tnum'));
                 }
                 bar.style.width = `${pct}%`;
-                text.textContent = `Fetching history: ${b.done} of ${plural(b.total, 'day', 'days')} · ${plural(b.samples, 'sample', 'samples')}`;
+                const wait = b.waiting_until
+                    ? ` · waiting for the day’s requests, carries on at ${new Date(b.waiting_until * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+                    : '';
+                text.textContent = `Fetching history: ${b.done} of ${plural(b.total, 'day', 'days')} · ${plural(b.samples, 'sample', 'samples')}${wait}`;
                 return;
             }
             C.clear(status).appendChild(b.error

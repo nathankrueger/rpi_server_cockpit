@@ -107,8 +107,13 @@ STUB = """
         last_reading: quiet ? null : now() - 90, node, fields, recording: fields.filter(f => f.recording).length,
         missing: quiet, setup: Array.isArray(entry.fields), node_fixed: Array.isArray(entry.fields)};
     });
+    const n = Math.max(1, ids.length);
+    const min = Math.max(1, Math.ceil(n * 1440 / 1450));
+    const minutes = Math.max(src.poll_minutes || 2 * n, min);
+    const poll = {minutes, saved: src.poll_minutes || null, default: Math.max(2 * n, min), min, max: 1440,
+      per_day: Math.ceil(n * 1440 / minutes), max_per_day: 1450, used_24h: 37};
     return {keys: {api_key: src.keys}, configured, state: on ? 'ok' : 'off', stations: ids, devices,
-      account_url: 'https://www.wunderground.com/member/api-keys', max_stations: 4};
+      account_url: 'https://www.wunderground.com/member/api-keys', max_stations: 4, poll};
   }
   function status(src) {
     const base = {id: src.id, type: src.type, label: LABELS[src.type], name: src.name, enabled: src.enabled,
@@ -162,6 +167,14 @@ STUB = """
       }
       if (key) src.keys = true;
       if ((key || (!had && Object.keys(src.stations).length)) && !('enabled' in body)) src.enabled = true;
+      if ('poll_minutes' in body) {
+        const n = Math.max(1, Object.keys(src.stations).length);
+        const min = Math.max(1, Math.ceil(n * 1440 / 1450));
+        if (body.poll_minutes !== null && body.poll_minutes < min) {
+          return `Every ${min} minute${min > 1 ? 's' : ''} at the fastest with ${n} station${n > 1 ? 's' : ''}: Weather Underground allows 1,450 requests a day.`;
+        }
+        src.poll_minutes = body.poll_minutes;
+      }
     }
     if ('enabled' in body) src.enabled = body.enabled;
     return null;
@@ -552,6 +565,33 @@ check('the station name falls back to its ID', st('KQUIET1').querySelector('.sta
 st('KQUIET1').querySelector('.station-remove').click();
 await until(() => !st('KQUIET1'));
 check('Remove takes it off', lastBody(API) === JSON.stringify({stations: {KQUIET1: null}}) && !!st('KMTKALIS335'));
+
+// how often it checks
+const pollIn = () => wu().querySelector('.source-poll-minutes');
+check('it says how often it checks, and what that costs', pollIn() && pollIn().value === '2' && pollIn().min === '1'
+  && /720 requests a day of the 1,450 Weather Underground allows \(37 in the last 24 hours\)/.test(wu().querySelector('.source-poll').textContent)
+  && /Every 1 minute at the fastest with 1 station\./.test(wu().querySelector('.source-poll').textContent)
+  && !wu().querySelector('.source-poll-default'), wu().querySelector('.source-poll') && wu().querySelector('.source-poll').textContent);
+pollIn().focus();
+pollIn().value = '5';
+pollIn().dispatchEvent(new Event('input', {bubbles: true}));
+pollIn().dispatchEvent(new Event('change', {bubbles: true}));
+await until(() => req(API, 'PUT').some(r => r.body.poll_minutes === 5) && pollIn() && pollIn().value === '5' && wu().querySelector('.source-poll-default'));
+check('a new period saves itself', lastBody(API) === JSON.stringify({poll_minutes: 5})
+  && /288 requests a day/.test(wu().querySelector('.source-poll').textContent)
+  && /2 is the default/.test(wu().querySelector('.source-poll').textContent));
+pollIn().value = '0';
+pollIn().dispatchEvent(new Event('input', {bubbles: true}));
+enter(pollIn());
+await until(() => wu().querySelector('.source-poll .callout.bad'));
+check('too fast is refused, and says why', /at the fastest with 1 station: Weather Underground allows 1,450/.test(wu().querySelector('.source-poll .callout.bad').textContent)
+  && pollIn().value === '0');
+pollIn().dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+await until(() => !wu().querySelector('.source-poll .callout.bad'));
+check('Escape puts the saved period back', pollIn().value === '5');
+wu().querySelector('.source-poll-default').click();
+await until(() => !wu().querySelector('.source-poll-default'));
+check('Default goes back to the default', lastBody(API) === JSON.stringify({poll_minutes: null}) && pollIn().value === '2');
 
 // history
 check('history explains its pace', /one request per day/.test(wu().querySelector('.source-history').textContent));

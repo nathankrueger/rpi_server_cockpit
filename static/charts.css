@@ -2780,7 +2780,8 @@ button.series-pill-formula:focus-visible {
     white-space: nowrap;
 }
 
-.source-history {
+.source-history,
+.source-poll {
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -2788,12 +2789,20 @@ button.series-pill-formula:focus-visible {
     border-top: 1px solid var(--divider);
 }
 
-.source-history .field-row {
+.source-history .field-row,
+.source-poll .field-row {
     flex-wrap: wrap;
 }
 
-.source-history .field-text {
+.source-history .field-text,
+.source-poll .field-text {
     flex: 1 1 300px;
+}
+
+/* Weather Underground's polling period: "every [5] min" */
+.source-poll-minutes {
+    width: 72px;
+    text-align: right;
 }
 
 .source-history-status:empty {

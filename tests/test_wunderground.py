@@ -478,6 +478,121 @@ def test_history_retries_and_reports(source, fake):
     _no_secrets(b['error'])
 
 
+# ------------------------------------------------------------------ polling period, the day's requests
+def test_the_polling_period(source, fake):
+    from timeseries.station_source import SourceError
+    src, db, _c = source
+    _connect(src)
+    p = src.status()['poll']
+    assert p == {'minutes': 2, 'saved': None, 'default': 2, 'min': 1, 'max': 1440, 'per_day': 720,
+                 'max_per_day': 1450, 'used_24h': 1}           # the connect's check
+    st = src.update({'poll_minutes': 5})
+    assert st['poll']['minutes'] == 5 and st['poll']['saved'] == 5 and st['poll']['per_day'] == 288
+    assert src.poll_once() == 300
+    assert src.update({'poll_minutes': 1})['poll']['per_day'] == 1440   # one station every minute: 1,440 ≤ 1,450
+    for bad in (0, 1.5, '5', True, 2000):
+        with pytest.raises(SourceError):
+            src.update({'poll_minutes': bad})
+    # a second station: every minute would be 2,880 a day, so the saved 1 is raised to 2
+    fake.stations['KMTX0'] = {'current': obs(stationID='KMTX0'), 'today': [], 'days': {}}
+    st = src.update({'stations': {'KMTX0': {}}})
+    assert st['poll']['saved'] == 2 and st['poll']['min'] == 2 and st['poll']['per_day'] == 1440
+    with pytest.raises(SourceError) as e:
+        src.update({'poll_minutes': 1})
+    assert 'Every 2 minutes at the fastest with 2 stations' in str(e.value) and '1,450' in str(e.value)
+    st = src.update({'poll_minutes': None})
+    assert st['poll']['saved'] is None and st['poll']['minutes'] == 4     # the default: 2 a station
+    assert json.load(open(src.config_path)).get('poll_minutes') is None
+
+
+def test_the_limit_is_one_constant(source, fake, monkeypatch):
+    from timeseries.station_source import SourceError
+    src, db, _c = source
+    monkeypatch.setattr(wu, 'MAX_REQUESTS_PER_DAY', 100)
+    _connect(src)
+    p = src.status()['poll']
+    assert p['min'] == 15 and p['minutes'] == 15 and p['max_per_day'] == 100      # 1440 / 100 → 15 minutes
+    with pytest.raises(SourceError):
+        src.update({'poll_minutes': 14})
+    assert src.update({'poll_minutes': 15})['poll']['per_day'] == 96
+
+
+def test_every_request_is_counted_and_remembered(source, fake):
+    from timeseries import wunderground as wsrc
+    src, db, _c = source
+    _connect(src)
+    for _ in range(3):
+        src.poll_once()
+    led = src._ledger(KEY)
+    assert led.count() == 4 and led.count(('poll',)) == 3 and led.count(('check',)) == 1
+    files = [f for f in os.listdir(os.path.dirname(src.config_path)) if f.endswith('.requests')]
+    assert len(files) == 1 and KEY not in files[0]
+    assert oct(os.stat(os.path.join(os.path.dirname(src.config_path), files[0])).st_mode & 0o777) == '0o600'
+    # a restart reads them back; a day later they're gone
+    again = wsrc.RequestLedger(led.path, lambda: NOW)
+    assert again.count() == 4
+    assert wsrc.RequestLedger(led.path, lambda: NOW + 86401).count() == 0
+    # a refused key costs nothing and leaves nothing
+    before = sorted(os.listdir(os.path.dirname(src.config_path)))
+    from timeseries.station_source import SourceError
+    with pytest.raises(SourceError):
+        src.test('nope', SID)
+    assert sorted(os.listdir(os.path.dirname(src.config_path))) == before
+
+
+def test_polls_never_go_over_the_day(source, fake):
+    src, db, _c = source
+    _connect(src)
+    led = src._ledger(KEY)
+    led._times[:0] = [(NOW - 80000 + i, 'poll') for i in range(1449)]   # with the connect's check, a full day: the oldest frees at NOW + 6400
+    n = len(fake.requests)
+    delay = src.poll_once()
+    assert len(fake.requests) == n and src.status()['state'] == 'error'
+    assert src.status()['error']['code'] == 'daily-limit' and 6000 < delay <= 6400
+    assert '1,450 requests a day' in src.status()['error']['message']
+
+
+def test_history_only_uses_what_polling_leaves_and_waits_for_more(source, fake):
+    src, db, _c = source
+    fake.stations[SID]['today'] = [hist(NOW - 600)]
+    for back in (1, 2):
+        fake.stations[SID]['days'][local_date(back)] = [hist(NOW - back * 86400)]
+    _connect(src)
+    src.update({'poll_minutes': 2})                           # 720 polls a day: 730 left for history
+    led = src._ledger(KEY)
+    led._times[:0] = [(NOW - 86000 + i, 'history') for i in range(729)]   # one left; the oldest frees at NOW + 400
+    clock = {'t': NOW}
+    src.clock = lambda: clock['t']
+    led.clock = src.clock
+    waits = []
+
+    def sleep(s):
+        waits.append((s, src.status()['backfill']['waiting_until']))
+        clock['t'] += s
+    src.sleep = sleep
+    src.start_backfill(3)
+    b = _wait(src)
+    assert b['error'] is None and b['done'] == 3
+    asked = [p for p, _q, _h in fake.requests if p != '/v2/pws/observations/current']
+    assert len(asked) == 3
+    assert waits and all(s <= 60 for s, _u in waits) and waits[0][1] == pytest.approx(NOW + 400, abs=1)
+    assert b.get('waiting_until') is None
+
+
+def test_history_is_refused_when_polling_takes_the_whole_day(source, fake, monkeypatch):
+    from timeseries.station_source import SourceError
+    src, db, _c = source
+    monkeypatch.setattr(wu, 'MAX_REQUESTS_PER_DAY', 1440)
+    _connect(src)
+    src.update({'poll_minutes': 1})                           # 1,440 of 1,440: nothing left
+    with pytest.raises(SourceError) as e:
+        src.start_backfill(3)
+    assert 'Polling every 1 minute uses all 1,440' in str(e.value)
+    src.update({'poll_minutes': 2})
+    assert src.start_backfill(1)['running']
+    _wait(src)
+
+
 # ------------------------------------------------------------------ routes
 def test_routes(source, fake):
     src, db, client = source

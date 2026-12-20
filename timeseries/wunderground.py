@@ -19,24 +19,118 @@ history job are shared: timeseries/station_source.py.
   the station id as the radio id and gateway "wunderground"; readings use
   the same sensor/measure names as Ambient Weather (`<node>_outdoor_temperature`
   either way). Pressure in hPa.
-* **Polling**: current conditions per station every POLL_PER_STATION_S × the
-  number of stations (one station: 720 requests a day of the key's reported
-  ~1,500), recorded when newer than the last one. A station that hasn't
-  reported for an hour answers nothing and is marked `missing`.
+* **Polling**: every station's current conditions once per polling period,
+  recorded when newer than the last one. The period is the source's
+  `poll_minutes` (set on its card; default DEFAULT_POLL_MIN_PER_STATION ×
+  the stations, the 720 requests a day it always used), never shorter than
+  keeps the polls within wu.MAX_REQUESTS_PER_DAY (wu.min_poll_minutes(): 1
+  minute for one station, 2 for two, …): a faster one is refused, and a
+  saved one that a new station makes too fast is raised to the floor. A
+  station that hasn't reported for an hour answers nothing and is marked
+  `missing`.
+* **Request ledger** (RequestLedger): every request this process makes with
+  a key (polls, history, the checks when a key or station is added) is
+  counted over a rolling 24 hours, in `config/sources/.wu-<hash of the
+  key>.requests` (so a restart, or removing and re-adding the source,
+  doesn't forget them; the key itself is never in its name). A poll is
+  refused once the day's count reaches the limit (never with a valid
+  period alone); history and checks may only use what the polls leave
+  (the limit minus the polls a day), and a history job that reaches that
+  waits (`backfill.waiting_until`) and carries on as requests free up. If
+  polling leaves nothing, history is refused at the start.
 * **History**: today from the 1-day rapid history, then one request per past
   day (history/all, the station's own interval, usually 5 minutes), until
   the days asked for or 7 empty days in a row (the station's history ended).
 """
+import hashlib
+import json
+import os
+import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from utils import wunderground as wu
 from timeseries.station_source import SourceError, StationSource
 
 GATEWAY = 'wunderground'
-POLL_PER_STATION_S = 120
+DEFAULT_POLL_MIN_PER_STATION = 2
+MAX_POLL_MINUTES = 1440
 MAX_STATIONS = 4
 EMPTY_DAYS_STOP = 7
+DAY_S = 86400
+HISTORY_WAIT_STEP_S = 60     # a waiting history job re-checks (and notices being stopped) this often
+
+
+class RequestLedger:
+    """One key's requests over the last 24 hours, as [time, kind] ('poll',
+    'history', 'check'), in a small file so a restart doesn't forget them.
+    Shared by every source with that key in this process (ledger_for())."""
+
+    def __init__(self, path: str, clock):
+        self.path = path
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._times: List[Tuple[float, str]] = []
+        try:
+            with open(path) as f:
+                raw = json.load(f)
+            self._times = sorted((float(t), str(k)) for t, k in raw if isinstance(t, (int, float)))
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _prune(self, now: float):
+        cut = now - DAY_S
+        i = 0
+        while i < len(self._times) and self._times[i][0] <= cut:
+            i += 1
+        if i:
+            del self._times[:i]
+
+    def count(self, kinds=None) -> int:
+        with self._lock:
+            self._prune(self.clock())
+            return sum(1 for _t, k in self._times if kinds is None or k in kinds)
+
+    def free_at(self, limit: int, kinds=None) -> float:
+        """When the count of `kinds` drops below `limit` (now if it's below)."""
+        with self._lock:
+            now = self.clock()
+            self._prune(now)
+            mine = [t for t, k in self._times if kinds is None or k in kinds]
+            if len(mine) < limit:
+                return now
+            return mine[len(mine) - max(limit, 0)] + DAY_S if limit > 0 else now + DAY_S
+
+    def add(self, kind: str):
+        with self._lock:
+            now = self.clock()
+            self._prune(now)
+            self._times.append((now, kind))
+            self._save()
+
+    def _save(self):
+        try:
+            os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
+            tmp = self.path + '.tmp'
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                json.dump([[round(t, 1), k] for t, k in self._times], f)
+            os.replace(tmp, self.path)
+        except OSError as e:   # counting still works in memory
+            print(f'Weather Underground: saving the request count failed: {e}')
+
+
+_ledgers: Dict[str, RequestLedger] = {}
+_ledgers_lock = threading.Lock()
+
+
+def ledger_for(directory: str, api_key: str, clock) -> RequestLedger:
+    path = os.path.join(directory, '.wu-' + hashlib.sha256(api_key.encode()).hexdigest()[:16] + '.requests')
+    with _ledgers_lock:
+        led = _ledgers.get(path)
+        if led is None or led.clock is not clock:
+            led = _ledgers[path] = RequestLedger(path, clock)
+        return led
 
 
 class WundergroundSource(StationSource):
@@ -60,15 +154,53 @@ class WundergroundSource(StationSource):
             nid = wu.normalize_station_id(sid)
             if nid and isinstance(st, dict):
                 stations[nid] = st
+        pm = raw.get('poll_minutes')
         return {
             'enabled': raw.get('enabled') is True,
             'api_key': raw.get('api_key') if isinstance(raw.get('api_key'), str) else '',
             'stations': stations,
+            'poll_minutes': pm if isinstance(pm, int) and not isinstance(pm, bool) and pm > 0 else None,
         }
 
-    def poll_seconds(self, cfg: Optional[dict] = None) -> int:
+    def poll_minutes(self, cfg: Optional[dict] = None) -> int:
+        """The polling period in use: the saved one, else the default, never
+        faster than the daily limit allows for the stations."""
         cfg = cfg or self.config()
-        return POLL_PER_STATION_S * max(1, len(cfg['stations']))
+        n = max(1, len(cfg['stations']))
+        return max(cfg['poll_minutes'] or DEFAULT_POLL_MIN_PER_STATION * n, wu.min_poll_minutes(n))
+
+    def poll_seconds(self, cfg: Optional[dict] = None) -> int:
+        return 60 * self.poll_minutes(cfg)
+
+    def polls_per_day(self, cfg: Optional[dict] = None) -> int:
+        cfg = cfg or self.config()
+        if not (cfg['enabled'] and cfg['stations']):
+            return 0
+        return wu.polls_per_day(len(cfg['stations']), self.poll_minutes(cfg))
+
+    # ------------------------------------------------------------ the day's requests
+    def _ledger(self, key: str) -> RequestLedger:
+        return ledger_for(os.path.dirname(self.config_path) or '.', key, self.clock)
+
+    def _spend(self, key: str, kind: str, cfg: Optional[dict] = None, record: bool = True):
+        """Count one request with this key, or raise WuError('daily-limit') if
+        it would go over: polls up to the limit, history and checks up to what
+        the polls leave. record=False only checks (a key not yet known to be
+        valid is counted once it is: a refused key has no quota to protect)."""
+        led = self._ledger(key)
+        limit, kinds = self._budget(kind, cfg)
+        if led.count(kinds) >= limit:
+            wait = max(1.0, led.free_at(limit, kinds) - self.clock())
+            raise wu.WuError('daily-limit', f'Used the {wu.MAX_REQUESTS_PER_DAY:,} requests a day Weather Underground '
+                             f'allows this key (or what polling leaves); the next is free in {_span(wait)}.',
+                             retriable=True, retry_after=wait)
+        if record:
+            led.add(kind)
+
+    def _budget(self, kind: str, cfg: Optional[dict] = None):
+        if kind == 'poll':
+            return wu.MAX_REQUESTS_PER_DAY, None
+        return wu.MAX_REQUESTS_PER_DAY - self.polls_per_day(cfg), ('history', 'check')
 
     # ------------------------------------------------------------ status
     def status(self) -> dict:
@@ -81,8 +213,23 @@ class WundergroundSource(StationSource):
             devices=[self._station_view(sid, cfg) for sid in cfg['stations']] if cfg['enabled'] else [],
             account_url=wu.KEYS_URL,
             max_stations=MAX_STATIONS,
+            poll=self._poll_view(cfg),
         )
         return out
+
+    def _poll_view(self, cfg: dict) -> dict:
+        n = max(1, len(cfg['stations']))
+        minutes = self.poll_minutes(cfg)
+        return {
+            'minutes': minutes,
+            'saved': cfg['poll_minutes'],
+            'default': max(DEFAULT_POLL_MIN_PER_STATION * n, wu.min_poll_minutes(n)),
+            'min': wu.min_poll_minutes(n),
+            'max': MAX_POLL_MINUTES,
+            'per_day': wu.polls_per_day(n, minutes),
+            'max_per_day': wu.MAX_REQUESTS_PER_DAY,
+            'used_24h': self._ledger(cfg['api_key']).count() if cfg['api_key'] else 0,
+        }
 
     def _station_view(self, sid: str, cfg: dict) -> dict:
         with self._lock:
@@ -132,6 +279,7 @@ class WundergroundSource(StationSource):
         problem = None
         for sid in cfg['stations']:
             try:
+                self._spend(cfg['api_key'], 'poll', cfg)
                 obs = wu.current(cfg['api_key'], sid)
             except wu.WuError as e:
                 self._set_error(e.code, f'{sid}: {e.message}')
@@ -169,7 +317,14 @@ class WundergroundSource(StationSource):
         if not sid:
             raise SourceError('Enter a station ID, the letters and digits on your station’s page (e.g. KMTKALIS335).')
         try:
-            obs = wu.current(key, sid)
+            self._spend(key, 'check', record=False)
+            try:
+                obs = wu.current(key, sid)
+            except wu.WuError as e:
+                if not e.auth and e.code != 'unreachable':
+                    self._ledger(key).add('check')
+                raise
+            self._ledger(key).add('check')
         except wu.WuError as e:
             raise SourceError(e.message, 400 if not e.retriable else 502) from None
         if not obs:
@@ -224,8 +379,7 @@ class WundergroundSource(StationSource):
                     raise SourceError('stations must map a station ID to its settings')
                 if sid not in saved:
                     if len(saved) >= MAX_STATIONS:
-                        raise SourceError(f'Up to {MAX_STATIONS} stations: each costs ~720 requests a day '
-                                          'of the key’s ~1,500.')
+                        raise SourceError(f'Up to {MAX_STATIONS} stations.')
                     self.test(key, sid)
                     tested = True
                     saved[sid] = {}
@@ -247,6 +401,23 @@ class WundergroundSource(StationSource):
             cfg['enabled'] = body['enabled']
         if not saved:
             cfg['enabled'] = False
+        if 'poll_minutes' in body:
+            pm = body['poll_minutes']
+            if pm is None:
+                cfg.pop('poll_minutes', None)
+            else:
+                if isinstance(pm, bool) or not isinstance(pm, (int, float)) or pm != int(pm) or not 1 <= pm <= MAX_POLL_MINUTES:
+                    raise SourceError(f'The polling period is a whole number of minutes, 1 to {MAX_POLL_MINUTES}.')
+                floor = wu.min_poll_minutes(len(saved))
+                if pm < floor:
+                    n = max(1, len(saved))
+                    raise SourceError(f'Every {floor} minute{"s" if floor > 1 else ""} at the fastest with '
+                                      f'{n} station{"s" if n > 1 else ""}: Weather Underground allows '
+                                      f'{wu.MAX_REQUESTS_PER_DAY:,} requests a day.')
+                cfg['poll_minutes'] = int(pm)
+        pm = cfg.get('poll_minutes')
+        if isinstance(pm, int) and pm < wu.min_poll_minutes(len(saved)):
+            cfg['poll_minutes'] = wu.min_poll_minutes(len(saved))   # a new station made it too fast
         self._write(cfg)
         with self._lock:
             for sid in list(self._obs):
@@ -270,7 +441,30 @@ class WundergroundSource(StationSource):
         picked = [sid for sid in cfg['stations'] if self.fields_for(sid, None, cfg)]
         if not picked:
             raise SourceError('Choose the readings to record first.', 409)
+        if self._budget('history', cfg)[0] < 1:
+            raise SourceError(f'Polling every {_minutes(self.poll_minutes(cfg))} uses all {wu.MAX_REQUESTS_PER_DAY:,} '
+                              'requests a day Weather Underground allows: poll less often to fill in history.', 409)
         return picked
+
+    def _history_call(self, fn):
+        """fn() for the history job, once the day's budget has room: waits
+        (backfill.waiting_until) for a request to free up when it hasn't."""
+        def call():
+            while True:
+                cfg = self.config()
+                if not cfg['enabled'] or self._stopped.is_set():
+                    raise SourceError('Stopped: the source was turned off.')
+                try:
+                    self._spend(cfg['api_key'], 'history', cfg)
+                    break
+                except wu.WuError as e:
+                    with self._lock:
+                        self._backfill['waiting_until'] = self.clock() + e.retry_after
+                    self.sleep(min(e.retry_after, HISTORY_WAIT_STEP_S))
+            with self._lock:
+                self._backfill['waiting_until'] = None
+            return fn()
+        return self._with_retries(call, wu.WuError)
 
     def _history_station(self, index: int, sid: str, days: int):
         empty = 0
@@ -279,13 +473,23 @@ class WundergroundSource(StationSource):
             if not cfg['enabled']:
                 raise SourceError('Stopped: the source was turned off.')
             if back == 0:
-                recs = self._with_retries(lambda: wu.today(cfg['api_key'], sid), wu.WuError)
+                recs = self._history_call(lambda: wu.today(cfg['api_key'], sid))
             else:
                 date = time.strftime('%Y%m%d', time.localtime(self.clock() - back * 86400))
-                recs = self._with_retries(lambda: wu.history_day(cfg['api_key'], sid, date), wu.WuError)
+                recs = self._history_call(lambda: wu.history_day(cfg['api_key'], sid, date))
             n = self.record(sid, recs or [], past=True, cfg=cfg) if recs else 0
             self._progress(done=index * days + back + 1, samples=n)
             empty = 0 if recs else empty + 1
             if empty >= EMPTY_DAYS_STOP:
                 break           # nothing for a week: the station's history ends here
 
+
+
+def _span(seconds: float) -> str:
+    """"3 min", "2 h 5 min"."""
+    m = max(1, round(seconds / 60))
+    return f'{m} min' if m < 60 else f'{m // 60} h' + (f' {m % 60} min' if m % 60 else '')
+
+
+def _minutes(n: int) -> str:
+    return f'{n} minute' if n == 1 else f'{n} minutes'

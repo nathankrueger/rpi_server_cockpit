@@ -27,9 +27,13 @@ Rapid History - v2" (twcapi.co/v2PWSRHRH), "Historical - v2" (twcapi.co/v2PWSH).
   dewptAvg, windspeedAvg, windgustHigh, pressureMax/Min, precipRate,
   precipTotal, ...; the docs show the history response both wrapped in
   "observations" and bare, so both are read.
-* Limits aren't published; users of these keys report about 1,500 calls a
-  day and 30 a minute. throttle() spaces this process's requests with one
-  key by MIN_INTERVAL_S; the source polls one station every 2 minutes.
+* Limits: the member's API key page on wunderground.com shows 1,500 calls a
+  day (seen 2026-12-20); users also report 30 a minute. MAX_REQUESTS_PER_DAY
+  is the most one key may make in any 24 hours, with a margin under that:
+  the source's polling period can't be set faster than it allows, and its
+  request ledger holds history and checks to what polling leaves
+  (timeseries/wunderground.py). throttle() spaces this process's requests
+  with one key by MIN_INTERVAL_S.
 * Errors aren't documented. The Weather Company's APIs answer
   {"errors": [{"error": {"code", "message"}}]}; 401/403 = the key (or the key
   for that station), 204 / an empty answer = no data, 429 = too many
@@ -48,6 +52,10 @@ from urllib.request import Request, urlopen
 API_BASE = 'https://api.weather.com'   # tests point this at a local server
 TIMEOUT_S = 15
 MIN_INTERVAL_S = 2.1        # 30 requests a minute at most, with one key
+# The most requests one key may make in any 24 hours: wunderground.com shows
+# 1,500 a day for a member's key; this leaves a small margin. Change it here:
+# the polling floor, the history budget and the UI all follow it.
+MAX_REQUESTS_PER_DAY = 1450
 MAX_BODY = 4 * 1024 * 1024
 INHG_TO_HPA = 33.8638866667
 KEYS_URL = 'https://www.wunderground.com/member/api-keys'
@@ -68,6 +76,17 @@ class WuError(Exception):
     def auth(self) -> bool:
         """The key itself (or its access to this station) is the problem."""
         return self.code in ('key-invalid', 'forbidden', 'key-missing')
+
+
+def min_poll_minutes(stations: int) -> int:
+    """The shortest polling period, in whole minutes, that reads `stations`
+    stations each time and stays within MAX_REQUESTS_PER_DAY."""
+    return max(1, math.ceil(max(1, stations) * 1440 / MAX_REQUESTS_PER_DAY))
+
+
+def polls_per_day(stations: int, minutes: float) -> int:
+    """Requests a day that polling `stations` stations every `minutes` makes."""
+    return math.ceil(max(1, stations) * 1440 / minutes)
 
 
 def normalize_station_id(value) -> Optional[str]:
