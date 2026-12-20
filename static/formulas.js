@@ -22,7 +22,11 @@
         { expr: 'A / B', label: 'A ÷ B', title: 'Ratio' },
         { expr: 'abs(A - B)', label: '|A − B|', title: 'Size of the difference' },
         { expr: '(A - 32) * 5 / 9', label: '°F → °C', title: 'Fahrenheit to Celsius' },
+        { expr: 'deriv(A)', label: 'd/dt A', title: 'Rate of change of A, per hour' },
+        { expr: 'deriv(A - B)', label: 'd/dt (A − B)', title: 'Rate of change of the difference, per hour' },
+        { expr: 'deriv(A, 2, 120)', label: 'd²/dt² A', title: '2nd derivative of A (how fast its rate of change changes), per hour², over 2-hour windows' },
     ];
+    const ORDINAL = ['', 'Rate of change of', '2nd derivative of', '3rd derivative of'];
 
     let series = [];          // stored series (not formulas), from /api/timeseries/list
     let byId = {};
@@ -147,7 +151,10 @@
             chips,
             h('div.fx-error#formula-error', { role: 'alert', hidden: !state.error, text: state.error || '' }),
             h('div.hint', { text: 'Letters are the inputs. + − × ÷ ^ and ( ), and abs, min, max, avg, round, sqrt, log, exp, clamp. '
-                + 'Inputs are matched in time: each point is worked out wherever every input has a reading, in between readings by interpolation.' })));
+                + 'Inputs are matched in time: each point is worked out wherever every input has a reading, in between readings by interpolation.' }),
+            h('div.hint.fx-hint-deriv', { text: 'deriv(x) is how fast x changes, per hour, from a line fitted through 30 minutes of readings; '
+                + 'deriv(x, 2) and deriv(x, 3) are the 2nd and 3rd derivatives, and they nest: deriv(A − B), deriv(deriv(A)). '
+                + 'Those are noisier: a third number widens the window, in minutes, e.g. deriv(A, 2, 120).' })));
 
         // Preview
         body.appendChild(h('section.fx-section.fx-preview-section',
@@ -280,13 +287,29 @@
     function suggestedName() {
         const names = {};
         usedLetters().forEach(l => { const m = byId[state.inputs[l]]; if (m) names[l] = m.name; });
-        const expr = (state.expr || '').replace(/\s+/g, '');
-        if (names.A && names.B && expr === 'A-B') return `${names.A} − ${names.B}`.slice(0, 64);
-        if (names.A && names.B && expr === 'A+B') return `${names.A} + ${names.B}`.slice(0, 64);
-        if (names.A && names.B && expr === '(A+B)/2') return `Average of ${names.A} and ${names.B}`.slice(0, 64);
-        if (names.A && names.B && expr === 'A/B') return `${names.A} ÷ ${names.B}`.slice(0, 64);
-        if (names.A && expr === '(A-32)*5/9') return `${names.A} (°C)`.slice(0, 64);
-        return state.expr ? `= ${pretty(state.expr)}`.slice(0, 64) : '';
+        const named = nameFor((state.expr || '').replace(/\s+/g, '').replace(/−/g, '-'), names);
+        return (named || (state.expr ? `= ${pretty(state.expr)}` : '')).slice(0, 64);
+    }
+
+    // A name for the formulas the templates make, from the inputs' names;
+    // derivatives of them too ("Rate of change of Inside − Outside").
+    function nameFor(expr, names) {
+        if (/^[A-H]$/.test(expr)) return names[expr] || '';
+        if (names.A && names.B && expr === 'A-B') return `${names.A} − ${names.B}`;
+        if (names.A && names.B && expr === 'A+B') return `${names.A} + ${names.B}`;
+        if (names.A && names.B && expr === '(A+B)/2') return `Average of ${names.A} and ${names.B}`;
+        if (names.A && names.B && expr === 'A/B') return `${names.A} ÷ ${names.B}`;
+        if (names.A && expr === '(A-32)*5/9') return `${names.A} (°C)`;
+        let order = 0;
+        let m;
+        // deriv(x), deriv(x, n), deriv(x, n, minutes), nested: count the orders
+        while ((m = expr.match(/^deriv\((.+?)(?:,([123]))?(?:,\d+(?:\.\d+)?)?\)$/))) {
+            order += +(m[2] || 1);
+            expr = m[1];
+        }
+        if (!order || order > 3) return '';
+        const inner = nameFor(expr, names);
+        return inner ? `${ORDINAL[order]} ${inner}` : '';
     }
 
     // ------------------------------------------------------------ preview

@@ -23,6 +23,22 @@ history its inputs have, and editing it rewrites the past too.
   readings, but only if they are at most a gap apart (max(GAP_FLOOR_S, 5 ×
   that input's median step)); across a longer silence there is no value, so
   the result has a gap too.
+* **Derivatives** (`deriv(x[, order[, minutes]])`): the rate of change of
+  any expression x per hour, its 2nd or 3rd derivative (per hour², hour³),
+  and they nest (`deriv(deriv(A - B))`) and sit inside bigger formulas
+  (`A + 2 * deriv(A)`). A derivative needs the series around a point, not
+  just the point, so each one is a *stage*: worked out over the whole time
+  grid before the rest of the formula (evaluate()), as the least-squares
+  slope of x's values within ± half the window (30 minutes by default) of
+  each point. A point-to-point difference would turn a sensor's 0.1° step a
+  minute into a 6°/h spike, and a 2nd derivative of that is pure noise; the
+  fitted slope is exact for a straight line and smooths quantization out.
+  The window widens to DERIV_MIN_STEPS grid steps where the grid is coarse
+  (a long range read as bucket means), at the ends of the data the window is
+  one-sided (the latest value is the slope over the last 15 minutes), and a
+  window that covers less than half its width (a gap) gives no value. The
+  reads are padded by the formula's `reach` so a range's first points have
+  their full window.
 * **Inputs are stored series** (built-in or external), never other formulas,
   so there are no cycles.
 * **Renames follow.** A node rename/merge (Charts → Data) remaps the formula's
@@ -48,6 +64,16 @@ MAX_UNITS_CHARS = 24
 # still lines up).
 GAP_FLOOR_S = 900
 GAP_STEPS = 5
+# Derivatives: per hour, fitted over this many minutes by default; at most
+# DERIV_MAX_ORDER in one call and MAX_DERIV_PASSES in one formula (each is a
+# pass over the whole grid).
+DERIV = 'deriv'
+DERIV_UNIT_S = 3600.0
+DERIV_WINDOW_MIN = 30
+DERIV_MAX_WINDOW_MIN = 1440
+DERIV_MAX_ORDER = 3
+MAX_DERIV_PASSES = 6
+DERIV_MIN_STEPS = 4
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS derived_series (
     id TEXT PRIMARY KEY,
@@ -150,12 +176,13 @@ def _var_name(name: str, variables: Iterable[str]) -> Optional[str]:
     return up if len(name) == 1 and up in variables else None
 
 
-def compile_formula(expr: str, variables: Iterable[str]) -> Tuple[Callable[[dict], float], List[str]]:
-    """(fn(env) -> float, the input letters the formula uses, in order of
-    first use). Raises FormulaError with a message for people."""
+def compile_formula(expr: str, variables: Iterable[str]) -> Tuple["Formula", List[str]]:
+    """(Formula, the input letters the formula uses, in order of first use).
+    Raises FormulaError with a message for people."""
     variables = tuple(variables)
     tree = _parse(expr)
     used: List[str] = []
+    stages: List[Tuple[str, Callable, float]] = []
 
     def build(node):
         if isinstance(node, ast.Expression):
@@ -174,7 +201,7 @@ def compile_formula(expr: str, variables: Iterable[str]) -> Tuple[Callable[[dict
             if node.id in CONSTANTS:
                 value = CONSTANTS[node.id]
                 return lambda env: value
-            if node.id in FUNCS:
+            if node.id in FUNCS or node.id == DERIV:
                 raise FormulaError(f'{node.id} is a function: write {node.id}(…)')
             if len(node.id) == 1 and node.id.upper() in VARIABLES:
                 raise FormulaError(f'{node.id.upper()} isn’t one of the inputs')
@@ -193,10 +220,20 @@ def compile_formula(expr: str, variables: Iterable[str]) -> Tuple[Callable[[dict
             if isinstance(node.op, ast.UAdd):
                 return inner
             raise FormulaError('Only + and - can come before a value')
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == DERIV:
+            order, half = _deriv_args(node)
+            if len(stages) + order > MAX_DERIV_PASSES:
+                raise FormulaError(f'At most {MAX_DERIV_PASSES} derivatives in one formula (deriv(A, 3) counts 3)')
+            inner = build(node.args[0])
+            for _ in range(order):
+                key = f'#d{len(stages)}'
+                stages.append((key, inner, half))
+                inner = (lambda k: lambda env: env[k])(key)
+            return inner
         if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Name) or node.func.id not in FUNCS:
                 name = node.func.id if isinstance(node.func, ast.Name) else 'that'
-                raise FormulaError(f'Unknown function {name}(): use {", ".join(sorted(FUNCS))}')
+                raise FormulaError(f'Unknown function {name}(): use {", ".join(sorted([*FUNCS, DERIV]))}')
             if node.keywords:
                 raise FormulaError(f'{node.func.id}() takes plain values, no name=value')
             fn, lo, hi = FUNCS[node.func.id]
@@ -215,7 +252,51 @@ def compile_formula(expr: str, variables: Iterable[str]) -> Tuple[Callable[[dict
     fn = build(tree)
     if not used:
         raise FormulaError('The formula has to use at least one input')
-    return fn, used
+    return Formula(fn, stages), used
+
+
+class Formula:
+    """A compiled formula. Called with {letter: value} for one point; its
+    `stages` are the derivatives in it, (key, inner, half window in seconds)
+    in the order they have to be worked out (inner ones first), each over the
+    whole time grid, its result put in the point's env under `key` (which is
+    no letter, so a formula can't name it). `reach` is how far around a range
+    the derivatives look (seconds)."""
+    __slots__ = ('fn', 'stages', 'reach')
+
+    def __init__(self, fn, stages):
+        self.fn = fn
+        self.stages = tuple(stages)
+        self.reach = sum(half for _key, _inner, half in self.stages)
+
+    def __call__(self, env):
+        return self.fn(env)
+
+
+def _deriv_args(node) -> Tuple[int, float]:
+    """(order, half window in seconds) from deriv()'s literal arguments."""
+    usage = 'deriv() takes a value, then optionally the order (1, 2 or 3) and a window in minutes: deriv(A), deriv(A, 2), deriv(A, 1, 60)'
+    n = len(node.args)
+    if node.keywords or n < 1 or n > 3:
+        raise FormulaError(usage)
+
+    def number(arg):
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, (int, float)) and not isinstance(arg.value, bool):
+            return float(arg.value)
+        raise FormulaError(usage)
+
+    order = 1
+    if n >= 2:
+        o = number(node.args[1])
+        if o != int(o) or not 1 <= o <= DERIV_MAX_ORDER:
+            raise FormulaError('A derivative’s order is 1, 2 or 3: deriv(A, 2) is the 2nd')
+        order = int(o)
+    window = DERIV_WINDOW_MIN
+    if n == 3:
+        window = number(node.args[2])
+        if not 1 <= window <= DERIV_MAX_WINDOW_MIN:
+            raise FormulaError(f'A derivative’s window is 1 to {DERIV_MAX_WINDOW_MIN} minutes')
+    return order, window * 60 / 2
 
 
 def evaluate_point(fn, env) -> Optional[float]:
@@ -230,7 +311,21 @@ def evaluate_point(fn, env) -> Optional[float]:
         v = float(v)
     except (TypeError, ValueError, OverflowError):
         return None
-    return v if math.isfinite(v) else None
+    return v + 0.0 if math.isfinite(v) else None   # + 0.0: no -0.0
+
+
+_POWERS = {1: '', 2: '²', 3: '³'}
+
+
+def _per_hour(units: str, order: int):
+    """°F → °F/h → °F/h² (a derivative of a derivative keeps counting)."""
+    base, power = units, 0
+    for p in (3, 2, 1):
+        if units.endswith('/h' + _POWERS[p]):
+            base, power = units[:-len('/h' + _POWERS[p])], p
+            break
+    power += order
+    return f'{base}/h{_POWERS[power]}' if power in _POWERS else ''
 
 
 def units_hint(expr: str, input_units: Dict[str, str]) -> str:
@@ -276,6 +371,15 @@ def units_hint(expr: str, input_units: Dict[str, str]) -> str:
                     return ''  # a ratio of like units has none
                 return unknown
             return unknown if a is not None or b is not None else None
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == DERIV:
+            try:
+                order, _half = _deriv_args(node)
+            except FormulaError:
+                return unknown
+            u = walk(node.args[0])
+            if u is unknown:
+                return unknown
+            return _per_hour(u or '', order)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in ('abs', 'min', 'max', 'avg', 'round', 'floor', 'ceil', 'clamp'):
                 args = node.args[:1] if node.func.id in ('round',) else node.args
@@ -304,21 +408,70 @@ def _gap_for(times: List[float]) -> float:
     return max(GAP_FLOOR_S, GAP_STEPS * steps[len(steps) // 2])
 
 
+def derivative(times: List[float], values: List[Optional[float]], half_s: float) -> List[Optional[float]]:
+    """d/dt per hour at each time: the least-squares slope of the values
+    within ±half_s of it (None values left out), the window widened to
+    DERIV_MIN_STEPS steps of the series where it's coarser than that. None
+    where the window holds fewer than 3 values or covers less than half its
+    width. One pass with prefix sums (O(n)); times are hours from the middle
+    of the series, so the sums stay small enough that the slope's
+    cancellation costs no visible precision."""
+    pts = [(t, v) for t, v in zip(times, values) if v is not None]
+    out: List[Optional[float]] = [None] * len(times)
+    if len(pts) < 3:
+        return out
+    ts = [t for t, _ in pts]
+    steps = sorted(ts[i + 1] - ts[i] for i in range(len(ts) - 1))
+    half = max(half_s, DERIV_MIN_STEPS / 2 * steps[len(steps) // 2])
+    mid = (ts[0] + ts[-1]) / 2
+    sx, sxx, sy, sxy = [0.0], [0.0], [0.0], [0.0]
+    for t, v in pts:
+        x = (t - mid) / DERIV_UNIT_S
+        sx.append(sx[-1] + x)
+        sxx.append(sxx[-1] + x * x)
+        sy.append(sy[-1] + v)
+        sxy.append(sxy[-1] + x * v)
+    slope_at = {}
+    n = len(ts)
+    a = b = 0
+    for t in ts:
+        while ts[a] < t - half:
+            a += 1
+        while b < n and ts[b] <= t + half:
+            b += 1
+        m = b - a
+        if m < 3 or ts[b - 1] - ts[a] < half:
+            continue
+        x1, x2 = sx[b] - sx[a], sxx[b] - sxx[a]
+        y1, xy = sy[b] - sy[a], sxy[b] - sxy[a]
+        den = m * x2 - x1 * x1
+        if den <= 1e-12 * m * x2:
+            continue
+        slope_at[t] = (m * xy - x1 * y1) / den
+    for i, t in enumerate(times):
+        if values[i] is not None:
+            out[i] = slope_at.get(t)
+    return out
+
+
 def evaluate(fn, columns: Dict[str, List[Tuple[float, float]]],
              start: Optional[float] = None, end: Optional[float] = None) -> List[Tuple[float, float]]:
     """[(t, value)] of a compiled formula over its inputs' readings
     ({letter: [(t, v)] sorted by t, no None values}), on the union of their
-    timestamps within the span every input covers (and [start, end])."""
+    timestamps within the span every input covers (and [start, end]). A
+    formula with derivatives works them out over everything it was given
+    (the caller pads by its `reach`), then keeps [start, end]."""
     if not columns or any(not col for col in columns.values()):
         return []
     lo = max(col[0][0] for col in columns.values())
     hi = min(col[-1][0] for col in columns.values())
-    if start is not None:
-        lo = max(lo, start)
-    if end is not None:
-        hi = min(hi, end)
-    if lo > hi:
+    stages = getattr(fn, 'stages', ())
+    keep_lo = lo if start is None else max(lo, start)
+    keep_hi = hi if end is None else min(hi, end)
+    if keep_lo > keep_hi:
         return []
+    if not stages:
+        lo, hi = keep_lo, keep_hi
     cols = []
     grid = set()
     for var, col in columns.items():
@@ -331,6 +484,8 @@ def evaluate(fn, columns: Dict[str, List[Tuple[float, float]]],
                 break
             grid.add(t)
     out = []
+    grid_times: List[float] = []   # with derivatives: every aligned point, and its env
+    envs: List[dict] = []
     pos = {var: 0 for var, *_ in cols}
     env = {}
     for t in sorted(grid):
@@ -350,8 +505,22 @@ def evaluate(fn, columns: Dict[str, List[Tuple[float, float]]],
             else:
                 ok = False
                 break
-        if ok:
-            v = evaluate_point(fn, env)
+        if not ok:
+            continue
+        if stages:
+            grid_times.append(t)
+            envs.append(dict(env))
+            continue
+        v = evaluate_point(fn, env)
+        if v is not None:
+            out.append((t, v))
+    for key, inner, half in stages:
+        slopes = derivative(grid_times, [evaluate_point(inner, e) for e in envs], half)
+        for e, d in zip(envs, slopes):
+            e[key] = d
+    for t, e in zip(grid_times, envs):
+        if keep_lo <= t <= keep_hi:
+            v = evaluate_point(fn, e)
             if v is not None:
                 out.append((t, v))
     return out
@@ -484,7 +653,7 @@ class DerivedStore:
         finally:
             conn.close()
 
-    def compiled(self, defn: dict) -> Callable:
+    def compiled(self, defn: dict) -> "Formula":
         key = (defn['expr'], tuple(sorted(defn['inputs'])))
         fn = self._compiled.get(key)
         if fn is None:

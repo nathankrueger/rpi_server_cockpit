@@ -545,12 +545,15 @@ class TimeseriesDB:
     _DERIVED_MINMAX_POINTS = 4000
 
     def _derived_columns(self, defn: dict, start: float, end: float,
-                         max_points: Optional[int]) -> Dict[str, list]:
+                         max_points: Optional[int], reach: float = 0) -> Dict[str, list]:
         """Each input's readings over [start - pad, end + pad]: bucket *means*
         when the range is long enough to downsample (min/max buckets pair
         each extreme with a bucket edge's time, which would misalign one
-        input against another), else every stored reading."""
-        s, e = start - self._DERIVED_PAD, end + self._DERIVED_PAD
+        input against another), else every stored reading. A formula with
+        derivatives reads twice its reach further, so the range's first and
+        last points get their whole window."""
+        pad = self._DERIVED_PAD + 2 * reach
+        s, e = start - pad, end + pad
         cols = {}
         conn = self._get_connection()
         try:
@@ -583,7 +586,7 @@ class TimeseriesDB:
             fn = self.derived.compiled(defn)
         except derived.FormulaError:
             return []
-        cols = self._derived_columns(defn, start, end, max_points)
+        cols = self._derived_columns(defn, start, end, max_points, getattr(fn, 'reach', 0))
         return [{'timestamp': t, 'value': v} for t, v in derived.evaluate(fn, cols, start, end)]
 
     def _derived_range(self, timeseries_id: str, start: float, end: float,

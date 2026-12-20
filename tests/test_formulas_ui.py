@@ -119,6 +119,16 @@ check('…and the name suggestion follows', document.getElementById('formula-nam
 document.querySelector('.fx-template[data-expr="(A - 32) * 5 / 9"]').click();
 await wait(50);
 check('a one-input template keeps a picked B (it’s not empty), so the server can say it’s unused', letters().length === 2);
+const placeholder = () => document.getElementById('formula-name').placeholder;
+document.querySelector('.fx-template[data-expr="deriv(A - B)"]').click();
+await until(() => placeholder() === 'Rate of change of Inside − Outside');
+check('a derivative template, named for what it measures', document.getElementById('formula-expr').value === 'deriv(A - B)'
+  && placeholder() === 'Rate of change of Inside − Outside', placeholder());
+type(document.getElementById('formula-expr'), 'deriv(deriv(A), 1, 60)');
+await until(() => placeholder() === '2nd derivative of Inside');
+check('nested derivatives add up their orders in the name', placeholder() === '2nd derivative of Inside', placeholder());
+check('the help says how derivatives work', /deriv\(x\) is how fast x changes, per hour/.test(body().textContent)
+  && /deriv\(A, 2, 120\)/.test(body().textContent));
 document.querySelector('.fx-template[data-expr="A - B"]').click();
 await until(() => req('/api/timeseries/derived/preview').slice(-1)[0].body.expr === 'A - B');
 

@@ -347,3 +347,160 @@ def test_alert_rules_watch_formula_series(notify_env):
     _clean, rule = compile_rule({'id': 'delta', 'series': [fx['id']], 'condition': {'op': 'above', 'value': 45}})
     rows = env.svc.read_series(fx['id'], rule, now)
     assert rows and rows[-1]['value'] == pytest.approx(50.0)
+
+
+# ------------------------------------------------------------------ derivatives
+H = 3600.0
+
+
+def _series(f, step=60, hours=10, start=0.0):
+    """f(hours since start) sampled every `step` seconds."""
+    return [(start + i * step, float(f(i * step / H))) for i in range(int(hours * H / step) + 1)]
+
+
+@pytest.mark.parametrize('expr, f, want', [
+    ('deriv(A)', lambda h: 2 + 3 * h, lambda h: 3),               # per hour
+    ('deriv(A)', lambda h: h * h, lambda h: 2 * h),
+    ('deriv(A, 2)', lambda h: h * h, lambda h: 2),
+    ('deriv(deriv(A))', lambda h: h ** 3, lambda h: 6 * h),       # nesting = a higher order
+    ('deriv(A, 3)', lambda h: h ** 3, lambda h: 6),
+    ('deriv(deriv(deriv(A)))', lambda h: h ** 3, lambda h: 6),
+    ('deriv(A, 1, 120)', lambda h: h * h, lambda h: 2 * h),      # its own window
+    ('A + 2 * deriv(A)', lambda h: 3 * h, lambda h: 3 * h + 6),   # inside a bigger formula
+    ('deriv(A) / 60', lambda h: 120 * h, lambda h: 2),            # per minute
+    ('abs(deriv(A))', lambda h: 10 - 4 * h, lambda h: 4),
+])
+def test_derivatives_are_exact_for_polynomials(expr, f, want):
+    out = evaluate(_fn(expr, 'A'), {'A': _series(f)})
+    inside = [(t, v) for t, v in out if 2 * H <= t <= 8 * H]
+    assert len(inside) > 300
+    for t, v in inside:
+        assert v == pytest.approx(want(t / H), abs=1e-6), t / H
+
+
+def test_the_derivative_of_a_difference_of_inputs_on_different_schedules():
+    a = _series(lambda h: 50 + 5 * h, step=60)
+    b = [(t + 13, v) for t, v in _series(lambda h: 20 + 2 * h, step=90)]
+    out = evaluate(_fn('deriv(A - B)'), {'A': a, 'B': b})
+    both = dict(evaluate(_fn('deriv(A) - deriv(B)'), {'A': a, 'B': b}))
+    assert len(out) > 500
+    for t, v in out:
+        assert v == pytest.approx(3.0, abs=1e-6)
+        assert both[t] == pytest.approx(v, abs=1e-6)
+
+
+def test_a_range_gets_its_whole_window_from_the_padding_around_it():
+    # given readings around [5 h, 6 h], the first and last points are centered fits
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': _series(lambda h: h * h)}, start=5 * H, end=6 * H)
+    assert out[0][0] == 5 * H and out[-1][0] == 6 * H
+    assert out[0][1] == pytest.approx(10.0, abs=1e-6) and out[-1][1] == pytest.approx(12.0, abs=1e-6)
+
+
+def test_the_latest_value_is_the_slope_of_the_last_readings():
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': _series(lambda h: 7 - 2 * h)})
+    assert out[-1][0] == 10 * H and out[-1][1] == pytest.approx(-2.0, abs=1e-9)
+    assert out[0][0] == 0 and out[0][1] == pytest.approx(-2.0, abs=1e-9)
+
+
+def test_quantized_noisy_readings_give_a_steady_slope():
+    import random
+    rnd = random.Random(7)
+    noisy = [(t, round(v + rnd.gauss(0, 0.05), 1)) for t, v in _series(lambda h: 50 + 3 * h, hours=24)]
+    d1 = [v for _, v in evaluate(_fn('deriv(A)', 'A'), {'A': noisy})]
+    assert min(d1) > 2.6 and max(d1) < 3.4                    # a raw step of 0.1 per minute would be 6/h
+    d2 = [v for _, v in evaluate(_fn('deriv(A, 2, 120)', 'A'), {'A': noisy})]
+    assert max(abs(v) for v in d2) < 0.1
+
+
+def test_a_gap_stays_a_gap():
+    pts = [p for p in _series(lambda h: 4 * h) if not 3 * H < p[0] < 6 * H]
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    assert not [t for t, _ in out if 3 * H < t < 6 * H]
+    for t, v in out:
+        assert v == pytest.approx(4.0, abs=1e-6)              # one-sided at the gap's edges
+
+
+def test_a_coarse_grid_widens_the_window():
+    # readings every 20 min (a long range read as bucket means): a 30-minute window would hold 2
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': _series(lambda h: 1.5 * h, step=1200, hours=48)})
+    assert len(out) == 48 * 3 + 1
+    assert all(v == pytest.approx(1.5, abs=1e-6) for _, v in out)
+
+
+def test_too_few_readings_give_nothing():
+    assert evaluate(_fn('deriv(A)', 'A'), {'A': [(0, 1.0), (60, 2.0)]}) == []
+
+
+def test_a_formula_knows_how_far_its_derivatives_look():
+    assert _fn('A - B').reach == 0
+    assert _fn('deriv(A)', 'A').reach == 900
+    assert _fn('deriv(A, 3)', 'A').reach == 2700
+    assert _fn('deriv(deriv(A, 1, 60))', 'A').reach == 1800 + 900
+
+
+@pytest.mark.parametrize('expr, message', [
+    ('deriv(A, 4)', 'order is 1, 2 or 3'),
+    ('deriv(A, 1.5)', 'order is 1, 2 or 3'),
+    ('deriv(A, B)', 'deriv() takes a value, then optionally the order'),
+    ('deriv(A, 1, 0)', 'window is 1 to 1440 minutes'),
+    ('deriv(A, 1, 2000)', 'window is 1 to 1440 minutes'),
+    ('deriv()', 'deriv() takes a value'),
+    ('deriv(A, 1, 30, 4)', 'deriv() takes a value'),
+    ('deriv(A, order=2)', 'deriv() takes a value'),
+    ('deriv', 'deriv is a function'),
+    ('deriv(A, 3) + deriv(A, 3) + deriv(A)', 'At most 6 derivatives'),
+    ('deriv(2)', 'has to use at least one input'),
+    ('slope(A)', 'use abs, avg, ceil, clamp, deriv,'),
+])
+def test_bad_derivatives_explain_themselves(expr, message):
+    with pytest.raises(FormulaError) as e:
+        compile_formula(expr, 'AB')
+    assert message in str(e.value)
+
+
+@pytest.mark.parametrize('expr, units, want', [
+    ('deriv(A)', {'A': '°F'}, '°F/h'),
+    ('deriv(A, 2)', {'A': '°F'}, '°F/h²'),
+    ('deriv(deriv(A))', {'A': '°F'}, '°F/h²'),
+    ('deriv(A, 3, 120)', {'A': 'W'}, 'W/h³'),
+    ('deriv(A - B)', {'A': '°F', 'B': '°F'}, '°F/h'),
+    ('deriv(A) * 2', {'A': '°F'}, '°F/h'),
+    ('deriv(A) - deriv(B)', {'A': '°F', 'B': '°F'}, '°F/h'),
+    ('A + deriv(A)', {'A': '°F'}, ''),
+    ('deriv(A - B)', {'A': '°F', 'B': '%'}, ''),
+    ('deriv(deriv(A, 3))', {'A': 'W'}, ''),
+])
+def test_derivative_units(expr, units, want):
+    assert units_hint(expr, units) == want
+
+
+def test_derivative_formulas_through_every_read(formula_db, monkeypatch):
+    client, db = formula_db      # outside_temp rises 1 °F/h, inside_temp is steady
+    s = _create(client, name='Gap closing', units='°F/h', expr='deriv(A - B)')
+    rows = client.post('/api/timeseries/data/batch', json={
+        'timeseries_ids': [s['id']], 'start': NOW - 3600, 'end': NOW - 1800}).get_json()[0]['data']
+    assert len(rows) > 30
+    assert rows[0]['timestamp'] >= NOW - 3600 and rows[-1]['timestamp'] <= NOW - 1800
+    assert all(r['value'] == pytest.approx(-1.0, abs=1e-6) for r in rows)
+    (latest,) = db.query_latest(s['id'], 1)
+    assert latest['value'] == pytest.approx(-1.0, abs=1e-6)
+    assert db.query_before(s['id'], NOW - 1800)['value'] == pytest.approx(-1.0, abs=1e-6)
+    mm = client.post('/api/timeseries/minmax/batch', json={'timeseries_ids': [s['id']], 'start': NOW - 3600, 'end': NOW}).get_json()
+    assert mm[s['id']]['min'] == pytest.approx(-1.0, abs=1e-6) and mm[s['id']]['max'] == pytest.approx(-1.0, abs=1e-6)
+    monkeypatch.setattr('time.time', lambda: NOW)
+    pv = client.post('/api/timeseries/derived/preview', json={
+        'expr': 'deriv(B, 2)', 'inputs': {'B': 'outside_temp'}, 'hours': 1}).get_json()
+    assert pv['units_hint'] == '°F/h²' and pv['latest']['value'] == pytest.approx(0.0, abs=1e-6)
+    bad = client.post('/api/timeseries/derived', json={'name': 'x', 'expr': 'deriv(A, 5)', 'inputs': {'A': 'inside_temp'}})
+    assert bad.status_code == 400 and bad.get_json()['field'] == 'expr'
+
+
+def test_a_derivative_reads_around_a_range(timeseries_env):
+    client, db = timeseries_env
+    start = NOW - 10 * H
+    _seed(db, 'q', 60, lambda t: ((t - start) / H) ** 2, start=start)
+    _create(client, name='Q rate', expr='deriv(A)', inputs={'A': 'q'}, units='')
+    rows = db.query_range('fx_q_rate', start + 5 * H, start + 6 * H)
+    assert rows[0]['timestamp'] == start + 5 * H
+    # a centered fit at the range's first point: the DB read padded past the range
+    assert rows[0]['value'] == pytest.approx(10.0, abs=1e-6) and rows[-1]['value'] == pytest.approx(12.0, abs=1e-6)
