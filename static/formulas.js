@@ -21,6 +21,9 @@
         { expr: '(A + B) / 2', label: '(A + B) / 2', title: 'Average' },
         { expr: 'A / B', label: 'A ÷ B', title: 'Ratio' },
         { expr: 'abs(A - B)', label: '|A − B|', title: 'Size of the difference' },
+        // every input the formula has (at least A and B)
+        { expr: (ls) => `max(${ls.join(', ')})`, title: 'The highest of the inputs at each moment' },
+        { expr: (ls) => `min(${ls.join(', ')})`, title: 'The lowest of the inputs at each moment' },
         { expr: '(A - 32) * 5 / 9', label: '°F → °C', title: 'Fahrenheit to Celsius' },
         { expr: 'deriv(A)', label: 'd/dt A', title: 'Rate of change of A, per hour' },
         { expr: 'deriv(A - B)', label: 'd/dt (A − B)', title: 'Rate of change of the difference, per hour' },
@@ -140,11 +143,15 @@
         expr.value = state.expr;
         expr.addEventListener('input', () => { state.expr = expr.value; schedulePreview(); });
         expr.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+        const all = usedLetters().length >= 2 ? usedLetters() : ['A', 'B'];
         const chips = h('div.fx-templates', { role: 'group', 'aria-label': 'Common formulas' },
-            TEMPLATES.map(t => h('button.chip.fx-template', {
-                type: 'button', title: t.title, dataset: { expr: t.expr },
-                onclick: () => applyTemplate(t.expr),
-            }, t.label)));
+            TEMPLATES.map(t => {
+                const e = typeof t.expr === 'function' ? t.expr(all) : t.expr;
+                return h('button.chip.fx-template', {
+                    type: 'button', title: t.title, dataset: { expr: e },
+                    onclick: () => applyTemplate(e),
+                }, t.label || e);
+            }));
         body.appendChild(h('section.fx-section',
             h('label.field-label', { for: 'formula-expr', text: 'Formula' }),
             h('div.fx-expr-row', h('span.fx-eq', { text: '=' }), expr),
@@ -300,6 +307,14 @@
         if (names.A && names.B && expr === '(A+B)/2') return `Average of ${names.A} and ${names.B}`;
         if (names.A && names.B && expr === 'A/B') return `${names.A} ÷ ${names.B}`;
         if (names.A && expr === '(A-32)*5/9') return `${names.A} (°C)`;
+        const ext = expr.match(/^(max|min)\(([A-H](?:,[A-H])+)\)$/);
+        if (ext) {
+            const list = ext[2].split(',').map(l => names[l]);
+            if (list.every(Boolean)) {
+                const joined = list.length === 2 ? list.join(' and ') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+                return `${ext[1] === 'max' ? 'Highest' : 'Lowest'} of ${joined}`;
+            }
+        }
         let order = 0;
         let m;
         // deriv(x), deriv(x, n), deriv(x, n, minutes), nested: count the orders

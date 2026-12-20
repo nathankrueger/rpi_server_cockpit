@@ -120,6 +120,11 @@ document.querySelector('.fx-template[data-expr="(A - 32) * 5 / 9"]').click();
 await wait(50);
 check('a one-input template keeps a picked B (it’s not empty), so the server can say it’s unused', letters().length === 2);
 const placeholder = () => document.getElementById('formula-name').placeholder;
+document.querySelector('.fx-template[data-expr="max(A, B)"]').click();
+await until(() => placeholder() === 'Highest of Inside and Outside');
+check('Highest: max of every input, named for them', document.getElementById('formula-expr').value === 'max(A, B)'
+  && placeholder() === 'Highest of Inside and Outside', placeholder());
+check('…and Lowest beside it', !!document.querySelector('.fx-template[data-expr="min(A, B)"]'));
 document.querySelector('.fx-template[data-expr="deriv(A - B)"]').click();
 await until(() => placeholder() === 'Rate of change of Inside − Outside');
 check('a derivative template, named for what it measures', document.getElementById('formula-expr').value === 'deriv(A - B)'
@@ -162,6 +167,8 @@ results[0].click();
 await wait(50);
 check('picking fills C and moves on to the formula', JSON.stringify(letters()[2]) === JSON.stringify(['C', 'Shop Humidity'])
   && document.activeElement === document.getElementById('formula-expr'));
+check('Highest and Lowest take every input', !!document.querySelector('.fx-template[data-expr="max(A, B, C)"]')
+  && !!document.querySelector('.fx-template[data-expr="min(A, B, C)"]'));
 type(document.getElementById('formula-expr'), 'A - B + C * 0');
 await until(() => (req('/api/timeseries/derived/preview').slice(-1)[0] || {body: {}}).body.expr === 'A - B + C * 0');
 await wait(100);
