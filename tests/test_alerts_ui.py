@@ -214,6 +214,9 @@ check('no lines on a chart without rules', !(plot('c2').layout.shapes || []).len
 bell2.click();
 await until(() => $('.alert-editor'));
 check('the dialog opens on a new rule', Cockpit.isModalOpen('alertsModal') && !!$('.alert-editor'));
+document.getElementById('alertsModal').click();   // the backdrop
+await wait(50);
+check('a click outside leaves it open, the half-made rule too', Cockpit.isModalOpen('alertsModal') && !!$('.alert-editor'));
 check('it watches the chart’s series', $$('.alert-series-pick .series-pill-name').map(e => e.textContent).join() === 'CPU Usage');
 const value = $('.alert-value');
 check('the threshold starts at the latest value', value.value === '25.5', value.value);

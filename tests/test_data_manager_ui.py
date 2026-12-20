@@ -109,6 +109,9 @@ const req = (path, method) => window.__req.filter(r => r.path === path && (!meth
 const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await wait(40); } return false; };
 DataManager.open('nodes');
 await until(() => document.querySelector('.node-card'));
+document.getElementById('dataModal').click();   // the backdrop
+await wait(50);
+check('a click outside leaves the Data dialog open (only its X closes it)', Cockpit.isModalOpen('dataModal'));
 const cards = Array.from(document.querySelectorAll('.node-card'));
 check('one card per node', cards.length === 3 && cards[0].dataset.node === 'ab01-4');
 check('radio id chip comes from the gateway identity', !cards[0].querySelector('.node-radio')

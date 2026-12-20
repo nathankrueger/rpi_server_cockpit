@@ -75,7 +75,7 @@
 
 {% block modals %}
     <!-- Data management (static/data-manager.js) -->
-    <div id="dataModal" class="modal modal-wide data-modal" role="dialog" aria-modal="true" aria-labelledby="data-title">
+    <div id="dataModal" class="modal modal-wide data-modal" data-dismiss="x" role="dialog" aria-modal="true" aria-labelledby="data-title">
         <div class="modal-content data-panel">
             <div class="modal-header">
                 <span class="icon-chip accent"><svg class="icon"><use href="#i-database"/></svg></span>
@@ -100,7 +100,7 @@
     </div>
 
     <!-- Alerts & notifications (static/alerts.js) -->
-    <div id="alertsModal" class="modal modal-wide alerts-modal" role="dialog" aria-modal="true" aria-labelledby="alerts-title">
+    <div id="alertsModal" class="modal modal-wide alerts-modal" data-dismiss="x" role="dialog" aria-modal="true" aria-labelledby="alerts-title">
         <div class="modal-content alerts-panel">
             <div class="modal-header">
                 <span class="icon-chip accent"><svg class="icon"><use href="#i-bell"/></svg></span>
