@@ -1,8 +1,10 @@
 {
-  "_comment": "Weather Underground source (timeseries/wunderground.py): your own station's readings from wunderground.com. Normally written by Charts → Data → Sources; this file is gitignored because it holds your key. Get the key on https://www.wunderground.com/member/api-keys (Weather Underground gives keys to members whose station uploads to it). stations: your station ID(s) (on the station's page, e.g. KMTKALIS335), each optionally with the readings to record (keys from utils/wunderground.py CATALOG); without fields, the station's default readings are recorded.",
+  "_comment": "A Weather Underground source (timeseries/wunderground.py): your own stations' readings from wunderground.com, as Charts → Data → Sources writes it to config/sources/<id>.json (wunderground, wunderground-2, …; gitignored: it holds your key). Get the key on https://www.wunderground.com/member/api-keys (Weather Underground gives keys to members whose station uploads to it). name: optional, the source's card title. stations: up to 4 station IDs (on the station's page, e.g. KMTKALIS335), each with fields = the readings to record (keys from utils/wunderground.py CATALOG; a station with no fields records nothing) and node = optional name on charts (default: the station ID). A legacy config/wunderground.json is moved to config/sources/wunderground.json at startup.",
+  "type": "wunderground",
+  "name": "Dad's place",
   "enabled": true,
   "api_key": "your-api-key",
   "stations": {
-    "KXXXXXXX123": {}
+    "KXXXXXXX123": {"fields": ["temp", "humidity", "dewpt", "windSpeed", "windGust", "winddir", "precipRate", "precipTotal", "pressure"], "node": "Lakeside"}
   }
 }

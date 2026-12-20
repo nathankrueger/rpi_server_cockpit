@@ -6,15 +6,19 @@ install whose station isn't on Ambient Weather (timeseries/ambient.py). The
 API is utils/wunderground.py; the config file, node naming, recording and
 history job are shared: timeseries/station_source.py.
 
-* **Config** is `config/wunderground.json` (gitignored; schema in
-  config/wunderground.json.example), written by the UI: {enabled, api_key,
-  stations: {STATION_ID: {fields: [...]}}}. No file = off. A key is checked
-  against a station (the API has no "my stations" call), so connecting takes
-  the key and the station id together. The key never leaves the server.
-* **Series**: each station is a node (default "Weather station") with its
-  station id as the radio id and gateway "wunderground"; readings use the
-  same sensor/measure names as Ambient Weather, so
-  weather_station_outdoor_temperature either way. Pressure in hPa.
+* **Config**: one file per key, `config/sources/<id>.json` (gitignored;
+  schema in config/wunderground.json.example), written by the UI: {type:
+  "wunderground", name?, enabled, api_key, stations: {STATION_ID: {fields?:
+  [...], node?: "…"}}}. A key is checked against a station (the API has no
+  "my stations" call), so connecting takes the key and the station id
+  together. The key never leaves the server. A station is polled once added
+  (its live values show in the picker), but only the readings chosen for it
+  (`fields`) are recorded: none until the user picks.
+* **Series**: each station is a node named after its station ID (unique,
+  and what its owner knows it by: "KMTKALIS335 Outdoor Temperature"), with
+  the station id as the radio id and gateway "wunderground"; readings use
+  the same sensor/measure names as Ambient Weather (`<node>_outdoor_temperature`
+  either way). Pressure in hPa.
 * **Polling**: current conditions per station every POLL_PER_STATION_S × the
   number of stations (one station: 720 requests a day of the key's reported
   ~1,500), recorded when newer than the last one. A station that hasn't
@@ -23,7 +27,6 @@ history job are shared: timeseries/station_source.py.
   day (history/all, the station's own interval, usually 5 minutes), until
   the days asked for or 7 empty days in a row (the station's history ended).
 """
-import threading
 import time
 from typing import Dict, List, Optional
 
@@ -37,10 +40,11 @@ EMPTY_DAYS_STOP = 7
 
 
 class WundergroundSource(StationSource):
+    TYPE = 'wunderground'
     GATEWAY = GATEWAY
     LABEL = 'Weather Underground'
-    CONFIG_NAME = 'wunderground.json'
-    CONFIG_ENV = 'COCKPIT_WU_CONFIG'
+    STATIONS_KEY = 'stations'
+    CONNECT_HINT = 'Enter your API key and a station ID.'
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -84,7 +88,8 @@ class WundergroundSource(StationSource):
         with self._lock:
             obs = self._obs.get(sid)
             missing = sid in self._missing
-        node = self.node_for(sid)
+        external = self._db().list_external_timeseries()
+        node = self.node_for(sid, external)
         recording = self.fields_for(sid, obs, cfg)
         fields = []
         for f in (wu.present_fields(obs) if obs else []):
@@ -92,18 +97,19 @@ class WundergroundSource(StationSource):
                            'value': f.value(obs), 'recording': f.key in recording, 'default': f.default,
                            'series_id': self.series_id(node, f), 'description': f.description})
         return dict(wu.station_summary(obs, sid), node=node, fields=fields, recording=len(recording),
-                    missing=missing)
+                    missing=missing, setup=self.picked(cfg['stations'].get(sid)) is not None,
+                    node_fixed=self.has_node(sid, external))
 
     # ------------------------------------------------------------ series
+    def station_name(self, sid: str) -> Optional[str]:
+        """The station ID: unique, unlike its neighborhood name (often just the town)."""
+        return sid
+
     def fields_for(self, sid: str, obs: Optional[dict], cfg: Optional[dict] = None) -> List[str]:
-        """The readings to record: the station's saved pick, else the defaults it reports."""
+        """The readings to record: the ones picked for the station (none until the user picks)."""
         cfg = cfg or self.config()
-        picked = (cfg['stations'].get(sid) or {}).get('fields')
-        if isinstance(picked, list):
-            return [k for k in picked if k in wu.FIELDS]
-        if obs:
-            return [f.key for f in wu.present_fields(obs) if f.default]
-        return [f.key for f in wu.CATALOG if f.default]
+        picked = self.picked(cfg['stations'].get(sid))
+        return [k for k in picked if k in wu.FIELDS] if picked else []
 
     def record(self, sid: str, records: List[dict], past: bool = False, cfg: Optional[dict] = None) -> int:
         cfg = cfg or self.config()
@@ -180,10 +186,12 @@ class WundergroundSource(StationSource):
         """Save a change from the UI: {enabled?, api_key?, forget?,
         stations?: {ID: {} | {fields: [...] | null} | null}}. A new key is
         tried against a station first; a new station is tried with the key.
-        Neither is saved if Weather Underground refuses it."""
+        Neither is saved if Weather Underground refuses it. Also {name?} (the
+        source's own) and a station's {node?} (its name on charts)."""
         if not isinstance(body, dict):
             raise SourceError('Expected a JSON object')
         cfg = self._editable()
+        self._apply_name(cfg, body)
         saved = {}
         for sid, st in (cfg.get('stations') if isinstance(cfg.get('stations'), dict) else {}).items():
             nid = wu.normalize_station_id(sid)
@@ -221,14 +229,7 @@ class WundergroundSource(StationSource):
                     self.test(key, sid)
                     tested = True
                     saved[sid] = {}
-                if 'fields' in change:
-                    fields = change['fields']
-                    if fields is None:
-                        saved[sid].pop('fields', None)
-                    elif not isinstance(fields, list) or any(k not in wu.FIELDS for k in fields):
-                        raise SourceError('Unknown reading in fields')
-                    else:
-                        saved[sid] = dict(saved[sid], fields=list(dict.fromkeys(fields)))
+                saved[sid] = self._apply_station(saved[sid], sid, change, wu.FIELDS)
         if new_key and not tested:
             if not saved:
                 raise SourceError('Enter your station ID too: a key is checked against a station.')
@@ -266,7 +267,10 @@ class WundergroundSource(StationSource):
         cfg = self.config()
         if not (cfg['enabled'] and cfg['api_key'] and cfg['stations']):
             raise SourceError('Connect a station first.')
-        return list(cfg['stations'])
+        picked = [sid for sid in cfg['stations'] if self.fields_for(sid, None, cfg)]
+        if not picked:
+            raise SourceError('Choose the readings to record first.', 409)
+        return picked
 
     def _history_station(self, index: int, sid: str, days: int):
         empty = 0
@@ -285,24 +289,3 @@ class WundergroundSource(StationSource):
             if empty >= EMPTY_DAYS_STOP:
                 break           # nothing for a week: the station's history ends here
 
-
-_source: Optional[WundergroundSource] = None
-_source_lock = threading.Lock()
-
-
-def get_source() -> WundergroundSource:
-    global _source
-    with _source_lock:
-        if _source is None:
-            from timeseries.routes import get_timeseries_db
-            _source = WundergroundSource(get_timeseries_db)
-        return _source
-
-
-def set_source(src: Optional[WundergroundSource]):
-    global _source
-    _source = src
-
-
-def start_wunderground():
-    get_source().start()

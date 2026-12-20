@@ -19,6 +19,8 @@ config/ambient_weather.json
 config/ambient_weather.json.tmp
 config/wunderground.json
 config/wunderground.json.tmp
+# weather-station sources (timeseries/sources.py): one file per source, holding its keys
+config/sources/
 notify_state.json
 notify_state.json.*
 host_state.json

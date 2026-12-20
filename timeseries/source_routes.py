@@ -1,31 +1,30 @@
 """
-/api/sources/<name>: weather-station sources for Charts → Data → Sources,
-`ambient` (Ambient Weather Network, timeseries/ambient.py) and `wunderground`
-(Weather Underground, timeseries/wunderground.py). Registered on timeseries_bp.
+/api/sources: the weather-station sources for Charts → Data → Sources, any
+number of each type (timeseries/sources.py keeps the list; the types are
+timeseries/ambient.py and timeseries/wunderground.py). Registered on
+timeseries_bp.
 
-GET  /api/sources/<name>           status: keys set (never the keys), stations, their readings, history job
-PUT  /api/sources/<name>           a change: keys, enabled, forget, stations / devices and their readings
-POST /api/sources/<name>/test      what some keys (+ a station id) read; saves nothing
-POST /api/sources/<name>/backfill  {days}: fetch that much history in the background
+GET    /api/sources                  {types, sources: [status…]}
+POST   /api/sources                  {type, keys…, stations?, name?}: connect a new one (201; nothing saved if refused)
+GET    /api/sources/<id>             one source's status: keys set (never the keys), stations, their readings, history job
+PUT    /api/sources/<id>             a change: name, keys, enabled, stations / devices: their readings and names
+DELETE /api/sources/<id>             remove it: stops polling, deletes its keys (what it recorded stays)
+POST   /api/sources/<id>/test        what some keys (+ a station id) read; saves nothing
+POST   /api/sources/<id>/backfill    {days}: fetch that much history in the background
 
 Calls to the services run in the request's own (green) thread, like the
 notification channels' Test: under eventlet the socket is cooperative, and a
 green socket must not be used from a tpool OS thread.
 """
-from flask import abort, jsonify, request
+from flask import jsonify, request
 
 from timeseries.routes import timeseries_bp
-from timeseries import ambient, wunderground
+from timeseries.sources import TYPES, get_registry
 from timeseries.station_source import SourceError
 
-SOURCES = {'ambient': ambient, 'wunderground': wunderground}
 
-
-def _source(name):
-    module = SOURCES.get(name)
-    if module is None:
-        abort(404)
-    return module.get_source()
+def _missing():
+    return jsonify({'success': False, 'error': 'No such source (it may have been removed).'}), 404
 
 
 def _err(e):
@@ -39,32 +38,65 @@ def _body():
     return body
 
 
-@timeseries_bp.route('/api/sources/<name>', methods=['GET'])
-def source_status(name):
-    return jsonify(_source(name).status())
+def _types():
+    return [{'type': kind, 'label': cls.LABEL} for kind, cls in TYPES.items()]
 
 
-@timeseries_bp.route('/api/sources/<name>', methods=['PUT'])
-def source_update(name):
-    src = _source(name)
+@timeseries_bp.route('/api/sources', methods=['GET'])
+def sources_list():
+    return jsonify({'types': _types(), 'sources': [src.status() for src in get_registry().list()]})
+
+
+@timeseries_bp.route('/api/sources', methods=['POST'])
+def sources_create():
+    try:
+        body = _body()
+        src = get_registry().create(body.get('type'), body)
+        return jsonify(src.status()), 201
+    except SourceError as e:
+        return _err(e)
+
+
+@timeseries_bp.route('/api/sources/<source_id>', methods=['GET'])
+def source_status(source_id):
+    src = get_registry().get(source_id)
+    return jsonify(src.status()) if src else _missing()
+
+
+@timeseries_bp.route('/api/sources/<source_id>', methods=['PUT'])
+def source_update(source_id):
+    src = get_registry().get(source_id)
+    if not src:
+        return _missing()
     try:
         return jsonify(src.update(_body()))
     except SourceError as e:
         return _err(e)
 
 
-@timeseries_bp.route('/api/sources/<name>/test', methods=['POST'])
-def source_test(name):
-    src = _source(name)
+@timeseries_bp.route('/api/sources/<source_id>', methods=['DELETE'])
+def source_remove(source_id):
+    if not get_registry().remove(source_id):
+        return _missing()
+    return jsonify({'success': True})
+
+
+@timeseries_bp.route('/api/sources/<source_id>/test', methods=['POST'])
+def source_test(source_id):
+    src = get_registry().get(source_id)
+    if not src:
+        return _missing()
     try:
         return jsonify(dict(src.test_from(_body()), success=True))
     except SourceError as e:
         return _err(e)
 
 
-@timeseries_bp.route('/api/sources/<name>/backfill', methods=['POST'])
-def source_backfill(name):
-    src = _source(name)
+@timeseries_bp.route('/api/sources/<source_id>/backfill', methods=['POST'])
+def source_backfill(source_id):
+    src = get_registry().get(source_id)
+    if not src:
+        return _missing()
     try:
         return jsonify({'success': True, 'backfill': src.start_backfill(_body().get('days'))})
     except SourceError as e:

@@ -769,6 +769,26 @@
         poll();
     }
 
+    // Nodes tab with one node's rename open (a station's Rename in Sources)
+    async function renameNode(name) {
+        selectTab('nodes');
+        const find = () => {
+            const node = overview && (overview.nodes || []).find(n => n.name === name);
+            const card = node && Array.from(document.querySelectorAll('#data-body .node-card')).find(c => c.dataset.node === name);
+            return card ? [card, node] : null;
+        };
+        if (!overview) await load(false);
+        let hit = find();
+        if (!hit) {                 // a node newer than the (60 s) cached overview
+            await load(true);
+            hit = find();
+        }
+        if (hit && tab === 'nodes') {
+            openRename(hit[0], hit[1]);
+            hit[0].scrollIntoView({ block: 'nearest' });
+        }
+    }
+
     // ------------------------------------------------------------ open
     function open(which) {
         if (which) tab = which;
@@ -796,12 +816,11 @@
             { group: 'Data', icon: 'pencil', title: 'Rename or merge a node', keywords: 'alias', run: () => open('nodes') },
             { group: 'Data', icon: 'clock', title: 'Data retention policy', keywords: 'prune cleanup delete old', run: () => open('retention') },
             { group: 'Data', icon: 'archive', title: 'Backups & data activity', keywords: 'journal backup', run: () => open('activity') },
-            { group: 'Data', icon: 'cloud-sun', title: 'Weather station (Ambient Weather)', subtitle: 'Data sources', keywords: 'ambient weather awn pws station source connect', run: () => open('sources') },
-            { group: 'Data', icon: 'cloud', title: 'Weather station (Weather Underground)', subtitle: 'Data sources', keywords: 'weather underground wunderground wu pws davis station source connect', run: () => open('sources') },
+            { group: 'Data', icon: 'cloud-sun', title: 'Weather stations', subtitle: 'Data sources: Ambient Weather, Weather Underground', keywords: 'ambient weather awn weather underground wunderground wu pws davis station source connect add', run: () => open('sources') },
         ]);
     }
 
-    window.DataManager = { open, tab: selectTab, _state: () => ({ overview, tab }) };
+    window.DataManager = { open, tab: selectTab, renameNode, _state: () => ({ overview, tab }) };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();
 })();

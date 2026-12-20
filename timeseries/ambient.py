@@ -7,17 +7,22 @@ The API is utils/ambient_weather.py; the UI is Charts → Data → Sources
 The config file, node naming, recording and the history job are shared with
 Weather Underground: timeseries/station_source.py.
 
-* **Config** is `config/ambient_weather.json` (gitignored; schema in
-  config/ambient_weather.json.example), written by the UI: {enabled,
-  application_key, api_key, devices: {mac: {fields: [...]}}}. No file = off.
-  The keys never leave the server (status() only says whether each is set),
-  and a blank key in an update keeps the saved one.
-* **Series**: each station is a node (default "Weather station") with its
-  MAC address as the radio id (`node_id`) and gateway "ambient-weather"; a
-  reading is `slug(node)_<sensor>_<measure>`, e.g.
-  weather_station_outdoor_temperature, "Weather station Outdoor Temperature".
-* **Which readings**: the catalog's defaults that the station reports, unless
-  the UI picked a list (devices[mac].fields). Pressure is stored in hPa (the
+* **Config**: one file per connected account, `config/sources/<id>.json`
+  (gitignored; schema in config/ambient_weather.json.example), written by
+  the UI: {type: "ambient", name?, enabled, application_key, api_key,
+  devices: {mac: {fields?: [...], node?: "…"}}}. The keys never leave the
+  server (status() only says whether each is set), and a blank key in an
+  update keeps the saved one. Every station on the account is polled (its
+  live values show in the picker), but only the readings chosen for it
+  (`fields`) are recorded: none until the user picks.
+* **Series**: each station is a node named after the station (the name set
+  on ambientweather.net, e.g. "Many Lakes WS-2000"; "Weather station" if it
+  has none) with its MAC address as the radio id (`node_id`) and gateway
+  "ambient-weather"; a reading is `slug(node)_<sensor>_<measure>`, e.g.
+  many_lakes_ws_2000_outdoor_temperature, "Many Lakes WS-2000 Outdoor
+  Temperature".
+* **Which readings**: the ones picked (devices[mac].fields); the catalog's
+  defaults are only the picker's suggestion. Pressure is stored in hPa (the
   other sensors' unit), everything else in the station's own units.
 * **Polling**: one GET /devices a minute records each station's lastData
   when it's newer than the last one recorded. Wrong keys stop polling for
@@ -30,7 +35,6 @@ Weather Underground: timeseries/station_source.py.
   Samples are idempotent (same id + time), so re-running a backfill or
   overlapping live readings changes nothing.
 """
-import threading
 from typing import Dict, List, Optional
 
 from utils import ambient_weather as awn
@@ -43,10 +47,11 @@ MAX_BACKFILL_DAYS = 365
 
 
 class AmbientSource(StationSource):
+    TYPE = 'ambient'
     GATEWAY = GATEWAY
     LABEL = 'Ambient Weather'
-    CONFIG_NAME = 'ambient_weather.json'
-    CONFIG_ENV = 'COCKPIT_AMBIENT_CONFIG'
+    STATIONS_KEY = 'devices'
+    CONNECT_HINT = 'Enter both keys: an Application key and an API key.'
     AUTH_BACKOFF_S = AUTH_BACKOFF_S
 
     def __init__(self, *a, **kw):
@@ -57,12 +62,11 @@ class AmbientSource(StationSource):
     # ------------------------------------------------------------ config
     def config(self) -> dict:
         raw, _err = self._read()
-        devices = raw.get('devices') if isinstance(raw.get('devices'), dict) else {}
         return {
             'enabled': raw.get('enabled') is True,
             'application_key': raw.get('application_key') if isinstance(raw.get('application_key'), str) else '',
             'api_key': raw.get('api_key') if isinstance(raw.get('api_key'), str) else '',
-            'devices': {m: d for m, d in devices.items() if isinstance(m, str) and isinstance(d, dict)},
+            'devices': self.station_entries(raw),
         }
 
     def keys(self, app_key=None, api_key=None):
@@ -87,23 +91,30 @@ class AmbientSource(StationSource):
     def _device_view(self, device: dict, cfg: dict) -> dict:
         mac = device['macAddress']
         last = device.get('lastData') if isinstance(device.get('lastData'), dict) else {}
-        node = self.node_for(mac)
+        external = self._db().list_external_timeseries()
+        node = self.node_for(mac, external)
         recording = self.fields_for(mac, last, cfg)
         fields = []
         for f in awn.present_fields(last):
             fields.append({'key': f.key, 'label': f.label, 'group': f.group, 'units': f.units,
                            'value': f.value(last), 'recording': f.key in recording, 'default': f.default,
                            'series_id': self.series_id(node, f), 'description': f.description})
-        return dict(awn.device_summary(device), id=mac, node=node, fields=fields, recording=len(recording))
+        return dict(awn.device_summary(device), id=mac, node=node, fields=fields, recording=len(recording),
+                    setup=self.picked(cfg['devices'].get(mac)) is not None,
+                    node_fixed=self.has_node(mac, external))
 
     # ------------------------------------------------------------ series
+    def station_name(self, mac: str) -> Optional[str]:
+        """The name the station was given on ambientweather.net."""
+        with self._lock:
+            device = self._devices.get(mac)
+        return awn.device_summary(device)['name'] if device else None
+
     def fields_for(self, mac: str, record: dict, cfg: Optional[dict] = None) -> List[str]:
-        """The keys to record for a station: its saved pick, else the defaults it reports."""
+        """The keys to record for a station: the ones picked for it (none until the user picks)."""
         cfg = cfg or self.config()
-        picked = (cfg['devices'].get(mac) or {}).get('fields')
-        if isinstance(picked, list):
-            return [k for k in picked if k in awn.FIELDS]
-        return [f.key for f in awn.present_fields(record) if f.default]
+        picked = self.picked(cfg['devices'].get(mac))
+        return [k for k in picked if k in awn.FIELDS] if picked else []
 
     def record(self, device: dict, records: List[dict], cfg: Optional[dict] = None) -> int:
         """Store readings ({dateutc, field: value, ...}) for one station.
@@ -164,12 +175,14 @@ class AmbientSource(StationSource):
         return {'devices': self.test(body.get('application_key'), body.get('api_key'))}
 
     def update(self, body: dict) -> dict:
-        """Save a change from the UI: {enabled?, application_key?, api_key?,
-        forget?, devices?: {mac: {fields: [...] | null}}}. New keys are tried
-        first; keys Ambient Weather refuses aren't saved."""
+        """Save a change from the UI: {name?, enabled?, application_key?,
+        api_key?, forget?, devices?: {mac: {fields?: [...] | null, node?} |
+        null}}. New keys are tried first; keys Ambient Weather refuses aren't
+        saved. A station's null (or fields: null) stops recording it."""
         if not isinstance(body, dict):
             raise SourceError('Expected a JSON object')
         cfg = self._editable()
+        self._apply_name(cfg, body)
         if body.get('forget'):
             cfg.pop('application_key', None)
             cfg.pop('api_key', None)
@@ -198,17 +211,15 @@ class AmbientSource(StationSource):
             devs = body['devices']
             if not isinstance(devs, dict):
                 raise SourceError('devices must be an object')
-            saved = dict(cfg.get('devices') or {})
+            saved = self.station_entries(cfg)
             for mac, d in devs.items():
-                if not isinstance(mac, str) or not isinstance(d, dict):
+                if not isinstance(mac, str) or not (d is None or isinstance(d, dict)):
                     raise SourceError('devices must map a station to its settings')
-                fields = d.get('fields')
-                if fields is None:
+                entry = {} if d is None else self._apply_station(saved.get(mac) or {}, mac, d, awn.FIELDS)
+                if entry:
+                    saved[mac] = entry
+                else:
                     saved.pop(mac, None)
-                    continue
-                if not isinstance(fields, list) or any(k not in awn.FIELDS for k in fields):
-                    raise SourceError('Unknown reading in fields')
-                saved[mac] = dict(saved.get(mac) or {}, fields=list(dict.fromkeys(fields)))
             cfg['devices'] = saved
         self._write(cfg)
         if not cfg.get('enabled'):
@@ -231,6 +242,9 @@ class AmbientSource(StationSource):
             devices = list(self._devices.values())
         if not devices:
             raise SourceError('No station yet: wait for the first reading.', 409)
+        devices = [d for d in devices if self.fields_for(d['macAddress'], {}, cfg)]
+        if not devices:
+            raise SourceError('Choose the readings to record first.', 409)
         return devices
 
     def _history_station(self, index: int, device: dict, days: int):
@@ -262,24 +276,3 @@ class AmbientSource(StationSource):
             lambda: awn.device_history(cfg['application_key'], cfg['api_key'], mac, end_ms=end_ms),
             awn.AmbientError) or []
 
-
-_source: Optional[AmbientSource] = None
-_source_lock = threading.Lock()
-
-
-def get_source() -> AmbientSource:
-    global _source
-    with _source_lock:
-        if _source is None:
-            from timeseries.routes import get_timeseries_db
-            _source = AmbientSource(get_timeseries_db)
-        return _source
-
-
-def set_source(src: Optional[AmbientSource]):
-    global _source
-    _source = src
-
-
-def start_ambient():
-    get_source().start()

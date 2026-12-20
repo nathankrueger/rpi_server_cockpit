@@ -116,18 +116,29 @@ def fake(monkeypatch):
 
 @pytest.fixture
 def source(fake, timeseries_env, tmp_path):
-    """(AmbientSource on a temp config + temp DB, db, client with the routes)."""
-    from timeseries import ambient
+    """(AmbientSource "ambient" on a temp config + temp DB, listed in a temp
+    source list so the routes reach it; db; client with the routes)."""
+    from timeseries import ambient, sources
     client, db = timeseries_env
-    src = ambient.AmbientSource(lambda: db, config_path=str(tmp_path / 'ambient.json'))
+    reg = sources.SourceRegistry(lambda: db, directory=str(tmp_path / 'sources'))
+    os.makedirs(reg.directory)
+    src = ambient.AmbientSource(lambda: db, reg._path('ambient'), source_id='ambient')
     src.sleep = lambda s: None
-    ambient.set_source(src)
+    reg._sources['ambient'] = src
+    sources.set_registry(reg)
     yield src, db, client
-    ambient.set_source(None)
+    sources.set_registry(None)
 
 
-def _connect(src):
-    return src.update({'application_key': APP, 'api_key': API})
+SUGGESTED = [f.key for f in awn.CATALOG if f.default]     # what the picker ticks to start with
+
+
+def _connect(src, pick=True):
+    """Keys, and (unless pick=False) the picker's suggested readings for the station."""
+    body = {'application_key': APP, 'api_key': API}
+    if pick:
+        body['devices'] = {MAC: {'fields': SUGGESTED}}
+    return src.update(body)
 
 
 def _no_secrets(text, fake=None):
@@ -291,20 +302,20 @@ def test_a_poll_records_the_default_readings_as_a_node(source, fake):
     _connect(src)
     assert src.poll_once() == 60
     meta = {m['id']: m for m in db.list_external_timeseries()}
-    t = meta['weather_station_outdoor_temperature']
-    assert t['name'] == 'Weather station Outdoor Temperature' and t['units'] == '°F'
+    t = meta['kalispell_pws_outdoor_temperature']
+    assert t['name'] == 'Kalispell PWS Outdoor Temperature' and t['units'] == '°F'
     assert t['category'] == 'Weather' and t['gateway'] == 'ambient-weather'
-    assert t['node'] == 'Weather station' and t['node_id'] == MAC
-    assert t['tags'][:2] == ['Weather station', 'ambient weather']
-    assert meta['weather_station_baro_pressure']['units'] == 'hPa'
-    assert db.query_latest('weather_station_baro_pressure', 1)[0]['value'] == 1013.21
-    assert db.query_latest('weather_station_indoor_temperature', 1)[0]['value'] == 68.9
-    assert db.query_latest('weather_station_outdoor_temperature', 1)[0]['timestamp'] == NOW_MS / 1000
+    assert t['node'] == 'Kalispell PWS' and t['node_id'] == MAC
+    assert t['tags'][:2] == ['Kalispell PWS', 'ambient weather']
+    assert meta['kalispell_pws_baro_pressure']['units'] == 'hPa'
+    assert db.query_latest('kalispell_pws_baro_pressure', 1)[0]['value'] == 1013.21
+    assert db.query_latest('kalispell_pws_indoor_temperature', 1)[0]['value'] == 68.9
+    assert db.query_latest('kalispell_pws_outdoor_temperature', 1)[0]['timestamp'] == NOW_MS / 1000
     # off by default: batteries, weekly rain, absolute pressure
-    for sid in ('weather_station_battery_outdoor', 'weather_station_rain_week', 'weather_station_baro_absolute'):
+    for sid in ('kalispell_pws_battery_outdoor', 'kalispell_pws_rain_week', 'kalispell_pws_baro_absolute'):
         assert sid not in meta
     # nothing the station doesn't report
-    assert 'weather_station_air_pm25' not in meta
+    assert 'kalispell_pws_air_pm25' not in meta
 
 
 def test_an_unchanged_reading_is_not_written_again(source, fake, monkeypatch):
@@ -319,7 +330,7 @@ def test_an_unchanged_reading_is_not_written_again(source, fake, monkeypatch):
     fake.devices = [device(last=reading(NOW_MS + 60_000, tempf=42.0))]
     src.poll_once()
     assert len(calls) == 1
-    assert db.query_latest('weather_station_outdoor_temperature', 1)[0]['value'] == 42.0
+    assert db.query_latest('kalispell_pws_outdoor_temperature', 1)[0]['value'] == 42.0
 
 
 def test_picked_readings_replace_the_defaults(source, fake):
@@ -336,7 +347,7 @@ def test_picked_readings_replace_the_defaults(source, fake):
     assert rec['tempf'] and rec['battout'] and not rec['humidity']
     assert dev['recording'] == 2
     ids = {m['id'] for m in db.list_external_timeseries()}
-    assert ids == {'weather_station_outdoor_temperature', 'weather_station_battery_outdoor'}
+    assert ids == {'kalispell_pws_outdoor_temperature', 'kalispell_pws_battery_outdoor'}
     with pytest.raises(SourceError):
         src.update({'devices': {MAC: {'fields': ['tempf', 'rm -rf']}}})
     src.update({'devices': {MAC: {'fields': None}}})
@@ -351,10 +362,10 @@ def test_status_lists_the_station_and_its_readings(source, fake):
     assert st['state'] == 'ok'
     dev = st['devices'][0]
     assert dev['mac'] == MAC and dev['name'] == 'Kalispell PWS' and dev['location'] == 'Kalispell'
-    assert dev['node'] == 'Weather station'
+    assert dev['node'] == 'Kalispell PWS'
     f = {x['key']: x for x in dev['fields']}
     assert f['baromrelin']['value'] == 1013.21 and f['baromrelin']['units'] == 'hPa'
-    assert f['tempf']['series_id'] == 'weather_station_outdoor_temperature'
+    assert f['tempf']['series_id'] == 'kalispell_pws_outdoor_temperature'
     assert f['battout']['recording'] is False and f['battout']['default'] is False
     assert 'Secret' not in json.dumps(st)
     _no_secrets(json.dumps(st))
@@ -362,12 +373,12 @@ def test_status_lists_the_station_and_its_readings(source, fake):
 
 def test_a_taken_name_gets_a_number(source, fake):
     src, db, _c = source
-    db.register_external_timeseries('weather_station_bme_temperature', 'Weather station Temperature', '°F',
-                                    tags=['Weather station', 'bme', 'lora'], node='Weather station', node_id='ab01-3')
+    db.register_external_timeseries('kalispell_pws_bme_temperature', 'Kalispell PWS Temperature', '°F',
+                                    tags=['Kalispell PWS', 'bme', 'lora'], node='Kalispell PWS', node_id='ab01-3')
     _connect(src)
     src.poll_once()
     ids = {m['id'] for m in db.list_external_timeseries()}
-    assert 'weather_station_2_outdoor_temperature' in ids
+    assert 'kalispell_pws_2_outdoor_temperature' in ids
 
 
 def test_a_rename_in_the_data_dialog_is_followed(source, fake, tmp_path):
@@ -376,7 +387,7 @@ def test_a_rename_in_the_data_dialog_is_followed(source, fake, tmp_path):
     _connect(src)
     src.poll_once()
     m = Maintenance(db.db_path, str(tmp_path / 'j.jsonl'), str(tmp_path / 'b.db'))
-    plan = m.plan_rename('Weather station', 'Backyard')
+    plan = m.plan_rename('Kalispell PWS', 'Backyard')
     assert not plan['problems']
     m.execute_rename(plan, 'op1')
     fake.devices = [device(last=reading(NOW_MS + 60_000, tempf=43.5))]
@@ -397,7 +408,7 @@ def test_a_deleted_node_registers_again(source, fake):
         db.delete_external_timeseries(x['id'])
     fake.devices = [device(last=reading(NOW_MS + 60_000))]
     src.poll_once()
-    assert 'weather_station_outdoor_temperature' in {x['id'] for x in db.list_external_timeseries()}
+    assert 'kalispell_pws_outdoor_temperature' in {x['id'] for x in db.list_external_timeseries()}
 
 
 @pytest.mark.parametrize('answer, delay, state', [
@@ -468,7 +479,7 @@ def test_history_pages_back_by_the_oldest_record(source, fake):
     ends = [int(q['endDate']) for q in hist]
     assert ends == sorted(ends, reverse=True) and len(set(ends)) == len(ends)
     assert len(hist) == 3      # 288 + 288 records, then one past the 2-day mark
-    rows = db.query_range('weather_station_outdoor_temperature', 0, NOW_MS / 1000 + 1)
+    rows = db.query_range('kalispell_pws_outdoor_temperature', 0, NOW_MS / 1000 + 1)
     times = [r['timestamp'] for r in rows]
     assert len(times) == len(set(times)) == 2 * 288 + 1     # every 5 min for 2 days, both ends
     assert min(times) == (NOW_MS - 2 * 86400_000) / 1000
@@ -486,7 +497,7 @@ def test_thirty_minute_history_takes_fewer_requests(source, fake):
     assert b['error'] is None and b['done'] == 7
     hist = [q for p, q, _h in fake.requests if p.startswith('/v1/devices/')]
     assert len(hist) == 2      # 288 × 30 min = 6 days a request
-    rows = db.query_range('weather_station_outdoor_temperature', 0, NOW_MS / 1000 + 1)
+    rows = db.query_range('kalispell_pws_outdoor_temperature', 0, NOW_MS / 1000 + 1)
     assert len(rows) == 7 * 48 + 1
 
 
@@ -562,7 +573,11 @@ def test_routes(source, fake):
     src.poll_once()
     r = client.get('/api/sources/ambient')
     _no_secrets(r.get_data(as_text=True))
-    assert r.get_json()['devices'][0]['node'] == 'Weather station'
+    assert r.get_json()['devices'][0]['node'] == 'Kalispell PWS'          # the station's own name
+    r = client.post('/api/sources/ambient/backfill', json={'days': 1})
+    assert r.status_code == 409 and 'Choose the readings' in r.get_json()['error']
+    r = client.put('/api/sources/ambient', json={'devices': {MAC: {'fields': ['tempf']}}})
+    assert r.status_code == 200 and r.get_json()['devices'][0]['setup']
     r = client.post('/api/sources/ambient/backfill', json={'days': 'lots'})
     assert r.status_code == 400
     r = client.post('/api/sources/ambient/backfill', json={'days': 1})

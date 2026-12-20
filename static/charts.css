@@ -2936,6 +2936,116 @@ button.series-pill-formula:focus-visible {
     max-width: 320px;
 }
 
+.source-list,
+.source-add-types {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.source-list:empty {
+    display: none;
+}
+
+.source-add-types {
+    margin-top: 14px;
+}
+
+.source-add-title {
+    margin: 4px 0 -4px;
+    font-size: 11px;
+    font-weight: 620;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+}
+
+.source-head > .source-title {
+    flex: 1 1 auto;
+}
+
+.source-head > .spacer {
+    flex: 0 1 0;
+}
+
+.source-title-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.source-title-row .ret-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.source-rename {
+    flex: 0 0 auto;
+    color: var(--text-3);
+    opacity: 0.7;
+}
+
+.source-rename:hover,
+.source-rename:focus-visible {
+    color: var(--text);
+    opacity: 1;
+}
+
+.source-title.is-renaming .field-inline {
+    flex-wrap: wrap;
+}
+
+.source-name-input {
+    flex: 1 1 180px;
+    max-width: 280px;
+}
+
+.station.is-new {
+    border-color: rgba(var(--accent-rgb), 0.45);
+    box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.12) inset;
+}
+
+.station-intro {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.station-intro > .icon {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    color: var(--accent);
+}
+
+.station-name-field {
+    max-width: 420px;
+}
+
+.station-name-preview {
+    margin-top: 2px;
+}
+
+.station-name-preview.is-bad {
+    color: var(--bad);
+}
+
+.station-quick {
+    display: flex;
+    gap: 2px;
+}
+
+.station-setup-actions {
+    flex-wrap: wrap;
+}
+
 @media (max-width: 520px) {
     .source-head > .icon-chip,
     .source-title .hint {

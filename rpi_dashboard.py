@@ -108,13 +108,11 @@ from timeseries.data_jobs import start_data_maintenance  # noqa: E402
 from timeseries.data_routes import get_runner  # noqa: E402
 start_data_maintenance(get_runner())
 
-# Weather stations: Ambient Weather Network and Weather Underground readings
-# as chart series (timeseries/ambient.py, timeseries/wunderground.py; each off
-# until Charts → Data → Sources is given keys, kept in gitignored config files)
-from timeseries.ambient import start_ambient  # noqa: E402
-from timeseries.wunderground import start_wunderground  # noqa: E402
-start_ambient()
-start_wunderground()
+# Weather stations: any number of Ambient Weather Network / Weather Underground
+# sources whose readings are chart series (timeseries/sources.py; none until
+# Charts → Data → Sources connects one, kept in gitignored config/sources/)
+from timeseries.sources import start_sources  # noqa: E402
+start_sources()
 
 # Notifications: delivery (ntfy, ...), threshold alerts on chart data, and the
 # host-rebooted-unexpectedly check (notify/; config/notifications.json)

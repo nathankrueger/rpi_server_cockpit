@@ -125,18 +125,25 @@ def fake(monkeypatch):
 
 @pytest.fixture
 def source(fake, timeseries_env, tmp_path):
-    from timeseries import wunderground
+    from timeseries import sources, wunderground
     client, db = timeseries_env
-    src = wunderground.WundergroundSource(lambda: db, config_path=str(tmp_path / 'wu.json'))
+    reg = sources.SourceRegistry(lambda: db, directory=str(tmp_path / 'sources'))
+    os.makedirs(reg.directory)
+    src = wunderground.WundergroundSource(lambda: db, reg._path('wunderground'), source_id='wunderground')
     src.sleep = lambda s: None
     src.clock = lambda: NOW
-    wunderground.set_source(src)
+    reg._sources['wunderground'] = src
+    sources.set_registry(reg)
     yield src, db, client
-    wunderground.set_source(None)
+    sources.set_registry(None)
 
 
-def _connect(src, sid='kmtdad123'):
-    return src.update({'api_key': KEY, 'stations': {sid: {}}})
+SUGGESTED = [f.key for f in wu.CATALOG if f.default]      # what the picker ticks to start with
+
+
+def _connect(src, sid='kmtdad123', pick=True):
+    """Key + station, and (unless pick=False) the picker's suggested readings for it."""
+    return src.update({'api_key': KEY, 'stations': {sid: {'fields': SUGGESTED} if pick else {}}})
 
 
 def _no_secrets(text):
@@ -239,7 +246,8 @@ def test_connecting_checks_the_key_against_the_station(source, fake):
     assert st['configured'] and st['enabled'] and st['stations'] == [SID]      # id normalized
     _no_secrets(json.dumps(st))
     assert stat.S_IMODE(os.stat(src.config_path).st_mode) == 0o600
-    assert json.load(open(src.config_path)) == {'api_key': KEY, 'enabled': True, 'stations': {SID: {}}}
+    assert json.load(open(src.config_path)) == {'type': 'wunderground', 'api_key': KEY, 'enabled': True,
+                                                'stations': {SID: {'fields': SUGGESTED}}}
 
 
 def test_refusals_save_nothing(source, fake):
@@ -264,15 +272,15 @@ def test_a_poll_records_the_station_as_a_node(source, fake):
     _connect(src)
     assert src.poll_once() == 120
     meta = {m['id']: m for m in db.list_external_timeseries()}
-    t = meta['weather_station_outdoor_temperature']
-    assert t['name'] == 'Weather station Outdoor Temperature' and t['units'] == '°F'
-    assert (t['gateway'], t['node'], t['node_id'], t['category']) == ('wunderground', 'Weather station', SID, 'Weather')
-    assert db.query_latest('weather_station_baro_pressure', 1)[0]['value'] == 1013.21
-    assert db.query_latest('weather_station_outdoor_temperature', 1)[0]['timestamp'] == NOW
-    assert 'weather_station_outdoor_wind_chill' not in meta     # off by default
+    t = meta['kmtdad123_outdoor_temperature']
+    assert t['name'] == 'KMTDAD123 Outdoor Temperature' and t['units'] == '°F'      # named after the station
+    assert (t['gateway'], t['node'], t['node_id'], t['category']) == ('wunderground', SID, SID, 'Weather')
+    assert db.query_latest('kmtdad123_baro_pressure', 1)[0]['value'] == 1013.21
+    assert db.query_latest('kmtdad123_outdoor_temperature', 1)[0]['timestamp'] == NOW
+    assert 'kmtdad123_outdoor_wind_chill' not in meta     # off by default
     dev = src.status()['devices'][0]
     assert (dev['id'], dev['name'], dev['software'], dev['node'], dev['missing']) == \
-        (SID, 'Ashley Lake Rd', 'WeatherLink Live 1.0', 'Weather station', False)
+        (SID, 'Ashley Lake Rd', 'WeatherLink Live 1.0', SID, False)
     assert {f['key']: f['recording'] for f in dev['fields']}['windChill'] is False
 
 
@@ -287,7 +295,7 @@ def test_unchanged_readings_are_not_rewritten(source, fake, monkeypatch):
     assert calls == []
     fake.stations[SID]['current'] = obs(NOW + 120, temp=26.0)
     src.poll_once()
-    assert len(calls) == 1 and db.query_latest('weather_station_outdoor_temperature', 1)[0]['value'] == 26.0
+    assert len(calls) == 1 and db.query_latest('kmtdad123_outdoor_temperature', 1)[0]['value'] == 26.0
 
 
 def test_a_quiet_station_is_marked_not_an_error(source, fake):
@@ -322,7 +330,7 @@ def test_picks_stations_and_their_limit(source, fake):
     src.update({'stations': {SID: {'fields': ['temp', 'windChill']}}})
     src.poll_once()
     assert {m['id'] for m in db.list_external_timeseries()} == {
-        'weather_station_outdoor_temperature', 'weather_station_outdoor_wind_chill'}
+        'kmtdad123_outdoor_temperature', 'kmtdad123_outdoor_wind_chill'}
     with pytest.raises(SourceError):
         src.update({'stations': {SID: {'fields': ['temp', 'bogus']}}})
     for n in range(3):
@@ -344,14 +352,58 @@ def test_picks_stations_and_their_limit(source, fake):
     assert not st['enabled']
 
 
-def test_beside_an_ambient_weather_station_it_gets_its_own_node(source, fake):
+def test_a_name_taken_in_id_form_gets_a_number(source, fake):
     src, db, _c = source
-    db.register_external_timeseries('weather_station_outdoor_temperature', 'Weather station Outdoor Temperature',
-                                    '°F', tags=['Weather station'], gateway='ambient-weather',
-                                    node='Weather station', node_id='C8:C9:A3:16:AB:24')
+    # "kmtdad-123" isn't "KMTDAD123", but both would be kmtdad123_… ids
+    db.register_external_timeseries('kmtdad_123_outdoor_temperature', 'kmtdad-123 Outdoor Temperature',
+                                    '°F', tags=['kmtdad-123'], gateway='ambient-weather',
+                                    node='kmtdad-123', node_id='C8:C9:A3:16:AB:24')
+    db.register_external_timeseries('kmtdad123_bme_temperature', 'kmtdad123 Temperature', '°F',
+                                    tags=['kmtdad123'], node='kmtdad123', node_id='ab01-3')
     _connect(src)
     src.poll_once()
-    assert 'weather_station_2_outdoor_temperature' in {m['id'] for m in db.list_external_timeseries()}
+    assert 'kmtdad123_2_outdoor_temperature' in {m['id'] for m in db.list_external_timeseries()}
+    assert src.status()['devices'][0]['node'] == 'KMTDAD123 2'
+
+
+def test_nothing_is_recorded_until_readings_are_picked(source, fake):
+    from timeseries.station_source import SourceError
+    src, db, _c = source
+    st = _connect(src, pick=False)
+    src.poll_once()
+    dev = src.status()['devices'][0]
+    assert not dev['setup'] and dev['recording'] == 0 and not dev['node_fixed']
+    assert dev['node'] == SID and dev['fields'] and not any(f['recording'] for f in dev['fields'])
+    assert {f['key'] for f in dev['fields'] if f['default']} >= {'temp', 'humidity'}     # the suggestions
+    assert db.list_external_timeseries() == []
+    with pytest.raises(SourceError) as e:
+        src.start_backfill(1)
+    assert 'Choose the readings' in str(e.value)
+    with pytest.raises(SourceError) as e:                    # names follow the node rules
+        src.update({'stations': {SID: {'fields': ['temp'], 'node': 'Dad’s place!'}}})
+    assert 'letters, digits' in str(e.value)
+    st = src.update({'stations': {SID: {'fields': ['temp'], 'node': '  Dads   place '}}})
+    assert st['devices'][0]['node'] == 'Dads place' and st['devices'][0]['setup']
+    src.poll_once()
+    assert [m['id'] for m in db.list_external_timeseries()] == ['dads_place_outdoor_temperature']
+    assert src.status()['devices'][0]['node_fixed']
+    with pytest.raises(SourceError) as e:                    # its series exist: renaming moves them
+        src.update({'stations': {SID: {'node': 'Elsewhere'}}})
+    assert 'rename it under Nodes' in str(e.value)
+    st = src.update({'stations': {SID: {'fields': None}}})   # stop recording it
+    assert not st['devices'][0]['setup'] and st['devices'][0]['recording'] == 0
+
+
+def test_a_custom_name_that_is_another_nodes_is_refused(source, fake):
+    from timeseries.station_source import SourceError
+    src, db, _c = source
+    db.register_external_timeseries('shop_bme_temperature', 'Shop Temperature', '°F',
+                                    tags=['Shop'], node='Shop', node_id='ab01-4')
+    _connect(src, pick=False)
+    with pytest.raises(SourceError) as e:
+        src.update({'stations': {SID: {'fields': ['temp'], 'node': 'shop'}}})
+    assert 'already a node' in str(e.value)
+    assert 'fields' not in json.load(open(src.config_path))['stations'][SID]   # nothing saved
 
 
 def test_forget_and_pause(source, fake):
@@ -363,7 +415,7 @@ def test_forget_and_pause(source, fake):
     assert src.poll_once() is None and len(fake.requests) == n
     st = src.update({'forget': True})
     saved = json.load(open(src.config_path))
-    assert 'api_key' not in saved and saved['stations'] == {SID: {}} and not st['configured']
+    assert 'api_key' not in saved and saved['stations'] == {SID: {'fields': SUGGESTED}} and not st['configured']
 
 
 # ------------------------------------------------------------------ history
@@ -392,10 +444,10 @@ def test_history_today_then_one_request_per_day(source, fake):
     paths = [(p, q.get('date')) for p, q, _h in fake.requests if p != '/v2/pws/observations/current']
     assert paths == [('/v2/pws/observations/all/1day', None), ('/v2/pws/history/all', local_date(1)),
                      ('/v2/pws/history/all', local_date(2))]
-    rows = db.query_range('weather_station_outdoor_temperature', 0, NOW + 1)
+    rows = db.query_range('kmtdad123_outdoor_temperature', 0, NOW + 1)
     assert len(rows) == 5 + 12 + 12 + 1                      # today's 5, two past days, the live reading
     assert {r['value'] for r in rows} == {25.0, 11.0, 12.0, 27.4}
-    gust = db.query_range('weather_station_wind_gust', NOW - 2 * 86400 - 4000, NOW - 2 * 86400 + 1)
+    gust = db.query_range('kmtdad123_wind_gust', NOW - 2 * 86400 - 4000, NOW - 2 * 86400 + 1)
     assert gust and gust[0]['value'] == 11                    # windgustHigh
 
 
@@ -441,6 +493,10 @@ def test_routes(source, fake):
     _no_secrets(r.get_data(as_text=True))
     src.poll_once()
     _no_secrets(client.get('/api/sources/wunderground').get_data(as_text=True))
+    r = client.post('/api/sources/wunderground/backfill', json={'days': 1})
+    assert r.status_code == 409 and 'Choose the readings' in r.get_json()['error']
+    r = client.put('/api/sources/wunderground', json={'stations': {SID: {'fields': ['temp']}}})
+    assert r.status_code == 200 and r.get_json()['devices'][0]['setup']
     r = client.post('/api/sources/wunderground/backfill', json={'days': 1})
     assert r.status_code == 200
     _wait(src)

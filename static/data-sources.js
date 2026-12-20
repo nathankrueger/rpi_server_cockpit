@@ -1,75 +1,80 @@
 /**
- * Charts → Data → Sources (window.DataSources): weather-station services
- * whose readings are recorded as series. One card per source in SOURCES:
- * Ambient Weather Network (/api/sources/ambient) and Weather Underground
- * (/api/sources/wunderground), both served by timeseries/source_routes.py.
+ * Charts → Data → Sources (window.DataSources): weather-station sources whose
+ * readings are recorded as series, any number of each type: Ambient Weather
+ * (an account's two keys; every station on it) and Weather Underground (a
+ * key and up to 4 station IDs). Backend: timeseries/sources.py, routes in
+ * timeseries/source_routes.py (/api/sources).
  *
- * data-manager.js owns the dialog and its tabs: it calls render(el) when the
- * Sources tab shows (again: a refetch) and stop() when it hides or the dialog
- * closes. Each source has its own state, card and poll (10 s; 1.5 s while
- * its history job runs). A poll that changes only values (a new reading, a
- * history job's progress) patches them in place; a card is rebuilt only when
- * its own structure changes, so a poll never wipes a half-typed key, in its
- * card or the other. A source that isn't connected is one line with a
- * Connect button until it's clicked. The keys never come back from the
- * server: it only says whether each is set.
+ * data-manager.js owns the dialog: it calls render(el) when the Sources tab
+ * shows (again: a refetch) and stop() when it hides or the dialog closes.
+ * One poll (GET /api/sources: 10 s, 1.5 s while a history job runs) feeds
+ * every card; each card has its own state and is rebuilt only when its own
+ * structure changes (a new reading, a job's progress are patched in place),
+ * so a poll never wipes a half-typed key or name, in its card or another.
+ *
+ * A station records nothing until its readings are chosen: it shows its live
+ * values with the suggested ones ticked and the name its series will have
+ * (the station's own: editable until its series exist; after that Rename
+ * goes to the Data dialog's rename, which moves them), and "Record N
+ * readings" saves the pick. The keys never come back from the server: it
+ * only says whether each is set.
  */
 (function () {
     'use strict';
 
     const C = window.Cockpit;
     const { h, icon } = C;
+    const API = '/api/sources';
     const POLL_MS = 10000;
     const POLL_FAST_MS = 1500;
     const DAY_CHOICES = [[1, '1 day'], [7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '1 year']];
     const GROUP_ORDER = ['Outdoor', 'Indoor', 'Wind', 'Rain', 'Pressure', 'Sun', 'Air quality', 'Lightning',
         'Extra sensors', 'Soil', 'Leak', 'Battery'];
     const TIGHT_UNITS = new Set(['°F', '°', '%']);
+    const NODE_RE = /^[A-Za-z0-9 _-]{1,32}$/;
 
-    const SOURCES = [
-        {
-            key: 'ambient', prefix: 'awn', api: '/api/sources/ambient', icon: 'cloud-sun',
-            title: 'Ambient Weather Network',
-            sub: 'A weather station’s readings, every minute, from ambientweather.net.',
-            site: 'ambientweather.net',
+    const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer', text });
+    const TYPES = {
+        ambient: {
+            prefix: 'awn', icon: 'cloud-sun', label: 'Ambient Weather',
+            sub: 'An Ambient Weather account’s stations, every minute.',
+            site: 'ambientweather.net', accountUrl: 'https://ambientweather.net/account',
             keyFields: [['application_key', 'Application key'], ['api_key', 'API key']],
-            picks: 'devices',
-            steps: (link) => [
-                h('li', 'Sign in to ', link('your ambientweather.net account page'), '.'),
+            stationsKey: 'devices', removeLabel: 'Stop recording', removeIcon: 'pause',
+            steps: (url) => [
+                h('li', 'Sign in to ', link(url, 'your ambientweather.net account page'), '.'),
                 h('li', { text: 'Under API Keys, create an API key, and an Application key (any description will do).' }),
                 h('li', { text: 'Paste both here. They stay on this server; only the readings reach your browser.' })],
-            historyHint: 'Ambient Weather keeps your station’s past readings (5-minute steps, 30-minute for older ones). Fetching again is harmless: nothing is doubled. A year takes a few minutes.',
+            historyHint: 'Ambient Weather keeps your stations’ past readings (5-minute steps, 30-minute for older ones). Fetching again is harmless: nothing is doubled. A year takes a few minutes.',
         },
-        {
-            key: 'wunderground', prefix: 'wu', api: '/api/sources/wunderground', icon: 'cloud',
-            title: 'Weather Underground',
-            sub: 'Your own station’s readings from wunderground.com, every couple of minutes.',
-            site: 'wunderground.com',
-            keyFields: [['api_key', 'API key']],
-            stationField: true,
-            picks: 'stations',
-            steps: (link) => [
-                h('li', 'Sign in to wunderground.com and open ', link('your API keys page'), '; generate a key if there isn’t one. Keys are for members whose station uploads to Weather Underground.'),
+        wunderground: {
+            prefix: 'wu', icon: 'cloud', label: 'Weather Underground',
+            sub: 'Your own stations on wunderground.com, every couple of minutes.',
+            site: 'wunderground.com', accountUrl: 'https://www.wunderground.com/member/api-keys',
+            keyFields: [['api_key', 'API key']], stationField: true,
+            stationsKey: 'stations', removeLabel: 'Remove', removeIcon: 'x',
+            steps: (url) => [
+                h('li', 'Sign in to wunderground.com and open ', link(url, 'your API keys page'), '; generate a key if there isn’t one. Keys are for members whose station uploads to Weather Underground.'),
                 h('li', { text: 'Your station ID is on your station’s page and under My Devices (e.g. KMTKALIS335).' }),
                 h('li', { text: 'Enter both here. The key stays on this server; only the readings reach your browser.' })],
-            historyHint: 'Weather Underground keeps your station’s past readings at its own interval (usually 5 minutes), one request per day. Fetching again is harmless: nothing is doubled. A year takes about 15 minutes.',
+            historyHint: 'Weather Underground keeps your stations’ past readings at their own interval (usually 5 minutes), one request per day. Fetching again is harmless: nothing is doubled. A year takes about 15 minutes.',
         },
-    ];
+    };
 
-    let host = null;       // the element drawn into (#data-body) while the tab shows
-    const state = {};      // source key -> its state
-    SOURCES.forEach(src => {
-        state[src.key] = {
-            src, el: null, st: null, editing: false, draft: {}, busy: null, formError: null,
-            adding: false, addDraft: '', addError: null, days: 30, timer: null, seq: 0, sig: '',
-            patchers: [], saveTimer: null, wasRunning: false,
-        };
-    });
-    const all = () => SOURCES.map(src => state[src.key]);
+    let host = null;            // the element drawn into (#data-body) while the tab shows
+    let listEl = null;
+    let addEl = null;
+    let list = null;            // the last GET /api/sources: {types, sources}
+    let timer = null;
+    let seq = 0;
+    let adding = null;          // a new source's form: {type, draft, busy, error}
+    let addSig = '';
+    const cards = new Map();    // source id -> its card's state
 
     const send = (method, url, body) => C.fetchJSON(url, {
-        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+        method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
     }, 30000);
+    const urlOf = (c) => `${API}/${encodeURIComponent(c.id)}`;
 
     // ------------------------------------------------------------ format
     function fmtValue(f) {
@@ -80,104 +85,145 @@
     }
     const ago = (t) => (t ? C.formatAgo(t * 1000) : 'never');
     const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+    const callout = (tone, iconName, ...children) => h(`div.callout.${tone}`, icon(iconName), h('span', ...children));
+
+    function titleOf(st) {
+        if (st.name) return st.name;
+        // numbered only among the unnamed ones of its type: "Cabin" and "Ambient Weather", not "Ambient Weather 1"
+        const same = (list ? list.sources : []).filter(s => s.type === st.type && (!s.name || s.id === st.id));
+        const label = TYPES[st.type] ? TYPES[st.type].label : st.label;
+        return same.length > 1 ? `${label} ${same.findIndex(s => s.id === st.id) + 1}` : label;
+    }
 
     // ------------------------------------------------------------ lifecycle
     function render(el) {
-        if (host === el && el.querySelector('.source-slot')) {
+        if (host === el && el.querySelector('.source-list')) {
             refresh();               // shown again / the dialog's refresh button
             return;
         }
         host = el;
-        C.clear(el).append(h('p.data-intro', { text: 'Readings from weather-station services, recorded as series like any sensor’s: chart them, use them in formulas and alerts, and rename or merge the node under Nodes.' }));
-        all().forEach(s => {
-            s.el = h('div.source-slot', { dataset: { source: s.src.key } });
-            s.sig = '';
-            el.appendChild(s.el);
-            if (s.st) draw(s, true);
-            else s.el.appendChild(h('div.skeleton', { style: { height: '72px' } }));
-        });
+        listEl = h('div.source-list');
+        addEl = h('div.source-add-types');
+        addSig = '';
+        C.clear(el).append(
+            h('p.data-intro', { text: 'Readings from weather-station services, recorded as series like any sensor’s: chart them, use them in formulas and alerts. Connect as many as you like; nothing is recorded until you choose which readings.' }),
+            listEl, addEl);
+        cards.forEach(c => { c.el = null; c.sig = ''; });
+        if (list) drawAll();
+        else listEl.appendChild(h('div.skeleton', { style: { height: '72px' } }));
         refresh();
     }
 
     function stop() {
         host = null;
-        all().forEach(s => { s.seq++; clearTimeout(s.timer); });
+        seq++;
+        clearTimeout(timer);
     }
 
-    function refresh() {
-        return Promise.all(all().map(refreshOne));
-    }
-
-    async function refreshOne(s) {
-        const my = ++s.seq;
-        clearTimeout(s.timer);
+    async function refresh() {
+        const my = ++seq;
+        clearTimeout(timer);
         try {
-            const st = await C.fetchJSON(s.src.api, { cache: 'no-store' }, 15000);
-            if (my !== s.seq || !host) return;
-            // a pick or a switch on its way would be undone by this, then redone
-            if (!s.busy && !s.saveTimer) {
-                s.st = st;
-                draw(s);
-            }
+            const res = await C.fetchJSON(API, { cache: 'no-store' }, 15000);
+            if (my !== seq || !host) return;
+            list = res;
+            drawAll();
         } catch (e) {
-            if (my !== s.seq || !host) return;
-            if (!s.st) {
-                C.clear(s.el).appendChild(h('div.callout.bad', icon('alert-triangle'),
-                    h('span', { text: `Couldn’t load ${s.src.title}: ${e.message}` })));
-            }
+            if (my !== seq || !host) return;
+            if (!list) C.clear(listEl).appendChild(callout('bad', 'alert-triangle', `Couldn’t load the sources: ${e.message}`));
         }
-        if (host && my === s.seq) schedule(s);
+        if (host && my === seq) schedule();
     }
 
-    function schedule(s, ms) {
-        clearTimeout(s.timer);
-        const running = s.st && s.st.backfill && s.st.backfill.running;
-        s.timer = setTimeout(() => refreshOne(s), ms || (running ? POLL_FAST_MS : POLL_MS));
+    function schedule(ms) {
+        clearTimeout(timer);
+        const running = list && list.sources.some(s => s.backfill && s.backfill.running);
+        timer = setTimeout(refresh, ms || (running ? POLL_FAST_MS : POLL_MS));
     }
 
-    // ------------------------------------------------------------ draw
-    function signature(s) {
-        const st = s.st;
+    function newCard(id) {
+        return {
+            id, st: null, el: null, sig: '', patchers: [], editing: false, draft: {}, busy: null, formError: null,
+            renaming: false, nameDraft: '', adding: false, addDraft: '', addError: null, days: 30,
+            saveTimer: null, wasRunning: false, setup: {},
+        };
+    }
+
+    // a card's own status changed (a save's answer): keep the list in step
+    function setStatus(c, st) {
+        c.st = st;
+        if (list) list.sources = list.sources.map(s => (s.id === st.id ? st : s));
+    }
+
+    function drawAll() {
+        if (!host || !list) return;
+        const ids = new Set(list.sources.map(s => s.id));
+        cards.forEach((c, id) => {
+            if (!ids.has(id)) {
+                if (c.el) c.el.remove();
+                cards.delete(id);
+            }
+        });
+        const skeleton = listEl.querySelector(':scope > .skeleton');
+        if (skeleton) skeleton.remove();
+        list.sources.forEach((st, i) => {
+            let c = cards.get(st.id);
+            if (!c) {
+                c = newCard(st.id);
+                cards.set(st.id, c);
+            }
+            // a pick or a switch on its way would be undone by this, then redone
+            if (!c.busy && !c.saveTimer) c.st = st;
+            else list.sources[i] = c.st;
+            if (!c.el) {
+                c.el = h('div.source-slot', { dataset: { source: st.id } });
+                c.sig = '';
+            }
+            if (listEl.children[i] !== c.el) listEl.insertBefore(c.el, listEl.children[i] || null);   // never moves one in place (focus)
+            draw(c);
+        });
+        drawAdd();
+    }
+
+    // ------------------------------------------------------------ a source's card
+    function signature(c) {
+        const st = c.st;
         return JSON.stringify([
-            st.configured, st.enabled, st.state === 'connecting', st.state === 'error' && st.error ? st.error.message : '',
-            st.config_error, s.editing, s.busy, s.formError, s.adding, s.addError, (st.stations || []).length,
-            (st.devices || []).map(d => [d.id, d.node, d.name, d.location, d.software, !!d.missing,
-                d.fields.map(f => f.key + (f.recording ? '+' : '-'))]),
+            titleOf(st), st.configured, st.enabled, st.state === 'connecting', st.state === 'error' && st.error ? st.error.message : '',
+            st.config_error, c.editing, c.busy, c.formError, c.renaming, c.adding, c.addError, (st.stations || []).length,
+            (st.devices || []).map(d => [d.id, d.node, d.name, d.location, d.software, !!d.missing, d.setup, d.node_fixed,
+                d.fields.map(f => f.key + (f.recording ? '+' : '-')), (c.setup[d.id] || {}).error || null]),
             st.backfill ? [st.backfill.running, st.backfill.error, st.backfill.finished_at] : null,
         ]);
     }
 
-    function draw(s, force) {
-        if (!host || !s.st || !s.el) return;
-        noticeHistoryEnd(s);
-        const sig = signature(s);
-        if (!force && sig === s.sig) {
-            s.patchers.forEach(p => p());
+    function draw(c, force) {
+        if (!host || !c.st || !c.el) return;
+        noticeHistoryEnd(c);
+        const sig = signature(c);
+        if (!force && sig === c.sig) {
+            c.patchers.forEach(p => p());
             return;
         }
-        s.sig = sig;
-        s.patchers = [];
-        C.clear(s.el).appendChild(card(s));
+        c.sig = sig;
+        c.patchers = [];
+        C.clear(c.el).appendChild(card(c));
     }
 
-    function noticeHistoryEnd(s) {
-        const b = s.st.backfill;
+    function noticeHistoryEnd(c) {
+        const b = c.st.backfill;
         const running = !!(b && b.running);
-        if (s.wasRunning && !running && b) {
-            if (b.error) C.toast(`${s.src.title} history: ${b.error}`, 'error', 8000);
+        if (c.wasRunning && !running && b) {
+            if (b.error) C.toast(`${titleOf(c.st)} history: ${b.error}`, 'error', 8000);
             else C.toast(`History fetched: ${plural(b.samples, 'sample', 'samples')}`, 'success', 5000);
         }
-        s.wasRunning = running;
+        c.wasRunning = running;
     }
 
-    function callout(tone, iconName, ...children) {
-        return h(`div.callout.${tone}`, icon(iconName), h('span', ...children));
-    }
-
-    function statusChip(s) {
+    function statusChip(c) {
         const chip = h('span.chip.source-state');
         const set = () => {
-            const st = s.st;
+            const st = c.st;
             const m = st.state;
             const label = m === 'ok' ? 'Live' : m === 'connecting' ? 'Connecting…' : m === 'error' ? 'Not working'
                 : st.configured ? 'Paused' : 'Not connected';
@@ -187,338 +233,598 @@
             C.clear(chip).append(h('span', { class: `dot ${tone} ${m === 'ok' || m === 'connecting' ? 'live' : ''}` }), label);
         };
         set();
-        s.patchers.push(set);
+        c.patchers.push(set);
         return chip;
     }
 
-    function card(s) {
-        const { src, st } = s;
-        const compact = !st.configured && !s.editing && !st.config_error;
+    function titleBlock(c) {
+        const st = c.st;
+        const T = TYPES[st.type];
+        if (c.renaming) {
+            const input = h('input.input.source-name-input', {
+                type: 'text', maxlength: '40', placeholder: T.label, 'aria-label': 'Name for this source', spellcheck: 'false',
+            });
+            input.value = c.nameDraft;
+            input.addEventListener('input', () => { c.nameDraft = input.value; });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); saveName(c); }
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); c.renaming = false; draw(c, true); }
+            });
+            setTimeout(() => { if (input.isConnected) { input.focus(); input.select(); } }, 0);
+            return h('div.source-title.is-renaming',
+                h('div.field-inline',
+                    input,
+                    h('button.btn.btn-sm.source-name-save', { type: 'button', disabled: !!c.busy, onclick: () => saveName(c) }, icon('check'), 'Save'),
+                    h('button.btn.btn-ghost.btn-sm', { type: 'button', onclick: () => { c.renaming = false; draw(c, true); } }, 'Cancel')),
+                h('div.hint', { text: `Blank = “${titleOf(Object.assign({}, st, { name: null }))}”` }));
+        }
+        return h('div.source-title',
+            h('div.source-title-row',
+                h('div.ret-title', { text: titleOf(st) }),
+                h('button.btn.btn-ghost.btn-icon.btn-sm.source-rename', {
+                    type: 'button', 'aria-label': 'Name this source', title: 'Name this source',
+                    onclick: () => { c.renaming = true; c.nameDraft = st.name || ''; draw(c, true); },
+                }, icon('pencil'))),
+            h('div.hint', { text: st.name ? T.label : T.sub }));
+    }
+
+    function card(c) {
+        const st = c.st;
+        const T = TYPES[st.type];
         const sw = st.configured ? h('button.switch.source-switch', {
             type: 'button', role: 'switch', 'aria-checked': st.enabled ? 'true' : 'false',
-            'aria-label': `Record ${src.title} readings`, title: st.enabled ? 'Recording' : 'Paused',
-            disabled: !!s.busy, onclick: () => setEnabled(s, !st.enabled),
+            'aria-label': `Record ${titleOf(st)} readings`, title: st.enabled ? 'Recording' : 'Paused',
+            disabled: !!c.busy, onclick: () => setEnabled(c, !st.enabled),
         }) : null;
-        const head = h('div.ret-head.source-head',
-            h('span.icon-chip.accent', icon(src.icon)),
-            h('div.source-title',
-                h('div.ret-title', { text: src.title }),
-                h('div.hint', { text: src.sub })),
-            h('span.spacer'), statusChip(s), sw,
-            compact ? h('button.btn.btn-sm.source-open', { type: 'button', onclick: () => openKeys(s) }, icon('plus'), 'Connect') : null);
-        const parts = [head];
-        const box = (...children) => h('section.ret-section.source-card', { class: compact ? 'is-compact' : '', dataset: { source: src.key } }, ...children);
+        const parts = [h('div.ret-head.source-head',
+            h('span.icon-chip.accent', icon(T.icon)), titleBlock(c),
+            h('span.spacer'), statusChip(c), sw)];
+        const box = (...children) => h('section.ret-section.source-card', { dataset: { source: st.id, type: st.type } }, ...children);
         if (st.config_error) parts.push(callout('bad', 'alert-circle', st.config_error));
-        if (compact) return box(...parts);
-        if (!st.configured || s.editing) {
-            parts.push(keysForm(s));
+        if (!st.configured || c.editing) {
+            parts.push(keysForm({
+                T, saved: st.keys || {}, draft: c.draft, busy: c.busy, error: c.formError, configured: st.configured,
+                needsStation: T.stationField && !(st.stations || []).length, accountUrl: st.account_url || T.accountUrl,
+                showSteps: !st.configured, onSubmit: () => saveKeys(c), onCancel: st.configured ? () => closeKeys(c) : null,
+            }));
+            if (!st.configured) parts.push(foot(c));
             return box(...parts);
         }
         if (st.state === 'error' && st.error) {
+            const auth = /key/i.test(st.error.code || '') || st.error.code === 'forbidden';
             parts.push(callout('bad', 'alert-circle', h('b', { text: st.error.message }), ' ',
-                h('span.subtle', { text: `Tried ${ago(st.error.at)}; trying again ${/Key|key/.test(st.error.code || '') || st.error.code === 'forbidden' ? 'when the key changes' : 'shortly'}.` })));
+                h('span.subtle', { text: `Tried ${ago(st.error.at)}; trying again ${auth ? 'when the key changes' : 'shortly'}.` })));
         }
         if (!st.enabled) {
             parts.push(h('p.hint.source-paused', { text: 'Paused: nothing is being recorded. Turn it back on to carry on; the gap can be filled in from history.' }));
         } else if (!st.devices.length) {
             parts.push(st.state === 'connecting'
-                ? h('div.source-waiting', icon('refresh', 'spin'), 'Looking for your station…')
-                : h('p.hint', { text: 'No stations on this account yet. Once yours is uploading, it shows up here.' }));
+                ? h('div.source-waiting', icon('refresh', 'spin'), 'Looking for your stations…')
+                : h('p.hint', { text: 'No stations on this account yet. Once one is uploading, it shows up here.' }));
         }
-        (st.devices || []).forEach(d => parts.push(station(s, d)));
-        if (src.stationField && st.enabled) parts.push(addStation(s));
-        if (st.enabled && st.devices.length) parts.push(history(s));
-        parts.push(h('div.source-foot',
-            h('button.btn.btn-ghost.btn-sm.source-change-keys', { type: 'button', onclick: () => openKeys(s) }, icon('pencil'), src.keyFields.length > 1 ? 'Change keys' : 'Change key'),
-            h('a.btn.btn-ghost.btn-sm', { href: st.account_url, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), src.site),
-            h('span.spacer'),
-            h('button.btn.btn-ghost.btn-sm.source-forget', { type: 'button', disabled: !!s.busy, onclick: () => forget(s) }, icon('trash'), 'Disconnect')));
-        return box(...parts);
+        (st.devices || []).forEach(d => parts.push(d.setup ? station(c, d) : setupStation(c, d)));
+        if (T.stationField && st.enabled) parts.push(addStation(c));
+        if (st.enabled && (st.devices || []).some(d => d.setup)) parts.push(history(c));
+        parts.push(foot(c));
+        return box(...parts.filter(Boolean));
     }
 
-    // ------------------------------------------------------------ keys
-    function keysForm(s) {
-        const { src, st } = s;
-        const saved = st.keys || {};
+    function foot(c) {
+        const T = TYPES[c.st.type];
+        return h('div.source-foot',
+            c.st.configured ? h('button.btn.btn-ghost.btn-sm.source-change-keys', { type: 'button', onclick: () => openKeys(c) }, icon('pencil'), T.keyFields.length > 1 ? 'Change keys' : 'Change key') : null,
+            h('a.btn.btn-ghost.btn-sm', { href: c.st.account_url || T.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('external'), T.site),
+            h('span.spacer'),
+            h('button.btn.btn-ghost.btn-sm.source-forget', { type: 'button', disabled: !!c.busy, onclick: () => removeSource(c) }, icon('trash'), 'Remove source'));
+    }
+
+    // ------------------------------------------------------------ keys (a new source, or changing them)
+    function keysForm(o) {
+        const { T, saved, draft } = o;
         const input = (name, label, opts) => {
             opts = opts || {};
             const el = h('input.input.mono', {
                 type: opts.plain ? 'text' : 'password', autocomplete: opts.plain ? 'off' : 'new-password',
                 spellcheck: 'false', autocapitalize: opts.plain ? 'characters' : 'off', maxlength: opts.plain ? '24' : '200',
-                id: `${src.prefix}-${name.replace(/_/g, '-')}`, 'aria-label': label,
+                'aria-label': label, dataset: { key: name },
                 placeholder: opts.placeholder || (saved[name] ? 'Saved; leave blank to keep it' : 'Paste it here'),
             });
-            el.value = s.draft[name] || '';
-            el.addEventListener('input', () => { s.draft[name] = el.value; });
-            el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); connect(s); } });
+            el.value = draft[name] || '';
+            el.addEventListener('input', () => { draft[name] = el.value; });
+            el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); o.onSubmit(); } });
             return h('label.field', h('span.field-label', { text: label }), el);
         };
-        const link = (text) => h('a', { href: st.account_url, target: '_blank', rel: 'noopener noreferrer', text });
-        const working = s.busy === 'connect';
-        const needsStation = src.stationField && !(st.stations || []).length;
-        if (needsStation && s.draft.station_id === undefined) s.draft.station_id = '';
+        const working = o.busy === 'connect';
         return h('div.source-keys',
-            s.editing && st.configured ? null : h('ol.source-steps', ...src.steps(link)),
+            o.showSteps ? h('ol.source-steps', ...T.steps(o.accountUrl)) : null,
             h('div.source-key-fields',
-                ...src.keyFields.map(([name, label]) => input(name, label)),
-                needsStation ? input('station_id', 'Station ID', { plain: true, placeholder: 'e.g. KMTKALIS335' }) : null),
-            s.formError ? callout('bad', 'alert-circle', s.formError) : null,
+                ...T.keyFields.map(([name, label]) => input(name, label)),
+                o.needsStation ? input('station_id', 'Station ID', { plain: true, placeholder: 'e.g. KMTKALIS335' }) : null),
+            o.error ? callout('bad', 'alert-circle', o.error) : null,
             h('div.field-inline.source-key-actions',
-                h('button.btn.btn-primary.source-connect', { type: 'button', disabled: !!s.busy, onclick: () => connect(s) },
-                    icon(working ? 'refresh' : 'check', working ? 'spin' : ''), working ? 'Checking…' : st.configured ? (src.keyFields.length > 1 ? 'Save keys' : 'Save key') : 'Connect'),
-                h('button.btn.btn-ghost.source-cancel', { type: 'button', disabled: !!s.busy, onclick: () => closeKeys(s) }, 'Cancel')));
+                h('button.btn.btn-primary.source-connect', { type: 'button', disabled: !!o.busy, onclick: o.onSubmit },
+                    icon(working ? 'refresh' : 'check', working ? 'spin' : ''), working ? 'Checking…' : o.configured ? (T.keyFields.length > 1 ? 'Save keys' : 'Save key') : 'Connect'),
+                o.onCancel ? h('button.btn.btn-ghost.source-cancel', { type: 'button', disabled: !!o.busy, onclick: o.onCancel }, 'Cancel') : null));
     }
 
-    function openKeys(s) {
-        s.editing = true;
-        s.formError = null;
-        draw(s, true);
-        const first = s.el && s.el.querySelector('input');
+    // what a keys form asks the server for, or a message saying what's missing
+    function keysBody(T, draft, saved, configured, needsStation) {
+        const body = {};
+        T.keyFields.forEach(([name]) => { body[name] = (draft[name] || '').trim(); });
+        const typed = Object.values(body).some(Boolean);
+        const station = (draft.station_id || '').trim();
+        if (configured && !typed) return { none: true };
+        const have = T.keyFields.every(([name]) => body[name] || saved[name]);
+        if (!have) return { error: T.keyFields.length > 1 ? 'Paste both keys: the Application key and the API key.' : 'Paste your API key.' };
+        if (needsStation && !station) return { error: 'Enter your station ID too: the key is checked against it.' };
+        if (needsStation) body[T.stationsKey] = { [station]: {} };
+        return { body };
+    }
+
+    function openKeys(c) {
+        c.editing = true;
+        c.formError = null;
+        draw(c, true);
+        const first = c.el && c.el.querySelector('.source-keys input');
         if (first) first.focus();
     }
 
-    function closeKeys(s) {
-        s.editing = false;
-        s.formError = null;
-        s.draft = {};
-        draw(s, true);
+    function closeKeys(c) {
+        c.editing = false;
+        c.formError = null;
+        c.draft = {};
+        draw(c, true);
     }
 
-    async function connect(s) {
-        if (s.busy) return;
-        const { src, st } = s;
-        const vals = {};
-        src.keyFields.forEach(([name]) => { vals[name] = (s.draft[name] || '').trim(); });
-        const any = Object.values(vals).some(Boolean);
-        const needsStation = src.stationField && !(st.stations || []).length;
-        const station = (s.draft.station_id || '').trim();
-        if (st.configured && !any) { closeKeys(s); return; }
-        if (!st.configured && (!Object.values(vals).every(Boolean) && !(src.stationField && st.keys && st.keys.api_key))) {
-            s.formError = src.keyFields.length > 1 ? 'Paste both keys: the Application key and the API key.' : 'Paste your API key.';
-            draw(s, true);
-            return;
-        }
-        if (needsStation && !station) {
-            s.formError = 'Enter your station ID too: the key is checked against it.';
-            draw(s, true);
-            return;
-        }
-        const body = Object.assign({}, vals);
-        if (needsStation) body.stations = { [station]: {} };
-        s.busy = 'connect';
-        s.formError = null;
-        draw(s, true);
+    async function saveKeys(c) {
+        if (c.busy) return;
+        const T = TYPES[c.st.type];
+        const r = keysBody(T, c.draft, c.st.keys || {}, c.st.configured, T.stationField && !(c.st.stations || []).length);
+        if (r.none) { closeKeys(c); return; }
+        if (r.error) { c.formError = r.error; draw(c, true); return; }
+        c.busy = 'connect';
+        c.formError = null;
+        draw(c, true);
         try {
-            s.st = await send('PUT', src.api, body);
-            s.draft = {};
-            s.editing = false;
-            C.toast(`${src.title} connected`, 'success', 3500);
+            setStatus(c, await send('PUT', urlOf(c), r.body));
+            c.draft = {};
+            c.editing = false;
+            C.toast('Saved', 'success', 2500);
         } catch (e) {
-            s.formError = e.message;
+            c.formError = e.message;
         }
-        s.busy = null;
-        draw(s, true);
-        if (host) schedule(s, 1500);    // the first poll runs as soon as the keys are saved
+        c.busy = null;
+        draw(c, true);
+        if (host) schedule(1500);
     }
 
-    async function setEnabled(s, on) {
-        if (s.busy) return;
-        s.busy = 'toggle';
-        s.st.enabled = on;
-        draw(s, true);
+    async function saveName(c) {
+        if (c.busy) return;
+        c.busy = 'name';
         try {
-            s.st = await send('PUT', s.src.api, { enabled: on });
+            setStatus(c, await send('PUT', urlOf(c), { name: c.nameDraft }));
+            c.renaming = false;
         } catch (e) {
-            s.st.enabled = !on;
             C.toast(e.message, 'error', 6000);
         }
-        s.busy = null;
-        draw(s, true);
-        if (host && on) schedule(s, 1500);
+        c.busy = null;
+        drawAll();
     }
 
-    async function forget(s) {
-        if (s.busy) return;
+    async function setEnabled(c, on) {
+        if (c.busy) return;
+        c.busy = 'toggle';
+        c.st.enabled = on;
+        draw(c, true);
+        try {
+            setStatus(c, await send('PUT', urlOf(c), { enabled: on }));
+        } catch (e) {
+            c.st.enabled = !on;
+            C.toast(e.message, 'error', 6000);
+        }
+        c.busy = null;
+        draw(c, true);
+        if (host && on) schedule(1500);
+    }
+
+    async function removeSource(c) {
+        if (c.busy) return;
+        const title = titleOf(c.st);
         const ok = await C.confirm({
-            title: `Disconnect ${s.src.title}?`,
-            body: `The ${s.src.keyFields.length > 1 ? 'keys are' : 'key is'} deleted from this server and recording stops. The readings already recorded stay; delete the node under Nodes to remove them.`,
-            confirmLabel: 'Disconnect', tone: 'bad', icon: 'trash',
+            title: `Remove ${title}?`,
+            body: 'Recording stops and its keys are deleted from this server. The readings already recorded stay; delete their nodes under Nodes to remove them.',
+            confirmLabel: 'Remove', tone: 'bad', icon: 'trash',
         });
         if (!ok) return;
-        s.busy = 'forget';
-        draw(s, true);
+        c.busy = 'remove';
+        draw(c, true);
         try {
-            s.st = await send('PUT', s.src.api, { forget: true });
-            s.draft = {};
-            s.editing = false;
+            await send('DELETE', urlOf(c));
+            if (list) list.sources = list.sources.filter(s => s.id !== c.id);
+            if (c.el) c.el.remove();
+            cards.delete(c.id);
+            C.toast(`Removed ${title}`, 'info', 3500);
+            drawAll();
+            return;
         } catch (e) {
             C.toast(e.message, 'error', 6000);
         }
-        s.busy = null;
-        draw(s, true);
+        c.busy = null;
+        draw(c, true);
     }
 
-    // ------------------------------------------------------------ a station
-    function station(s, d) {
+    // ------------------------------------------------------------ adding a source
+    function drawAdd() {
+        if (!addEl) return;
+        const sig = JSON.stringify([adding && [adding.type, adding.busy, adding.error], !list || !list.sources.length]);
+        if (sig === addSig) return;
+        addSig = sig;
+        C.clear(addEl);
+        if (list && list.sources.length) addEl.appendChild(h('div.source-add-title', { text: 'Add a source' }));
+        Object.entries(TYPES).forEach(([type, T]) => {
+            addEl.appendChild(adding && adding.type === type ? newSourceCard(type, T) : typeRow(type, T));
+        });
+    }
+
+    function typeRow(type, T) {
+        return h('section.ret-section.source-card.is-compact', { dataset: { type, new: '' } },
+            h('div.ret-head.source-head',
+                h('span.icon-chip', icon(T.icon)),
+                h('div.source-title', h('div.ret-title', { text: T.label }), h('div.hint', { text: T.sub })),
+                h('span.spacer'),
+                h('button.btn.btn-sm.source-open', {
+                    type: 'button', onclick: () => {
+                        adding = { type, draft: {}, busy: null, error: null };
+                        drawAdd();
+                        const first = addEl.querySelector('.source-keys input');
+                        if (first) first.focus();
+                    },
+                }, icon('plus'), 'Connect')));
+    }
+
+    function newSourceCard(type, T) {
+        return h('section.ret-section.source-card.is-new', { dataset: { type, new: '' } },
+            h('div.ret-head.source-head',
+                h('span.icon-chip.accent', icon(T.icon)),
+                h('div.source-title', h('div.ret-title', { text: `Connect ${T.label}` }), h('div.hint', { text: T.sub }))),
+            keysForm({
+                T, saved: {}, draft: adding.draft, busy: adding.busy, error: adding.error, configured: false,
+                needsStation: !!T.stationField, accountUrl: T.accountUrl, showSteps: true,
+                onSubmit: () => connect(type), onCancel: () => { adding = null; drawAdd(); },
+            }));
+    }
+
+    async function connect(type) {
+        if (!adding || adding.busy) return;
+        const T = TYPES[type];
+        const r = keysBody(T, adding.draft, {}, false, !!T.stationField);
+        if (r.error) { adding.error = r.error; addSig = ''; drawAdd(); return; }
+        adding.busy = 'connect';
+        adding.error = null;
+        drawAdd();
+        try {
+            const st = await send('POST', API, Object.assign({ type }, r.body));
+            adding = null;
+            if (list) list.sources = list.sources.concat([st]);
+            C.toast(`${T.label} connected: choose what to record`, 'success', 4000);
+            drawAll();
+            if (host) schedule(1500);   // its first poll runs at once
+            return;
+        } catch (e) {
+            if (adding) {
+                adding.error = e.message;
+                adding.busy = null;
+            }
+        }
+        addSig = '';
+        drawAdd();
+    }
+
+    // ------------------------------------------------------------ a station: choosing its readings
+    function groupsOf(fields) {
         const groups = {};
-        d.fields.forEach(f => { (groups[f.group] = groups[f.group] || []).push(f); });
+        fields.forEach(f => { (groups[f.group] = groups[f.group] || []).push(f); });
+        return GROUP_ORDER.concat(Object.keys(groups).filter(g => !GROUP_ORDER.includes(g)))
+            .filter(g => groups[g]).map(g => [g, groups[g]]);
+    }
+
+    function stationHead(c, d) {
         const seen = h('span.station-seen.subtle');
-        const count = h('span.subtle');
-        const current = () => (s.st.devices || []).find(x => x.id === d.id) || d;
         const patch = () => {
-            const cur = current();
+            const cur = (c.st.devices || []).find(x => x.id === d.id) || d;
             seen.textContent = cur.missing ? 'No report in the last hour'
                 : cur.last_reading ? `Last reading ${ago(cur.last_reading)}` : 'No reading yet';
             seen.classList.toggle('is-warn', !!cur.missing);
+        };
+        patch();
+        c.patchers.push(patch);
+        return h('div.station-head',
+            h('div.station-id',
+                h('div.station-name', { text: d.name || d.id || 'Weather station' }),
+                h('div.hint.tnum', { text: [d.location, d.software, d.name ? d.id : null].filter(Boolean).join(' · ') })),
+            seen);
+    }
+
+    function valueOf(c, d, key) {
+        const cur = (c.st.devices || []).find(x => x.id === d.id) || d;
+        return cur.fields.find(x => x.key === key);
+    }
+
+    function setupState(c, d) {
+        let s = c.setup[d.id];
+        const suggested = () => new Set(d.fields.filter(f => f.default).map(f => f.key));
+        if (!s) s = c.setup[d.id] = { picks: suggested(), name: d.node, seeded: d.fields.length > 0, error: null };
+        if (!s.seeded && d.fields.length) { s.picks = suggested(); s.seeded = true; }     // its first reading arrived
+        return s;
+    }
+
+    function setupStation(c, d) {
+        const T = TYPES[c.st.type];
+        const s = setupState(c, d);
+        const working = c.busy === `setup:${d.id}`;
+        const go = h('button.btn.btn-primary.station-record', { type: 'button', onclick: () => saveSetup(c, d) });
+        const preview = h('span.hint.station-name-preview');
+        const sample = (d.fields.find(f => f.key === 'temp' || f.key === 'tempf') || d.fields[0] || { label: 'Outdoor Temperature' }).label;
+        const update = () => {
+            const n = s.picks.size;
+            const nameOk = d.node_fixed || NODE_RE.test(s.name.trim());
+            C.clear(go).append(icon(working ? 'refresh' : 'check', working ? 'spin' : ''),
+                working ? 'Saving…' : n ? `Record ${plural(n, 'reading', 'readings')}` : 'Pick a reading');
+            go.disabled = !!c.busy || !n || !nameOk || !d.fields.length;
+            preview.textContent = nameOk ? `Its series: “${(d.node_fixed ? d.node : s.name.trim())} ${sample}”, …`
+                : 'Letters, digits, spaces, - and _, up to 32 characters.';
+            preview.classList.toggle('is-bad', !nameOk);
+        };
+        let nameRow;
+        if (d.node_fixed) {
+            nameRow = h('div.station-node', icon('radio'),
+                h('span.station-node-text', 'On charts as ', h('b.station-node-name', { text: d.node })),
+                h('span.station-node-actions', renameButton(d)));
+        } else {
+            const input = h('input.input.station-name-input', {
+                type: 'text', maxlength: '32', spellcheck: 'false', 'aria-label': `Name on charts for ${d.name || d.id}`,
+                placeholder: d.node,
+            });
+            input.value = s.name;
+            input.addEventListener('input', () => { s.name = input.value; s.error = null; update(); });
+            input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveSetup(c, d); } });
+            nameRow = h('label.field.station-name-field',
+                h('span.field-label', { text: 'Name on charts' }), input, preview);
+        }
+        const list = h('div.source-fields');
+        groupsOf(d.fields).forEach(([g, fields]) => {
+            list.appendChild(h('div.source-group', h('div.source-group-title', { text: g }),
+                ...fields.map(f => {
+                    const cb = h('input', { type: 'checkbox', dataset: { field: f.key } });
+                    cb.checked = s.picks.has(f.key);
+                    cb.addEventListener('change', () => { if (cb.checked) s.picks.add(f.key); else s.picks.delete(f.key); update(); });
+                    const val = h('span.source-val.tnum');
+                    const patch = () => { const t = fmtValue(valueOf(c, d, f.key) || f); if (val.textContent !== t) val.textContent = t; };
+                    patch();
+                    c.patchers.push(patch);
+                    return h('label.source-field', { title: f.description || '' }, cb, h('span.source-field-name', { text: f.label }), val);
+                })));
+        });
+        const pickAll = (keys) => {
+            s.picks = new Set(keys);
+            list.querySelectorAll('input[data-field]').forEach(cb => { cb.checked = s.picks.has(cb.dataset.field); });
+            update();
+        };
+        update();
+        return h('div.station.is-new', { dataset: { id: d.id } },
+            stationHead(c, d),
+            h('p.station-intro', icon('info'), h('span', { text: 'Choose what to record from this station. Nothing is recorded until you do; the values are its latest reading.' })),
+            nameRow,
+            d.fields.length ? h('div.source-fields-head',
+                h('span.field-label', { text: 'Readings to record' }),
+                h('span.spacer'),
+                h('span.station-quick',
+                    h('button.btn.btn-ghost.btn-sm.pick-suggested', { type: 'button', onclick: () => pickAll(d.fields.filter(f => f.default).map(f => f.key)) }, 'Suggested'),
+                    h('button.btn.btn-ghost.btn-sm.pick-all', { type: 'button', onclick: () => pickAll(d.fields.map(f => f.key)) }, 'All'),
+                    h('button.btn.btn-ghost.btn-sm.pick-none', { type: 'button', onclick: () => pickAll([]) }, 'None'))) : null,
+            d.fields.length ? list : h('p.hint.station-waiting', { text: d.missing
+                ? 'It hasn’t reported in the last hour. Its readings show here once it does.'
+                : 'Waiting for its first reading…' }),
+            s.error ? callout('bad', 'alert-circle', s.error) : null,
+            h('div.field-inline.station-setup-actions', go,
+                T.stationField ? h('button.btn.btn-ghost.station-remove', { type: 'button', disabled: !!c.busy, onclick: () => removeStation(c, d.id) }, icon('x'), 'Remove') : null));
+    }
+
+    async function saveSetup(c, d) {
+        const s = c.setup[d.id];
+        if (!s || c.busy || !s.picks.size) return;
+        const T = TYPES[c.st.type];
+        const name = s.name.trim();
+        const change = { fields: d.fields.map(f => f.key).filter(k => s.picks.has(k)) };
+        if (!d.node_fixed && name !== d.node) change.node = name;
+        c.busy = `setup:${d.id}`;
+        s.error = null;
+        draw(c, true);
+        try {
+            setStatus(c, await send('PUT', urlOf(c), { [T.stationsKey]: { [d.id]: change } }));
+            delete c.setup[d.id];
+            const now = (c.st.devices || []).find(x => x.id === d.id);
+            C.toast(`Recording ${plural(change.fields.length, 'reading', 'readings')} as ${now ? now.node : name}`, 'success', 4000);
+        } catch (e) {
+            s.error = e.message;
+        }
+        c.busy = null;
+        draw(c, true);
+        if (host) schedule(1500);
+    }
+
+    // ------------------------------------------------------------ a station that's recording
+    function renameButton(d) {
+        return h('button.btn.btn-ghost.btn-sm.station-rename', {
+            type: 'button', title: 'Rename this node (its series follow)',
+            onclick: () => window.DataManager && window.DataManager.renameNode(d.node),
+        }, icon('pencil'), 'Rename');
+    }
+
+    function station(c, d) {
+        const T = TYPES[c.st.type];
+        const count = h('span.subtle');
+        const patch = () => {
+            const cur = (c.st.devices || []).find(x => x.id === d.id) || d;
             count.textContent = cur.fields.length ? `${cur.recording} of ${cur.fields.length} readings recorded` : 'no readings yet';
         };
         patch();
-        s.patchers.push(patch);
-        const custom = d.fields.some(f => f.recording !== f.default);
+        c.patchers.push(patch);
         const list = h('div.source-fields');
-        GROUP_ORDER.concat(Object.keys(groups).filter(g => !GROUP_ORDER.includes(g))).forEach(g => {
-            if (!groups[g]) return;
-            list.appendChild(h('div.source-group', h('div.source-group-title', { text: g }),
-                ...groups[g].map(f => fieldRow(s, d, f))));
+        groupsOf(d.fields).forEach(([g, fields]) => {
+            list.appendChild(h('div.source-group', h('div.source-group-title', { text: g }), ...fields.map(f => fieldRow(c, d, f))));
         });
-        const remove = s.src.stationField ? h('button.btn.btn-ghost.btn-sm.station-remove', {
-            type: 'button', disabled: !!s.busy, title: 'Stop recording this station (what’s recorded stays)',
-            onclick: () => removeStation(s, d.id),
-        }, icon('x'), 'Remove') : null;
         return h('div.station', { dataset: { id: d.id } },
-            h('div.station-head',
-                h('div.station-id',
-                    h('div.station-name', { text: d.name || d.id || 'Weather station' }),
-                    h('div.hint.tnum', { text: [d.location, d.software, d.name ? d.id : null].filter(Boolean).join(' · ') })),
-                seen),
+            stationHead(c, d),
             h('div.station-node',
                 icon('radio'),
                 h('span.station-node-text', 'On charts as ', h('b.station-node-name', { text: d.node }), ' · ', count),
                 h('span.station-node-actions',
-                    h('button.btn.btn-ghost.btn-sm', {
-                        type: 'button', title: 'Rename this node (its series follow)',
-                        onclick: () => window.DataManager && window.DataManager.tab('nodes'),
-                    }, icon('pencil'), 'Rename'),
-                    remove)),
+                    renameButton(d),
+                    h('button.btn.btn-ghost.btn-sm.station-remove', {
+                        type: 'button', disabled: !!c.busy,
+                        title: T.stationField ? 'Stop recording this station and take it off the list (what’s recorded stays)' : 'Stop recording this station (what’s recorded stays)',
+                        onclick: () => (T.stationField ? removeStation(c, d.id) : stopStation(c, d.id)),
+                    }, icon(T.removeIcon), T.removeLabel))),
             d.fields.length ? h('div.source-fields-head',
                 h('span.field-label', { text: 'Readings to record' }),
-                h('span.hint', { text: 'Unticking one stops recording it; what’s recorded stays.' }),
-                h('span.spacer'),
-                custom ? h('button.btn.btn-ghost.btn-sm.source-defaults', { type: 'button', disabled: !!s.busy, onclick: () => saveFields(s, d.id, null) }, icon('rotate-ccw'), 'Defaults') : null) : null,
+                h('span.hint', { text: 'Unticking one stops recording it; what’s recorded stays.' })) : null,
             d.fields.length ? list : h('p.hint.station-waiting', { text: d.missing
                 ? 'It hasn’t reported in the last hour. Its readings show here once it does.'
                 : 'Waiting for its first reading…' }));
     }
 
-    function fieldRow(s, d, f) {
+    function fieldRow(c, d, f) {
         const cb = h('input', { type: 'checkbox', dataset: { field: f.key } });
         cb.checked = f.recording;
         cb.addEventListener('change', () => {
             f.recording = cb.checked;                      // optimistic: polls hold off until it's saved
-            clearTimeout(s.saveTimer);
-            s.saveTimer = setTimeout(() => saveFields(s, d.id, d.fields.filter(x => x.recording).map(x => x.key)), 450);
+            clearTimeout(c.saveTimer);
+            c.saveTimer = setTimeout(() => saveFields(c, d.id, d.fields.filter(x => x.recording).map(x => x.key)), 450);
         });
         const val = h('span.source-val.tnum');
         const patch = () => {
-            const cur = (((s.st.devices || []).find(x => x.id === d.id) || d).fields.find(x => x.key === f.key)) || f;
-            const text = fmtValue(cur);
+            const text = fmtValue(valueOf(c, d, f.key) || f);
             if (val.textContent !== text) val.textContent = text;
         };
         patch();
-        s.patchers.push(patch);
+        c.patchers.push(patch);
         return h('label.source-field', { title: [f.description, f.series_id].filter(Boolean).join('\n') },
             cb, h('span.source-field-name', { text: f.label }), val);
     }
 
-    async function saveFields(s, id, fields) {
-        clearTimeout(s.saveTimer);
-        s.saveTimer = null;
-        s.busy = 'fields';
+    async function saveFields(c, id, fields) {
+        clearTimeout(c.saveTimer);
+        c.saveTimer = null;
+        c.busy = 'fields';
         try {
-            s.st = await send('PUT', s.src.api, { [s.src.picks]: { [id]: { fields } } });
+            setStatus(c, await send('PUT', urlOf(c), { [TYPES[c.st.type].stationsKey]: { [id]: { fields } } }));
         } catch (e) {
             C.toast(e.message, 'error', 6000);
-            s.busy = null;
-            s.sig = '';
-            refreshOne(s);
+            c.busy = null;
+            c.sig = '';
+            refresh();
             return;
         }
-        s.busy = null;
-        draw(s, fields === null);
+        c.busy = null;
+        draw(c);
+    }
+
+    async function stopStation(c, id) {
+        if (c.busy) return;
+        c.busy = 'stop';
+        draw(c, true);
+        try {
+            setStatus(c, await send('PUT', urlOf(c), { devices: { [id]: { fields: null } } }));
+            C.toast('Stopped recording it', 'info', 3500);
+        } catch (e) {
+            C.toast(e.message, 'error', 6000);
+        }
+        c.busy = null;
+        draw(c, true);
     }
 
     // ------------------------------------------------------------ stations (Weather Underground)
-    function addStation(s) {
-        const st = s.st;
+    function addStation(c) {
+        const st = c.st;
         if ((st.stations || []).length >= (st.max_stations || 4)) return null;
-        if (!s.adding) {
+        if (!c.adding) {
             return h('div.source-add', h('button.btn.btn-ghost.btn-sm.source-add-open', {
-                type: 'button', disabled: !!s.busy, onclick: () => { s.adding = true; s.addError = null; draw(s, true); const i = s.el.querySelector('#wu-add-station'); if (i) i.focus(); },
+                type: 'button', disabled: !!c.busy,
+                onclick: () => {
+                    c.adding = true;
+                    c.addError = null;
+                    draw(c, true);
+                    const i = c.el.querySelector('.source-add input');
+                    if (i) i.focus();
+                },
             }, icon('plus'), 'Add another station'));
         }
-        const input = h('input.input.mono', {
-            id: 'wu-add-station', type: 'text', placeholder: 'Station ID, e.g. KMTKALIS335', maxlength: '24',
+        const input = h('input.input.mono.source-add-station', {
+            type: 'text', placeholder: 'Station ID, e.g. KMTKALIS335', maxlength: '24',
             autocomplete: 'off', spellcheck: 'false', autocapitalize: 'characters', 'aria-label': 'Station ID',
         });
-        input.value = s.addDraft;
-        input.addEventListener('input', () => { s.addDraft = input.value; });
+        input.value = c.addDraft;
+        input.addEventListener('input', () => { c.addDraft = input.value; });
         input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); saveStation(s); }
-            if (e.key === 'Escape') { e.stopPropagation(); s.adding = false; s.addDraft = ''; draw(s, true); }
+            if (e.key === 'Enter') { e.preventDefault(); saveStation(c); }
+            if (e.key === 'Escape') { e.stopPropagation(); c.adding = false; c.addDraft = ''; draw(c, true); }
         });
-        const working = s.busy === 'add';
+        const working = c.busy === 'add';
         return h('div.source-add',
             h('div.field-inline',
                 input,
-                h('button.btn.source-add-save', { type: 'button', disabled: !!s.busy, onclick: () => saveStation(s) },
+                h('button.btn.source-add-save', { type: 'button', disabled: !!c.busy, onclick: () => saveStation(c) },
                     icon(working ? 'refresh' : 'plus', working ? 'spin' : ''), working ? 'Checking…' : 'Add'),
-                h('button.btn.btn-ghost', { type: 'button', disabled: !!s.busy, onclick: () => { s.adding = false; s.addDraft = ''; s.addError = null; draw(s, true); } }, 'Cancel')),
-            s.addError ? callout('bad', 'alert-circle', s.addError) : null);
+                h('button.btn.btn-ghost', { type: 'button', disabled: !!c.busy, onclick: () => { c.adding = false; c.addDraft = ''; c.addError = null; draw(c, true); } }, 'Cancel')),
+            c.addError ? callout('bad', 'alert-circle', c.addError) : null);
     }
 
-    async function saveStation(s) {
-        const id = s.addDraft.trim();
-        if (!id || s.busy) return;
-        s.busy = 'add';
-        s.addError = null;
-        draw(s, true);
+    async function saveStation(c) {
+        const id = c.addDraft.trim();
+        if (!id || c.busy) return;
+        c.busy = 'add';
+        c.addError = null;
+        draw(c, true);
         try {
-            s.st = await send('PUT', s.src.api, { stations: { [id]: {} } });
-            s.adding = false;
-            s.addDraft = '';
+            setStatus(c, await send('PUT', urlOf(c), { stations: { [id]: {} } }));
+            c.adding = false;
+            c.addDraft = '';
         } catch (e) {
-            s.addError = e.message;
+            c.addError = e.message;
         }
-        s.busy = null;
-        draw(s, true);
-        if (host && !s.addError) schedule(s, 1500);
+        c.busy = null;
+        draw(c, true);
+        if (host && !c.addError) schedule(1500);
     }
 
-    async function removeStation(s, id) {
-        if (s.busy) return;
-        s.busy = 'remove';
-        draw(s, true);
+    async function removeStation(c, id) {
+        if (c.busy) return;
+        c.busy = 'remove-station';
+        draw(c, true);
         try {
-            s.st = await send('PUT', s.src.api, { stations: { [id]: null } });
+            setStatus(c, await send('PUT', urlOf(c), { stations: { [id]: null } }));
+            delete c.setup[id];
             C.toast(`Stopped recording ${id}`, 'info', 3500);
         } catch (e) {
             C.toast(e.message, 'error', 6000);
         }
-        s.busy = null;
-        draw(s, true);
+        c.busy = null;
+        draw(c, true);
     }
 
     // ------------------------------------------------------------ history
-    function history(s) {
+    function history(c) {
+        const T = TYPES[c.st.type];
         const sel = h('select.select.source-days', { 'aria-label': 'How far back' },
             DAY_CHOICES.map(([n, label]) => h('option', { value: String(n), text: label })));
-        sel.value = String(s.days);
-        sel.addEventListener('change', () => { s.days = Number(sel.value); });
-        const running = !!(s.st.backfill && s.st.backfill.running);
-        const btn = h('button.btn.source-fetch', { type: 'button', disabled: running || !!s.busy, onclick: () => startHistory(s) }, icon('history'), 'Fetch');
+        sel.value = String(c.days);
+        sel.addEventListener('change', () => { c.days = Number(sel.value); });
+        const running = !!(c.st.backfill && c.st.backfill.running);
+        const btn = h('button.btn.source-fetch', { type: 'button', disabled: running || !!c.busy, onclick: () => startHistory(c) }, icon('history'), 'Fetch');
         const status = h('div.source-history-status');
         const patch = () => {
-            const b = s.st.backfill;
+            const b = c.st.backfill;
             if (!b) { C.clear(status); return; }
             if (b.running) {
                 const pct = b.total ? Math.round((b.done / b.total) * 100) : 0;
@@ -538,33 +844,33 @@
                 : callout('ok', 'check-circle', `Fetched ${plural(b.days, 'day', 'days')} of history: ${plural(b.samples, 'sample', 'samples')}, ${ago(b.finished_at)}.`));
         };
         patch();
-        s.patchers.push(patch);
+        c.patchers.push(patch);
         return h('div.source-history',
             h('div.field-row',
                 h('div.field-text',
                     h('span.field-label', { text: 'Fill in history' }),
-                    h('span.hint', { text: s.src.historyHint })),
+                    h('span.hint', { text: `${T.historyHint} Only the readings you record are fetched.` })),
                 h('div.field-inline', sel, btn)),
             status);
     }
 
-    async function startHistory(s) {
-        if (s.busy) return;
-        s.busy = 'history';
-        draw(s, true);
+    async function startHistory(c) {
+        if (c.busy) return;
+        c.busy = 'history';
+        draw(c, true);
         try {
-            const r = await send('POST', `${s.src.api}/backfill`, { days: s.days });
-            s.st.backfill = r.backfill;
+            const r = await send('POST', `${urlOf(c)}/backfill`, { days: c.days });
+            c.st.backfill = r.backfill;
         } catch (e) {
             C.toast(e.message, 'error', 6000);
         }
-        s.busy = null;
-        draw(s, true);
-        if (host) schedule(s, POLL_FAST_MS);
+        c.busy = null;
+        draw(c, true);
+        if (host) schedule(POLL_FAST_MS);
     }
 
     window.DataSources = {
         render, stop, refresh,
-        _state: () => Object.fromEntries(all().map(s => [s.src.key, { st: s.st, busy: s.busy, editing: s.editing }])),
+        _state: () => ({ list, adding, cards: Object.fromEntries([...cards].map(([id, c]) => [id, { st: c.st, busy: c.busy, editing: c.editing }])) }),
     };
 })();
