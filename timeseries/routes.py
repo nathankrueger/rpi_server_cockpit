@@ -13,6 +13,7 @@ from flask import Blueprint, jsonify, request
 from utils.subprocess_helper import call_blocking
 from .config import get_all_timeseries, get_timeseries, get_timeseries_info
 from .db import TimeseriesDB
+from . import derived
 
 
 # Create a Blueprint for timeseries routes
@@ -53,6 +54,39 @@ def _parse_timestamp(value):
     return ts
 
 
+def series_meta(sid, with_derived=True):
+    """{name, units} of any series: built-in, external, or (unless
+    with_derived is False) a formula series. None if there's no such series."""
+    ts = get_timeseries(sid)
+    if ts:
+        return {'name': ts.getName(), 'units': ts.getUnits()}
+    if derived.is_derived_id(sid):
+        if not with_derived:
+            return None
+        d = timeseries_db.derived.get(sid)
+        return {'name': d['name'], 'units': d['units']} if d else None
+    ext = timeseries_db.get_external_timeseries(sid)
+    return {'name': ext['name'], 'units': ext['units']} if ext else None
+
+
+def derived_entries(metas=None):
+    """Formula series as /api/timeseries/list entries (with their definition,
+    which the formula editor opens)."""
+    if metas is None:
+        metas = {m['id']: m for m in get_timeseries_info() + timeseries_db.list_external_timeseries()}
+    lookup = metas.get
+    out = []
+    for d in timeseries_db.derived.list():
+        names = [lookup(sid)['name'] for sid in d['inputs'].values() if lookup(sid)]
+        out.append({
+            'id': d['id'], 'name': d['name'], 'units': d['units'], 'category': 'Formulas',
+            'tags': ['formula'] + names, 'description': derived.describe(d, lookup),
+            'derived': {'expr': d['expr'], 'inputs': d['inputs'],
+                        'missing': [sid for sid in d['inputs'].values() if not lookup(sid)]},
+        })
+    return out
+
+
 @timeseries_bp.route('/charts')
 def charts_page():
     """Serve the timeseries charts page (with its boot data: routes/boot.py)."""
@@ -78,6 +112,9 @@ def list_timeseries():
     external = timeseries_db.list_external_timeseries()
     all_timeseries.extend(external)
 
+    # Formula series last (timeseries/derived.py)
+    all_timeseries.extend(derived_entries({m['id']: m for m in all_timeseries}))
+
     return jsonify(all_timeseries)
 
 
@@ -99,19 +136,10 @@ def get_timeseries_data(timeseries_id):
             - units: timeseries units
             - data: array of {timestamp, value} objects
     """
-    # Check local timeseries first
-    ts = get_timeseries(timeseries_id)
-    if ts:
-        name = ts.getName()
-        units = ts.getUnits()
-    else:
-        # Check external timeseries
-        external = timeseries_db.get_external_timeseries(timeseries_id)
-        if external:
-            name = external['name']
-            units = external['units']
-        else:
-            return jsonify({'error': 'Timeseries not found'}), 404
+    meta = series_meta(timeseries_id)
+    if not meta:
+        return jsonify({'error': 'Timeseries not found'}), 404
+    name, units = meta['name'], meta['units']
 
     start_time = request.args.get('start', type=float)
     end_time = request.args.get('end', type=float)
@@ -164,19 +192,11 @@ def get_timeseries_data_batch():
     try:
         results = []
         for ts_id in timeseries_ids:
-            # Check local timeseries first
-            ts = get_timeseries(ts_id)
-            if ts:
-                name = ts.getName()
-                units = ts.getUnits()
-            else:
-                # Check external timeseries
-                external = timeseries_db.get_external_timeseries(ts_id)
-                if external:
-                    name = external['name']
-                    units = external['units']
-                else:
-                    continue  # Skip unknown timeseries
+            # Built-in, external, or a formula series (computed from its inputs)
+            meta = series_meta(ts_id)
+            if not meta:
+                continue  # Skip unknown timeseries
+            name, units = meta['name'], meta['units']
 
             # Query data
             if start_time is not None and end_time is not None:
@@ -292,6 +312,8 @@ def ingest_timeseries_data():
             if bad:
                 return jsonify({'success': False, 'error': f'Datapoint {i}: {bad}'}), 400
 
+            if derived.is_derived_id(dp['id']):
+                return jsonify({'success': False, 'error': f'IDs starting with "{derived.PREFIX}" are reserved for formula series (datapoint {i})'}), 400
             # Check for conflict with built-in timeseries
             if get_timeseries(dp['id']):
                 return jsonify({'success': False, 'error': f'ID "{dp["id"]}" in datapoint {i} conflicts with a built-in timeseries'}), 400
@@ -345,6 +367,8 @@ def ingest_timeseries_data():
     if bad:
         return jsonify({'success': False, 'error': bad}), 400
 
+    if derived.is_derived_id(timeseries_id):
+        return jsonify({'success': False, 'error': f'IDs starting with "{derived.PREFIX}" are reserved for formula series'}), 400
     # Check for conflict with built-in timeseries
     if get_timeseries(timeseries_id):
         return jsonify({'success': False, 'error': f'ID "{timeseries_id}" conflicts with a built-in timeseries'}), 400

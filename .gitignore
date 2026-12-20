@@ -15,6 +15,8 @@ ui_state.json.tmp
 timeseries.journal.jsonl
 timeseries.journal.jsonl.tmp
 config/notifications.json
+config/ambient_weather.json
+config/ambient_weather.json.tmp
 notify_state.json
 notify_state.json.*
 host_state.json

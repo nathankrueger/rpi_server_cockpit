@@ -9,4 +9,6 @@ from .config import (
 from .db import TimeseriesDB
 from .routes import timeseries_bp, get_timeseries_db
 from . import data_routes  # noqa: F401  (registers /api/data/* on timeseries_bp)
+from . import derived_routes  # noqa: F401  (registers /api/timeseries/derived* on timeseries_bp)
+from . import source_routes  # noqa: F401  (registers /api/sources/* on timeseries_bp)
 from .collector import start_collector, stop_collector, TimeseriesCollector

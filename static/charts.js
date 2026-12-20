@@ -1065,7 +1065,12 @@ function renderManageChartsModal() {
                     style: { background: seriesColor(config, seriesId) },
                     onclick: (e) => { e.stopPropagation(); openColorPicker(e.currentTarget, config.id, seriesId); },
                 }),
-                h('span.series-pill-name', { text: ts ? ts.name : `${seriesId} (missing)` }),
+                window.Formulas && Formulas.isFormula(seriesId) && ts
+                    ? h('button.series-pill-name.series-pill-formula', {
+                        type: 'button', title: `${ts.description || ts.name}: edit formula`, 'aria-label': `Edit formula ${ts.name}`,
+                        onclick: (e) => { e.stopPropagation(); editFormula(seriesId, config.id); },
+                    }, icon('function', 'series-pill-fx'), ts.name)
+                    : h('span.series-pill-name', { text: ts ? ts.name : `${seriesId} (missing)` }),
                 ts && ts.units ? h('span.series-pill-unit', { text: ts.units }) : null,
                 h('button.series-pill-remove', { type: 'button', 'aria-label': 'Remove series', title: 'Remove' }, icon('x')));
             pill.querySelector('.series-pill-remove').addEventListener('click', () => {
@@ -1126,8 +1131,17 @@ function renderModalSearchResults(query, chartId, resultsContainer) {
 
     C.clear(resultsContainer);
     if (unitNote) resultsContainer.appendChild(h('div.results-note', { text: unitNote }));
+    // Always last: make a series from other series and add it here
+    const formulaItem = h('div.search-result-item.formula-result', { role: 'option' },
+        h('div.result-name', icon('function', 'result-fx'), 'New formula…'),
+        h('div.result-meta', h('span', { text: 'A series worked out from others, like inside − outside' })));
+    formulaItem.addEventListener('click', () => {
+        resultsContainer.hidden = true;
+        newFormula(chartId);
+    });
     if (filtered.length === 0) {
         resultsContainer.appendChild(h('div.no-results', { text: 'No matching series' }));
+        resultsContainer.appendChild(formulaItem);
         resultsContainer.hidden = false;
         return;
     }
@@ -1148,7 +1162,37 @@ function renderModalSearchResults(query, chartId, resultsContainer) {
         }
         resultsContainer.appendChild(item);
     });
+    resultsContainer.appendChild(formulaItem);
     resultsContainer.hidden = false;
+}
+
+// ------------------------------------------------------------ formula series (static/formulas.js)
+/** Create a formula series; with a chart, add it there. */
+async function newFormula(chartId) {
+    if (!chartId && manageFocusId) chartId = manageFocusId; // "Edit chart" is about one chart
+    const config = chartId && chartConfigs.find(c => c.id === chartId);
+    const result = await Formulas.open({ chartId, seed: config ? config.seriesIds.filter(id => !Formulas.isFormula(id)).slice(0, 2) : [] });
+    await afterFormulaChange(result);
+}
+
+async function editFormula(seriesId, chartId) {
+    const result = await Formulas.open({ id: seriesId, chartId });
+    await afterFormulaChange(result);
+}
+
+async function afterFormulaChange(result) {
+    if (!result) return;
+    await loadAvailableTimeseries();
+    if (result.series && result.chartId && chartConfigs.some(c => c.id === result.chartId)) {
+        addSeriesToChart(result.series.id, result.chartId);
+    }
+    const manage = document.getElementById('manage-charts-modal');
+    if (C.isModalOpen(manage)) {
+        renderManageChartsModal(); // the charts redraw when it closes
+    } else {
+        currentChartIds = [];
+        updateCharts(true);
+    }
 }
 
 function addNewChart(rerender = true) {
@@ -1358,6 +1402,10 @@ C.registerCommands(() => {
     cmds.push({ group: 'Charts', icon: 'plus', title: 'New chart', run: () => openManageChartsModal(true) });
     cmds.push({ group: 'Charts', icon: 'pencil', title: 'Manage charts', run: () => openManageChartsModal() });
     cmds.push({ group: 'Charts', icon: 'refresh', title: autoRefreshEnabled ? 'Turn live refresh off' : 'Turn live refresh on', run: toggleAutoRefresh });
+    cmds.push({ group: 'Charts', icon: 'function', title: 'New formula series', keywords: 'derived math difference delta calculated', run: () => newFormula() });
+    availableTimeseries.filter(t => t.derived).forEach(t => {
+        cmds.push({ group: 'Charts', icon: 'function', title: `Edit formula: ${t.name}`, subtitle: t.description, keywords: 'derived', run: () => editFormula(t.id) });
+    });
     chartConfigs.forEach(cfg => {
         const wrapper = chartWrapperFor(cfg.id);
         if (!wrapper) return;

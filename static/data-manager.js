@@ -63,7 +63,8 @@
     // ------------------------------------------------------------ load
     async function load(force) {
         const body = $('data-body');
-        if (!overview) {
+        if (tab === 'sources' && !overview) render();     // needs no overview: draw now
+        if (!overview && tab !== 'sources') {
             C.clear(body).appendChild(h('div.data-loading', h('div.skeleton', { style: { height: '120px' } }),
                 h('div.skeleton', { style: { height: '120px' } }), h('div.skeleton', { style: { height: '120px' } })));
         }
@@ -82,7 +83,7 @@
             render();
             if (ov.job) watchJob(ov.job.id);
         } catch (e) {
-            C.clear(body).appendChild(h('div.empty', icon('alert-triangle'), h('div.empty-title', { text: 'Couldn’t load data' }), h('div', { text: e.message })));
+            if (tab !== 'sources') C.clear(body).appendChild(h('div.empty', icon('alert-triangle'), h('div.empty-title', { text: 'Couldn’t load data' }), h('div', { text: e.message })));
         } finally {
             $('data-refresh').classList.remove('spinning');
         }
@@ -119,6 +120,13 @@
     }
 
     function render() {
+        // Sources needs nothing from the overview (seconds on a big DB), and
+        // draws itself: an overview landing later just refetches its status.
+        if (tab === 'sources') {
+            if (window.DataSources) window.DataSources.render($('data-body'));
+            return;
+        }
+        if (window.DataSources) window.DataSources.stop();
         if (!overview) return;
         const body = $('data-body');
         C.clear(body);
@@ -779,16 +787,20 @@
             if (t) selectTab(t.dataset.tab);
         });
         $('data-refresh').addEventListener('click', () => load(true));
-        $('dataModal').addEventListener('modal:close', () => clearTimeout(jobPoll));
+        $('dataModal').addEventListener('modal:close', () => {
+            clearTimeout(jobPoll);
+            if (window.DataSources) window.DataSources.stop();
+        });
         C.registerCommands(() => [
             { group: 'Data', icon: 'database', title: 'Manage data', keywords: 'rename merge retention cleanup', run: () => open('nodes') },
             { group: 'Data', icon: 'pencil', title: 'Rename or merge a node', keywords: 'alias', run: () => open('nodes') },
             { group: 'Data', icon: 'clock', title: 'Data retention policy', keywords: 'prune cleanup delete old', run: () => open('retention') },
             { group: 'Data', icon: 'archive', title: 'Backups & data activity', keywords: 'journal backup', run: () => open('activity') },
+            { group: 'Data', icon: 'cloud-sun', title: 'Weather station (Ambient Weather)', subtitle: 'Data sources', keywords: 'ambient weather awn wunderground underground pws station source connect', run: () => open('sources') },
         ]);
     }
 
-    window.DataManager = { open, _state: () => ({ overview, tab }) };
+    window.DataManager = { open, tab: selectTab, _state: () => ({ overview, tab }) };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();
 })();

@@ -1,0 +1,9 @@
+{
+  "_comment": "Ambient Weather Network source (timeseries/ambient.py). Normally written by Charts → Data → Sources; this file is gitignored because it holds your keys. Create both keys on https://ambientweather.net/account. devices: optional, per station (by MAC address) the readings to record (keys from utils/ambient_weather.py CATALOG); without it, the station's default readings are recorded.",
+  "enabled": true,
+  "application_key": "your-application-key",
+  "api_key": "your-api-key",
+  "devices": {
+    "00:0E:C6:00:00:00": {"fields": ["tempf", "humidity", "tempinf", "humidityin", "baromrelin", "windspeedmph", "windgustmph", "winddir", "hourlyrainin", "dailyrainin", "solarradiation", "uv"]}
+  }
+}

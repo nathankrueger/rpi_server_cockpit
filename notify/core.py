@@ -74,6 +74,9 @@ class NotifyService:
         meta = {m['id']: {'name': m.get('name'), 'units': m.get('units')} for m in self._builtin_meta()}
         for m in _call_blocking(self.db().list_external_timeseries):
             meta.setdefault(m['id'], {'name': m.get('name'), 'units': m.get('units')})
+        store = getattr(self.db(), 'derived', None)  # formula series (timeseries/derived.py)
+        for d in (_call_blocking(store.list) if store else []):
+            meta.setdefault(d['id'], {'name': d.get('name'), 'units': d.get('units')})
         return meta
 
     def renames_since(self, seq):

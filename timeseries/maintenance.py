@@ -38,6 +38,7 @@ import uuid
 from typing import Callable, Dict, List, Optional
 
 from timeseries.db import identity_from_tags
+from timeseries.derived import remap_inputs
 
 CHUNK_ROWS = 2000
 NODE_NAME_RE = re.compile(r'^[A-Za-z0-9 _-]{1,32}$')
@@ -554,6 +555,8 @@ class Maintenance:
                 conn.execute('DELETE FROM external_timeseries WHERE id = ?', (mv['from_id'],))
             if mv['to_id'] != mv['from_id']:
                 self._rename_policy(conn, f'series:{mv["from_id"]}', f'series:{mv["to_id"]}', in_txn=True)
+                # formula series that used the old id follow it (timeseries/derived.py)
+                remap_inputs(conn, mv['from_id'], mv['to_id'])
                 already = conn.execute('SELECT 1 FROM series_renames WHERE old_id = ? AND new_id = ? AND op_id = ?',
                                        (mv['from_id'], mv['to_id'], op_id)).fetchone()
                 if not already:

@@ -81,7 +81,7 @@
                 <span class="icon-chip accent"><svg class="icon"><use href="#i-database"/></svg></span>
                 <div class="modal-title-stack">
                     <span class="modal-title" id="data-title">Data management</span>
-                    <span class="modal-subtitle" id="data-subtitle">Rename and merge nodes, clear ranges, retention</span>
+                    <span class="modal-subtitle" id="data-subtitle">Nodes, sources, retention and backups</span>
                 </div>
                 <button type="button" class="btn btn-ghost btn-icon btn-sm" id="data-refresh" title="Refresh" aria-label="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
                 <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('dataModal')"><svg class="icon"><use href="#i-x"/></svg></button>
@@ -90,6 +90,7 @@
             <div class="settings-tabs data-tabs" role="tablist" id="data-tabs">
                 <button type="button" role="tab" data-tab="nodes">Nodes</button>
                 <button type="button" role="tab" data-tab="series">Series</button>
+                <button type="button" role="tab" data-tab="sources">Sources</button>
                 <button type="button" role="tab" data-tab="retention">Retention</button>
                 <button type="button" role="tab" data-tab="activity">Activity &amp; backups</button>
             </div>
@@ -135,8 +136,30 @@
             </div>
             <div class="modal-footer manage-charts-footer">
                 <button type="button" class="btn add-chart-btn" onclick="addNewChart()"><svg class="icon"><use href="#i-plus"/></svg>New chart</button>
+                <button type="button" class="btn new-formula-btn" onclick="newFormula()" title="A series computed from other series, like inside − outside"><svg class="icon"><use href="#i-function"/></svg>New formula</button>
                 <span class="spacer"></span>
                 <button type="button" class="btn btn-primary" onclick="closeManageChartsModal()">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Formula series editor (static/formulas.js); after Manage charts, so it stacks on top of it -->
+    <div id="formula-modal" class="modal formula-modal" role="dialog" aria-modal="true" aria-labelledby="formula-title">
+        <div class="modal-content formula-panel">
+            <div class="modal-header">
+                <span class="icon-chip accent"><svg class="icon"><use href="#i-function"/></svg></span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="formula-title">New formula</span>
+                    <span class="modal-subtitle">A series worked out from other series, like inside − outside</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('formula-modal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="modal-body formula-body" id="formula-body"></div>
+            <div class="modal-footer formula-footer">
+                <button type="button" class="btn btn-ghost formula-delete" id="formula-delete" hidden><svg class="icon"><use href="#i-trash"/></svg>Delete</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn" onclick="Cockpit.closeModal('formula-modal')">Cancel</button>
+                <button type="button" class="btn btn-primary" id="formula-save">Create</button>
             </div>
         </div>
     </div>
@@ -176,6 +199,8 @@
     {# alerts.js before charts.js: charts.js draws threshold lines from window.Alerts as soon as it boots #}
     <script defer src="{{ versioned_static('chart-readout.js') }}"></script>
     <script defer src="{{ versioned_static('alerts.js') }}"></script>
+    <script defer src="{{ versioned_static('formulas.js') }}"></script>
     <script defer src="{{ versioned_static('charts.js') }}"></script>
+    <script defer src="{{ versioned_static('data-sources.js') }}"></script>
     <script defer src="{{ versioned_static('data-manager.js') }}"></script>
 {% endblock %}

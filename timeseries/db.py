@@ -12,6 +12,7 @@ from typing import List, Dict, Any, Optional
 import json
 
 from utils.subprocess_helper import call_blocking
+from . import derived
 
 # Tag layout of a sensor-gateway series (data_log SensorDataCollector): the
 # third tag is the transport, and an aliased node adds its radio id as a 4th.
@@ -73,6 +74,9 @@ class TimeseriesDB:
         self.db_path = db_path
         self.write_lock = threading.Lock()
         self._init_db()
+        # Formula series (timeseries/derived.py): computed on read from their
+        # inputs. Every read below branches on the fx_ prefix.
+        self.derived = derived.DerivedStore(self._get_connection)
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get a database connection."""
@@ -147,6 +151,7 @@ class TimeseriesDB:
                     )
                 ''')
                 migrate_node_identity(conn)
+                derived.ensure_schema(conn)
 
                 conn.commit()
             finally:
@@ -251,6 +256,8 @@ class TimeseriesDB:
         Returns:
             List of dicts with 'timestamp' and 'value' keys
         """
+        if derived.is_derived_id(timeseries_id):
+            return self._derived_range(timeseries_id, start_time, end_time, max_points, algorithm)
         # No lock needed for reads - WAL mode handles concurrent read access
         conn = self._get_connection()
         try:
@@ -530,6 +537,85 @@ class TimeseriesDB:
 
         return smoothed
 
+    # ------------------------------------------------------------ formula series
+    # Interpolation at a range's edges needs a reading on each side of it.
+    _DERIVED_PAD = 1800
+    # query_latest / query_before look this far back for the inputs' last common reading.
+    _DERIVED_LATEST_SPAN = 3600
+    _DERIVED_MINMAX_POINTS = 4000
+
+    def _derived_columns(self, defn: dict, start: float, end: float,
+                         max_points: Optional[int]) -> Dict[str, list]:
+        """Each input's readings over [start - pad, end + pad]: bucket *means*
+        when the range is long enough to downsample (min/max buckets pair
+        each extreme with a bucket edge's time, which would misalign one
+        input against another), else every stored reading."""
+        s, e = start - self._DERIVED_PAD, end + self._DERIVED_PAD
+        cols = {}
+        conn = self._get_connection()
+        try:
+            cursor = conn.cursor()
+            for var, sid in defn['inputs'].items():
+                if max_points and max_points >= 3 and self._bucketing_pays(cursor, sid, s, e, max_points):
+                    rows = self._query_bucketed(cursor, sid, s, e, max_points, 'average')
+                    cols[var] = [(r['timestamp'], r['value']) for r in rows if r['value'] is not None]
+                else:
+                    cursor.execute('''
+                        SELECT timestamp, value FROM timeseries_data
+                        WHERE timeseries_id = ? AND timestamp >= ? AND timestamp <= ? AND value IS NOT NULL
+                        ORDER BY timestamp ASC
+                    ''', (sid, s, e))
+                    cols[var] = [(r[0], r[1]) for r in cursor.fetchall()]
+        finally:
+            conn.close()
+        return cols
+
+    def _derived_window(self, timeseries_id: str, start: float, end: float,
+                        max_points: Optional[int] = None) -> List[Dict[str, Any]]:
+        defn = self.derived.get(timeseries_id)
+        return self.evaluate_formula(defn, start, end, max_points) if defn else []
+
+    def evaluate_formula(self, defn: dict, start: float, end: float,
+                         max_points: Optional[int] = None) -> List[Dict[str, Any]]:
+        """A formula's points over [start, end] (a saved one, or a draft the
+        editor previews), before any smoothing or LTTB."""
+        try:
+            fn = self.derived.compiled(defn)
+        except derived.FormulaError:
+            return []
+        cols = self._derived_columns(defn, start, end, max_points)
+        return [{'timestamp': t, 'value': v} for t, v in derived.evaluate(fn, cols, start, end)]
+
+    def _derived_range(self, timeseries_id: str, start: float, end: float,
+                       max_points: Optional[int], algorithm: str) -> List[Dict[str, Any]]:
+        data = self._derived_window(timeseries_id, start, end, max_points)
+        if algorithm == 'average' and len(data) > 2:
+            data = self._smooth_moving_average(data)
+        if max_points and len(data) > max_points:
+            data = self._downsample_lttb(data, max_points)
+        return data
+
+    def _derived_latest(self, timeseries_id: str, limit: int) -> List[Dict[str, Any]]:
+        """The last `limit` points: up to the last time every input has a reading."""
+        defn = self.derived.get(timeseries_id)
+        if not defn:
+            return []
+        conn = self._get_connection()
+        try:
+            lasts = []
+            for sid in defn['inputs'].values():
+                row = conn.execute('''SELECT timestamp FROM timeseries_data WHERE timeseries_id = ?
+                                       AND value IS NOT NULL ORDER BY timestamp DESC LIMIT 1''', (sid,)).fetchone()
+                if not row:
+                    return []
+                lasts.append(row[0])
+        finally:
+            conn.close()
+        end = min(lasts)
+        span = self._DERIVED_LATEST_SPAN if limit <= 10 else min(7 * 86400, max(self._DERIVED_LATEST_SPAN, limit * 300))
+        rows = self._derived_window(timeseries_id, end - span, end)
+        return rows[-limit:] if limit else rows
+
     def query_latest(self, timeseries_id: str, limit: int = 100) -> List[Dict[str, Any]]:
         """
         Query the latest N datapoints for a timeseries.
@@ -541,6 +627,8 @@ class TimeseriesDB:
         Returns:
             List of dicts with 'timestamp' and 'value' keys
         """
+        if derived.is_derived_id(timeseries_id):
+            return self._derived_latest(timeseries_id, limit)
         # No lock needed for reads - WAL mode handles concurrent read access
         conn = self._get_connection()
         try:
@@ -565,6 +653,10 @@ class TimeseriesDB:
         """The last datapoint strictly before `before`, or None (one index probe).
         The alert backtest starts from it: a series silent since before the
         replayed range is already stale at its first tick."""
+        if derived.is_derived_id(timeseries_id):
+            rows = self._derived_window(timeseries_id, before - self._DERIVED_LATEST_SPAN, before)
+            rows = [r for r in rows if r['timestamp'] < before]
+            return rows[-1] if rows else None
         conn = self._get_connection()
         try:
             row = conn.execute('''
@@ -902,6 +994,14 @@ class TimeseriesDB:
             Dict mapping timeseries_id to {'min': value, 'max': value, 'oldest': value}
         """
         results = {}
+        for ts_id in timeseries_ids:
+            if derived.is_derived_id(ts_id):
+                rows = [r for r in self._derived_range(ts_id, start_time, end_time, self._DERIVED_MINMAX_POINTS, 'lttb')
+                        if r['value'] is not None]
+                if rows:
+                    values = [r['value'] for r in rows]
+                    results[ts_id] = {'min': min(values), 'max': max(values), 'oldest': rows[0]['value']}
+        timeseries_ids = [t for t in timeseries_ids if not derived.is_derived_id(t)]
         # No lock needed for reads - WAL mode handles concurrent read access
         conn = self._get_connection()
         try:

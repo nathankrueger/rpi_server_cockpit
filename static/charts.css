@@ -2388,3 +2388,523 @@ button.error-message {
         animation: none;
     }
 }
+
+/* ==========================================================================
+   Formula series (static/formulas.js): the editor, and their marks in
+   Manage charts
+   ========================================================================== */
+.formula-modal .modal-content.formula-panel {
+    max-width: 620px;
+}
+
+.formula-body {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.fx-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.fx-section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.fx-inputs {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.fx-input {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr) auto 32px;
+    align-items: center;
+    gap: 8px;
+}
+
+.fx-letter {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    background: rgba(var(--accent-rgb), 0.14);
+    color: var(--accent);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 700;
+    font-size: 14px;
+}
+
+.fx-input.is-missing .fx-pick-input {
+    border-color: rgba(var(--bad-rgb), 0.6);
+}
+
+.fx-input-unit {
+    color: var(--text-3);
+    font-size: 12px;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.fx-input-unit:empty {
+    display: none;
+}
+
+.fx-pick {
+    position: relative;
+    min-width: 0;
+}
+
+.fx-results {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    z-index: 4;
+}
+
+.fx-add-input {
+    align-self: flex-start;
+    margin-left: 30px;
+}
+
+.fx-expr-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.fx-eq {
+    color: var(--text-3);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 18px;
+    width: 30px;
+    text-align: center;
+    flex: 0 0 auto;
+}
+
+.input.fx-expr {
+    font-size: 15px;
+    letter-spacing: 0.01em;
+}
+
+.input.is-invalid,
+.input.is-invalid:focus {
+    border-color: var(--bad);
+    box-shadow: 0 0 0 3px rgba(var(--bad-rgb), 0.18);
+}
+
+.fx-templates {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-left: 40px;
+}
+
+button.chip.fx-template {
+    cursor: pointer;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-weight: 500;
+    transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+
+button.chip.fx-template:hover,
+button.chip.fx-template:focus-visible {
+    color: var(--accent);
+    border-color: rgba(var(--accent-rgb), 0.45);
+    background: rgba(var(--accent-rgb), 0.08);
+}
+
+.fx-error {
+    padding-left: 40px;
+    color: var(--bad);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+
+.fx-section > .hint {
+    padding-left: 40px;
+}
+
+/* the preview keeps one height in every state, so the form below never moves */
+.fx-preview {
+    height: 112px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    transition: opacity var(--dur);
+}
+
+.fx-preview.is-loading {
+    opacity: 0.6;
+}
+
+.fx-preview-empty {
+    color: var(--text-3);
+    font-size: 13px;
+    text-align: center;
+}
+
+.fx-now {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.fx-now-val {
+    font-size: 22px;
+    font-weight: 650;
+    line-height: 1;
+}
+
+.fx-now-unit {
+    color: var(--text-2);
+    font-size: 13px;
+}
+
+.fx-now-when {
+    margin-left: auto;
+    color: var(--text-3);
+    font-size: 12px;
+}
+
+.sparkline.fx-spark {
+    height: 40px;
+}
+
+.fx-range {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--text-2);
+}
+
+.fx-range .subtle {
+    margin-left: auto;
+}
+
+.fx-meta {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px;
+    gap: 12px;
+}
+
+.formula-footer .formula-delete {
+    color: var(--bad);
+}
+
+/* Manage charts: a formula series' pill name opens the editor */
+button.series-pill-name.series-pill-formula {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+button.series-pill-formula:hover,
+button.series-pill-formula:focus-visible {
+    color: var(--accent);
+}
+
+.series-pill-fx,
+.result-fx {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    color: var(--accent);
+}
+
+.formula-result .result-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+}
+
+@media (max-width: 520px) {
+    .fx-input {
+        grid-template-columns: 30px minmax(0, 1fr) 32px;
+    }
+
+    .fx-input-unit {
+        display: none;
+    }
+
+    .fx-templates,
+    .fx-error,
+    .fx-section > .hint {
+        padding-left: 0;
+    }
+
+    .fx-meta {
+        grid-template-columns: minmax(0, 1fr) 96px;
+    }
+}
+
+/* --- Data → Sources (static/data-sources.js) */
+.source-card {
+    gap: 14px;
+}
+
+.source-head {
+    align-items: center;
+}
+
+.source-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.source-state {
+    flex: 0 0 auto;
+}
+
+.source-steps {
+    margin: 0;
+    padding-left: 20px;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.source-steps a {
+    color: var(--accent);
+}
+
+.source-keys {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.source-key-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px;
+}
+
+.source-waiting {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-2);
+    font-size: 13px;
+}
+
+.station {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    border-radius: var(--radius);
+    background: var(--surface-sunken);
+    border: 1px solid var(--border);
+}
+
+.station-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    flex-wrap: wrap;
+}
+
+.station-id {
+    min-width: 0;
+}
+
+.station-name {
+    font-size: 14px;
+    font-weight: 620;
+}
+
+.station-seen {
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.station-node,
+.source-fields-head,
+.source-foot {
+    display: flex;
+    align-items: center;
+    gap: 6px 8px;
+    flex-wrap: wrap;
+}
+
+.station-node {
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.station-node > .icon {
+    width: 16px;
+    height: 16px;
+    color: var(--text-3);
+    flex: 0 0 auto;
+}
+
+.station-node-name {
+    color: var(--text);
+}
+
+.station-node {
+    flex-wrap: nowrap;
+}
+
+.station-node-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.source-fields-head .spacer,
+.source-foot .spacer {
+    flex: 1;
+}
+
+.source-fields-head {
+    align-items: baseline;
+}
+
+.source-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px 20px;
+}
+
+.source-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.source-group-title {
+    margin: 0 0 4px 8px;
+    font-size: 11px;
+    font-weight: 620;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+}
+
+.source-field {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background var(--dur);
+}
+
+.source-field:hover {
+    background: rgba(var(--accent-rgb), 0.07);
+}
+
+.source-field input {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+}
+
+.source-field-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.source-field:has(input:not(:checked)) .source-field-name {
+    color: var(--text-3);
+}
+
+.source-val {
+    color: var(--text-2);
+    font-size: 12.5px;
+    white-space: nowrap;
+}
+
+.source-history {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--divider);
+}
+
+.source-history .field-row {
+    flex-wrap: wrap;
+}
+
+.source-history .field-text {
+    flex: 1 1 300px;
+}
+
+.source-history-status:empty {
+    display: none;
+}
+
+.source-history-status .meter {
+    margin-bottom: 6px;
+}
+
+.source-history-text {
+    font-size: 12.5px;
+}
+
+.source-foot {
+    padding-top: 10px;
+    border-top: 1px solid var(--divider);
+}
+
+.source-forget {
+    color: var(--text-3);
+}
+
+.source-forget:hover {
+    color: var(--bad);
+}
+
+@media (max-width: 520px) {
+    .source-head > .icon-chip,
+    .source-title .hint {
+        display: none;
+    }
+
+    .source-history .field-inline {
+        width: 100%;
+    }
+
+    .source-days {
+        flex: 1;
+    }
+
+    .source-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
