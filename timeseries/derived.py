@@ -502,11 +502,17 @@ def _staircase(times: List[float], values: List[float]) -> Tuple[List[float], Op
         level, t0, t1 = values[i], times[i], times[j]
         before = base[e] if e >= 0 else None
         after = base[e + 1] if e + 1 < len(base) else None
-        if after is None:
-            s = slope(base[e - 1], before) if e >= 1 else 0.0
+        if after is None:                     # the end: the trend since the last knot a step away
+            k = e - 1
+            while k >= 0 and abs(base[k][1] - before[1]) < w:
+                k -= 1
+            s = slope(base[k], before) if k >= 0 else 0.0
             after = (t1, before[1] + s * (t1 - before[0]))
-        if before is None:
-            s = slope(after, base[e + 2]) if e + 2 < len(base) else 0.0
+        if before is None:                    # the start, the same way round
+            k = e + 2
+            while k < len(base) and abs(base[k][1] - after[1]) < w:
+                k += 1
+            s = slope(after, base[k]) if k < len(base) else 0.0
             before = (t0, after[1] - s * (after[0] - t0))
         for t in (t0, t1):
             v = before[1] + (after[1] - before[1]) * (t - before[0]) / (after[0] - before[0])

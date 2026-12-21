@@ -495,6 +495,24 @@ def test_a_staircase_that_stopped_slows_down_at_the_end():
     assert 0 < out[-1][1] <= 0.1 / 3.5                         # at most a step over the time since
 
 
+def test_the_trend_carries_on_past_a_flicker_at_the_end():
+    # falling 0.1 °F/h; the last step flickered (42.8, 42.7, 42.8, 42.7) and
+    # the reading has been 42.7 for 4 h since (longer than the window):
+    # still falling, as fast as a step in 4 h allows
+    pts = _stairs(lambda h: 43.5 - 0.1 * h, hours=8)
+    pts = [(t, v) for t, v in pts if t < 7.3 * H]
+    t = pts[-1][0]
+    for v in (42.8, 42.7, 42.8, 42.8, 42.7, 42.8):
+        t += 120
+        pts.append((t, v))
+    flicker = t
+    for _ in range(120):
+        t += 120
+        pts.append((t, 42.7))
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    assert out[-1][1] == pytest.approx(-0.1 / ((t - flicker) / H), rel=0.05)   # was exactly 0
+
+
 def test_readings_that_change_every_sample_are_left_alone():
     ts = [i * 60.0 for i in range(50)]
     smooth = [math.sin(t / 900) for t in ts]
