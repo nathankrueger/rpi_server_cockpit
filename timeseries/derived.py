@@ -33,6 +33,10 @@ history its inputs have, and editing it rewrites the past too.
   each point. A point-to-point difference would turn a sensor's 0.1° step a
   minute into a 6°/h spike, and a 2nd derivative of that is pure noise; the
   fitted slope is exact for a straight line and smooths quantization out.
+  Readings that move in steps (a 0.1° sensor on a slowly changing value) are
+  turned back into the ramp they came from first, and each point's window
+  widens until it holds a few of the steps (_staircase(), _stair_windows()):
+  otherwise the slope is 0 between steps and a spike at each.
   The window widens to DERIV_MIN_STEPS grid steps where the grid is coarse
   (a long range read as bucket means), at the ends of the data the window is
   one-sided (the latest value is the slope over the last 15 minutes), and a
@@ -49,7 +53,7 @@ import json
 import math
 import re
 import time
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 PREFIX = 'fx_'
@@ -74,6 +78,11 @@ DERIV_MAX_WINDOW_MIN = 1440
 DERIV_MAX_ORDER = 3
 MAX_DERIV_PASSES = 6
 DERIV_MIN_STEPS = 4
+# A staircase (a sensor's 0.1° steps, see dequantize()) widens each point's
+# window until it holds this many of the steps, at most DERIV_STAIR_MAX_HALF_S
+# each side: a slope it can't see in fewer steps isn't there to draw.
+DERIV_STAIR_STEPS = 6
+DERIV_STAIR_MAX_HALF_S = 3 * 3600.0
 
 SCHEMA = '''CREATE TABLE IF NOT EXISTS derived_series (
     id TEXT PRIMARY KEY,
@@ -267,7 +276,7 @@ class Formula:
     def __init__(self, fn, stages):
         self.fn = fn
         self.stages = tuple(stages)
-        self.reach = sum(half for _key, _inner, half in self.stages)
+        self.reach = sum(max(half, DERIV_STAIR_MAX_HALF_S) for _key, _inner, half in self.stages)
 
     def __call__(self, env):
         return self.fn(env)
@@ -408,21 +417,160 @@ def _gap_for(times: List[float]) -> float:
     return max(GAP_FLOOR_S, GAP_STEPS * steps[len(steps) // 2])
 
 
+def _same(a: float, b: float) -> bool:
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def dequantize(times: List[float], values: List[float]) -> List[float]:
+    """The line a staircase of readings came from (see _staircase())."""
+    return _staircase(times, values)[0]
+
+
+def _staircase(times: List[float], values: List[float]) -> Tuple[List[float], Optional[List[float]]]:
+    """(values, steps): readings of a slowly changing value from a sensor with a resolution
+    (0.1 °F) are a staircase: the same reading for an hour, then one step.
+    Their slope over any window shorter than a stair is exactly 0, and a
+    spike where a step falls, so a rate of change drawn from them drops to
+    0 between spikes. This gives back the ramp the readings came from.
+
+    A run of 2+ equal readings is a *plateau*: the value was within half a
+    step (w) of that reading all along. The step size is the smallest gap
+    between two plateaus' readings. Between two adjacent plateaus the value
+    crossed their midpoint, so that's a knot, halfway in time between the
+    last reading of one and the first of the next; a reading that isn't
+    part of a plateau (it changes every sample) is a knot itself, except a
+    lone reading above (or below) both its neighbours, a flicker: that one
+    is held within half a step of them (43.0, 43.1, 43.0 is 43.05). Through a
+    plateau the line goes straight from the knot before it to the one after,
+    held within ±w of its reading (so a big jump stays a jump, and a plateau
+    between a rise and a fall stays flat). At the ends, the line carries on
+    the slope before it as far as the plateau allows, so the latest value is
+    the trend until the readings say it has slowed. The result is the line
+    through the knots at each reading's time.
+
+    `steps` are the times the value moved a whole step from the last one:
+    the knots, counting one only once it's a step away from the last counted
+    (so a reading flickering between two levels is no steps at all).
+    derivative() sizes its window by them.
+
+    Readings that change every sample (or nearly) come back unchanged, with
+    steps None: only a series that's mostly plateaus, with at least two
+    levels, is a staircase. O(n)."""
+    n = len(values)
+    if n < 3:
+        return list(values), None
+    runs = []
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and _same(values[j + 1], values[i]):
+            j += 1
+        runs.append((i, j))
+        i = j + 1
+    plateaus = [(i, j) for i, j in runs if j > i]
+    levels = sorted(values[i] for i, _ in plateaus)
+    steps = [b - a for a, b in zip(levels, levels[1:]) if not _same(a, b)]
+    if not steps or 2 * sum(j - i + 1 for i, j in plateaus) < n:
+        return list(values), None
+    w = min(steps) / 2
+    base: List[Tuple[float, float]] = []     # knots between plateaus
+    plat = []                                # (first, last, index of the knot before it)
+    after_plateau = False
+    for i, j in runs:
+        if i == j:
+            v = values[i]
+            if 0 < i < n - 1:                # a flicker: one reading above (or below) both sides
+                lo, hi = sorted((values[i - 1], values[i + 1]))
+                if lo > v:
+                    v = max(v, lo - w)
+                elif hi < v:
+                    v = min(v, hi + w)
+            base.append((times[i], v))
+            after_plateau = False
+            continue
+        if after_plateau:
+            p = plat[-1][1]
+            base.append(((times[p] + times[i]) / 2, (values[p] + values[i]) / 2))
+        plat.append((i, j, len(base) - 1))
+        after_plateau = True
+
+    def slope(a, b):
+        return (b[1] - a[1]) / (b[0] - a[0])
+
+    edges = []
+    for i, j, e in plat:
+        level, t0, t1 = values[i], times[i], times[j]
+        before = base[e] if e >= 0 else None
+        after = base[e + 1] if e + 1 < len(base) else None
+        if after is None:
+            s = slope(base[e - 1], before) if e >= 1 else 0.0
+            after = (t1, before[1] + s * (t1 - before[0]))
+        if before is None:
+            s = slope(after, base[e + 2]) if e + 2 < len(base) else 0.0
+            before = (t0, after[1] - s * (after[0] - t0))
+        for t in (t0, t1):
+            v = before[1] + (after[1] - before[1]) * (t - before[0]) / (after[0] - before[0])
+            edges.append((t, min(max(v, level - w), level + w)))
+    knots = sorted(base + edges)
+    out = []
+    k = 0
+    for t in times:
+        while knots[k + 1][0] < t:
+            k += 1
+        (ta, va), (tb, vb) = knots[k], knots[k + 1]
+        out.append(va + (vb - va) * (t - ta) / (tb - ta) if tb > ta else vb)
+    moves: List[float] = []
+    ref = None
+    for t, v in base:
+        if ref is None or abs(v - ref) >= 0.99 * 2 * w:
+            moves.append(t)
+            ref = v
+    return out, moves
+
+
+def _stair_windows(ts: List[float], moves: List[float], half: float) -> List[float]:
+    """Each point's half window on a staircase: the smallest that holds
+    DERIV_STAIR_STEPS of its steps (the nearest ones, so near the end of the
+    data, the last few), between `half` and DERIV_STAIR_MAX_HALF_S. The
+    nearest k steps are a block of the sorted list that only moves right as
+    t does: O(n)."""
+    k = DERIV_STAIR_STEPS
+    cap = max(half, DERIV_STAIR_MAX_HALF_S)
+    if len(moves) < k:
+        return [cap] * len(ts)
+    out = []
+    lo = 0
+    for t in ts:
+        while lo + k < len(moves) and moves[lo + k] - t < t - moves[lo]:
+            lo += 1
+        out.append(min(cap, max(half, t - moves[lo], moves[lo + k - 1] - t)))
+    return out
+
+
 def derivative(times: List[float], values: List[Optional[float]], half_s: float) -> List[Optional[float]]:
     """d/dt per hour at each time: the least-squares slope of the values
     within ±half_s of it (None values left out), the window widened to
     DERIV_MIN_STEPS steps of the series where it's coarser than that. None
     where the window holds fewer than 3 values or covers less than half its
-    width. One pass with prefix sums (O(n)); times are hours from the middle
-    of the series, so the sums stay small enough that the slope's
-    cancellation costs no visible precision."""
+    width. A staircase of quantized readings is turned back into its ramp
+    first (_staircase()), and each point's window widens until it holds
+    DERIV_STAIR_STEPS of the staircase's steps (≤ DERIV_STAIR_MAX_HALF_S each
+    side): a 0.1° sensor that moves a step an hour shows its slope over a
+    few hours, not 30 minutes, while one moving a step a minute keeps the
+    window it was given. Prefix sums (O(n log n) with the windows'
+    bisects); times are hours from the middle of the series, so the sums
+    stay small enough that the slope's cancellation costs no visible
+    precision."""
     pts = [(t, v) for t, v in zip(times, values) if v is not None]
     out: List[Optional[float]] = [None] * len(times)
     if len(pts) < 3:
         return out
     ts = [t for t, _ in pts]
+    ramp, moves = _staircase(ts, [v for _, v in pts])
+    pts = list(zip(ts, ramp))
     steps = sorted(ts[i + 1] - ts[i] for i in range(len(ts) - 1))
     half = max(half_s, DERIV_MIN_STEPS / 2 * steps[len(steps) // 2])
+    halves = _stair_windows(ts, moves, half) if moves is not None else None
     mid = (ts[0] + ts[-1]) / 2
     sx, sxx, sy, sxy = [0.0], [0.0], [0.0], [0.0]
     for t, v in pts:
@@ -434,13 +582,18 @@ def derivative(times: List[float], values: List[Optional[float]], half_s: float)
     slope_at = {}
     n = len(ts)
     a = b = 0
-    for t in ts:
-        while ts[a] < t - half:
-            a += 1
-        while b < n and ts[b] <= t + half:
-            b += 1
+    for i, t in enumerate(ts):
+        if halves is None:
+            h = half
+            while ts[a] < t - h:
+                a += 1
+            while b < n and ts[b] <= t + h:
+                b += 1
+        else:
+            h = halves[i]
+            a, b = bisect_left(ts, t - h), bisect_right(ts, t + h)
         m = b - a
-        if m < 3 or ts[b - 1] - ts[a] < half:
+        if m < 3 or ts[b - 1] - ts[a] < h:
             continue
         x1, x2 = sx[b] - sx[a], sxx[b] - sxx[a]
         y1, xy = sy[b] - sy[a], sxy[b] - sxy[a]

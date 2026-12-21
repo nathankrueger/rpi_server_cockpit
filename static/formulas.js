@@ -159,7 +159,7 @@
             h('div.fx-error#formula-error', { role: 'alert', hidden: !state.error, text: state.error || '' }),
             h('div.hint', { text: 'Letters are the inputs. + − × ÷ ^ and ( ), and abs, min, max, avg, round, sqrt, log, exp, clamp. '
                 + 'Inputs are matched in time: each point is worked out wherever every input has a reading, in between readings by interpolation.' }),
-            h('div.hint.fx-hint-deriv', { text: 'deriv(x) is how fast x changes, per hour, from a line fitted through 30 minutes of readings; '
+            h('div.hint.fx-hint-deriv', { text: 'deriv(x) is how fast x changes, per hour, from a line fitted through 30 minutes of readings (longer for a sensor that moves in small steps, until it holds a few of them); '
                 + 'deriv(x, 2) and deriv(x, 3) are the 2nd and 3rd derivatives, and they nest: deriv(A − B), deriv(deriv(A)). '
                 + 'Those are noisier: a third number widens the window, in minutes, e.g. deriv(A, 2, 120).' })));
 

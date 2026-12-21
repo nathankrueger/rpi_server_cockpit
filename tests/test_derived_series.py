@@ -412,6 +412,96 @@ def test_quantized_noisy_readings_give_a_steady_slope():
     assert max(abs(v) for v in d2) < 0.1
 
 
+def _stairs(f, step=120, hours=12, start=0.0, q=0.1):
+    """f sampled every `step` s and read to the nearest q, like a 0.1° sensor."""
+    return [(t, round(round(v / q) * q, 6)) for t, v in _series(f, step=step, hours=hours, start=start)]
+
+
+def test_a_slow_staircase_reads_as_its_ramp():
+    # 0.2 °F/h read to 0.1 every 2 min: the same reading for 30 min, then a step
+    pts = _stairs(lambda h: 40 + 0.2 * h)
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    assert len(out) >= len(pts) - 2                           # all but the very ends' short windows
+    for t, v in out:
+        if 0.5 * H <= t <= 11.5 * H:
+            assert v == pytest.approx(0.2, abs=0.02), t / H   # was 0 between the steps, ~0.4 at each
+    assert out[-1][1] == pytest.approx(0.2, abs=0.05)        # the latest value carries the trend
+    assert derived.dequantize([t for t, _ in pts], [v for _, v in pts]) != [v for _, v in pts]
+
+
+def test_a_staircase_through_a_formula_of_two_inputs():
+    a = _stairs(lambda h: 44 - 0.1 * h)
+    b = [(t + 47, v) for t, v in _stairs(lambda h: 46 - 0.3 * h, hours=12)]
+    out = evaluate(_fn('deriv(min(A, B))'), {'A': a, 'B': b}, start=H, end=11 * H)
+    assert out and not [v for _, v in out if v == 0]
+    for t, v in out:
+        want = -0.1 if 44 - 0.1 * t / H < 46 - 0.3 * t / H else -0.3
+        if abs((44 - 0.1 * t / H) - (46 - 0.3 * t / H)) > 0.3:  # away from where min() switches
+            assert v == pytest.approx(want, abs=0.05), t / H
+
+
+def test_flickering_readings_give_a_smooth_line():
+    # a 0.1 °F/h rise read to 0.1 with a little noise: near each step the
+    # reading flickers 43.0, 43.1, 43.0, 43.1 for a while (the camper closet)
+    import random
+    rnd = random.Random(3)
+    pts = [(t, round(v + rnd.gauss(0, 0.02), 1)) for t, v in _series(lambda h: 43 + 0.1 * h, step=120, hours=24)]
+    flips = sum(1 for (_, a), (_, b), (_, c) in zip(pts, pts[1:], pts[2:]) if a == c != b)
+    assert flips > 20                                         # it really flickers
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    inside = [v for t, v in out if 4 * H <= t <= 20 * H]
+    assert min(inside) > 0.06 and max(inside) < 0.14
+
+
+def test_a_staircase_that_speeds_up_keeps_up():
+    # 0.1 °F/h for 8 h (a step every hour), then 1 °F/h (a step every 6 min):
+    # the window holds a few steps, so it narrows as the steps come faster
+    pts = _stairs(lambda h: 40 + 0.1 * h if h < 8 else 40.8 + (h - 8), hours=12)
+    out = dict(evaluate(_fn('deriv(A)', 'A'), {'A': pts}))
+    assert out[2 * H] == pytest.approx(0.1, abs=0.03)
+    assert out[9 * H] == pytest.approx(1.0, abs=0.1)          # an hour after it sped up
+    assert out[11 * H] == pytest.approx(1.0, abs=0.05)
+
+
+def test_a_staircase_peak_rises_then_falls():
+    pts = _stairs(lambda h: 50 - 0.1 * (h - 6) ** 2)
+    out = dict(evaluate(_fn('deriv(A)', 'A'), {'A': pts}))
+    for h in (3, 4, 8, 9):
+        want = -0.2 * (h - 6)
+        assert out[h * H] == pytest.approx(want, abs=0.15), h
+        assert (out[h * H] > 0) == (want > 0)
+
+
+def test_a_jump_in_a_staircase_stays_a_jump():
+    # flat at 40 (with a 0.1 blip, so there are steps to measure), a 5° jump at 10 h, flat at 45
+    pts = [(t, 45.0 if t >= 10 * H else 40.1 if H <= t < 1.5 * H else 40.0)
+           for t, _ in _series(lambda h: 0, step=120, hours=16)]
+    ts = [t for t, _ in pts]
+    line = dict(zip(ts, derived.dequantize(ts, [v for _, v in pts])))
+    assert line[10 * H - 120] <= 40.05 and line[10 * H] >= 44.95      # not smeared over the plateaus
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    rise = sum(v * 120 / H for t, v in out if 6 * H <= t <= 14 * H)
+    assert rise == pytest.approx(5.0, abs=0.2)                        # the rate adds up to the jump
+    for t, v in out:
+        if 5 * H <= t <= 6.5 * H or t >= 13.5 * H:                    # outside both windows
+            assert abs(v) < 0.05, t / H
+
+
+def test_a_staircase_that_stopped_slows_down_at_the_end():
+    # rising 0.2 °F/h for 6 h, then the same reading for the last 4 h
+    pts = _stairs(lambda h: 40 + 0.2 * min(h, 6.1), hours=10)
+    out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
+    assert out[len(out) // 3][1] == pytest.approx(0.2, abs=0.03)
+    assert 0 < out[-1][1] <= 0.1 / 3.5                         # at most a step over the time since
+
+
+def test_readings_that_change_every_sample_are_left_alone():
+    ts = [i * 60.0 for i in range(50)]
+    smooth = [math.sin(t / 900) for t in ts]
+    assert derived.dequantize(ts, smooth) == smooth
+    assert derived.dequantize(ts, [3.0] * 50) == [3.0] * 50   # one level: nothing to undo
+
+
 def test_a_gap_stays_a_gap():
     pts = [p for p in _series(lambda h: 4 * h) if not 3 * H < p[0] < 6 * H]
     out = evaluate(_fn('deriv(A)', 'A'), {'A': pts})
@@ -433,9 +523,10 @@ def test_too_few_readings_give_nothing():
 
 def test_a_formula_knows_how_far_its_derivatives_look():
     assert _fn('A - B').reach == 0
-    assert _fn('deriv(A)', 'A').reach == 900
-    assert _fn('deriv(A, 3)', 'A').reach == 2700
-    assert _fn('deriv(deriv(A, 1, 60))', 'A').reach == 1800 + 900
+    # each derivative may widen to DERIV_STAIR_MAX_HALF_S on a staircase
+    assert _fn('deriv(A)', 'A').reach == 3 * H
+    assert _fn('deriv(A, 3)', 'A').reach == 9 * H
+    assert _fn('deriv(deriv(A, 1, 60))', 'A').reach == 6 * H
 
 
 @pytest.mark.parametrize('expr, message', [
