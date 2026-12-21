@@ -64,6 +64,7 @@ STUB = r"""
     const path = String(url).replace(/^[a-z]+:\/\/[^/]*/, '').split('?')[0];
     const body = opts && opts.body ? JSON.parse(opts.body) : {};
     if (path === '/api/timeseries/list') return reply(F.list);
+    if (path === '/api/timeseries/data/batch' && body.limit !== 1) window.__sparkBody = body;
     if (path === '/api/timeseries/data/batch') return reply(body.limit === 1 ? F.latest : F.sparks);
     if (path === '/api/timeseries/minmax/batch') return reply(F.minmax);
     if (path === '/api/notify/rules') return reply(RULES);
@@ -184,6 +185,19 @@ await updateSensorSparks();
 await wait(50);
 mo.disconnect();
 check('a redraw only edits the charts in place', recs.length === 0, recs.slice(0, 5).map(r => r.target.className));
+
+// gaps: a real silence breaks the line; a sensor that just reports seldom doesn't
+check('the charts ask for points spread evenly over time', window.__sparkBody && window.__sparkBody.downsample_algorithm === 'lttb_time', window.__sparkBody);
+const pieces = (hours) => {   // how many pieces the line is in, for readings at these hours of the window
+    const t0 = sensorSparkWindow.start;
+    sensorSparks[__SHOP__] = {t: hours.map(h => t0 + h * 3600), v: hours.map((h, i) => 40 + i % 3)};
+    drawSensorSpark(tile(__SHOP__), __SHOP__);
+    return (chart(__SHOP__).querySelector('path.line').getAttribute('d').match(/M/g) || []).length;
+};
+const hoursTo = (from, to, step) => { const a = []; for (let h = from; h <= to; h += step) a.push(h); return a; };
+check('steady readings are one line', pieces(hoursTo(0, 24, 0.6)) === 1);
+check('five silent hours break it in two', pieces([...hoursTo(0, 9, 0.6), ...hoursTo(14, 24, 0.6)]) === 2);
+check('a sensor that reports every 3 hours is one line, not all gaps', pieces(hoursTo(0, 24, 3)) === 1);
 """
 
 

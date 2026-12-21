@@ -874,7 +874,9 @@ function drawSensorSpark(item, id) {
     const x = t => Math.max(0, Math.min(W, ((t - win.start) / span) * W));
     const y = v => H * (1 - (v - lo) / (hi - lo));
     // A silence longer than four of the chart's steps is a gap, not a slope
-    const gap = (span / 40) * 4;
+    // (for a sensor that reports less often than that, longer than three of its own)
+    const steps = pts.slice(1).map((p, i) => p[0] - pts[i][0]).sort((a, b) => a - b);
+    const gap = Math.max((span / 40) * 4, steps[steps.length >> 1] * 3);
     let d = '';
     let fill = '';
     let segStart = 0;
@@ -1169,6 +1171,8 @@ async function updateSensorSparks() {
     const [sparks] = await Promise.all([
         C.postJSON('/api/timeseries/data/batch', {
             timeseries_ids: [...selectedSensorIds], start, end: now, max_datapoints: 40,
+            // even in time: by count, a stretch recorded less often gets so few points it reads as a gap
+            downsample_algorithm: 'lttb_time',
         }, 30000).catch((error) => { console.warn('Sensor charts unavailable:', error.message); return null; }),
         updateSensorRules(),
     ]);

@@ -172,7 +172,7 @@ def get_timeseries_data_batch():
             "end": 1234567900.0,    // optional
             "limit": 1000,          // optional (for latest query)
             "max_datapoints": 10000, // optional (for downsampling)
-            "downsample_algorithm": "lttb" // optional: "lttb" (default) or "average"
+            "downsample_algorithm": "lttb" // optional: "lttb" (default), "lttb_time" (points spread evenly over time) or "average"
         }
 
     Returns:

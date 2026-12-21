@@ -251,7 +251,8 @@ class TimeseriesDB:
             start_time: Start timestamp (Unix seconds)
             end_time: End timestamp (Unix seconds)
             max_points: Optional maximum number of points to return (downsampled)
-            algorithm: Downsampling algorithm - 'lttb' (preserves peaks) or 'average' (smooths outliers)
+            algorithm: Downsampling algorithm - 'lttb' (preserves peaks), 'lttb_time' (the same, its
+                points spread evenly over time) or 'average' (smooths outliers)
 
         Returns:
             List of dicts with 'timestamp' and 'value' keys
@@ -290,7 +291,7 @@ class TimeseriesDB:
                 data = self._smooth_moving_average(data)
 
             if max_points and len(data) > max_points:
-                data = self._downsample_lttb(data, max_points)
+                data = self._downsample_lttb(data, max_points, by_time=algorithm == 'lttb_time')
 
             return data
         finally:
@@ -418,7 +419,24 @@ class TimeseriesDB:
                 data.append({'timestamp': row['t_last'], 'value': v_max})
         return data
 
-    def _downsample_lttb(self, data: List[Dict[str, Any]], threshold: int) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _time_buckets(data: List[Dict[str, Any]], count: int) -> List[tuple]:
+        """The interior points as (start, end) index ranges, one per equal stretch of time that has any."""
+        first = data[0]['timestamp']
+        width = (data[-1]['timestamp'] - first) / count
+        ranges: List[tuple] = []
+        current = None
+        for j in range(1, len(data) - 1):
+            bucket = int((data[j]['timestamp'] - first) / width)
+            if bucket != current:
+                current = bucket
+                ranges.append((j, j + 1))
+            else:
+                ranges[-1] = (ranges[-1][0], j + 1)
+        return ranges
+
+    def _downsample_lttb(self, data: List[Dict[str, Any]], threshold: int,
+                         by_time: bool = False) -> List[Dict[str, Any]]:
         """
         Downsample data using the Largest Triangle Three Buckets (LTTB) algorithm.
 
@@ -428,6 +446,12 @@ class TimeseriesDB:
         Args:
             data: List of datapoints with 'timestamp' and 'value' keys
             threshold: Target number of datapoints in output
+            by_time: Buckets of equal time instead of equal numbers of points.
+                With equal numbers, a stretch recorded less often gets few
+                points (a day that is half 5-minute history, half readings a
+                minute: 1 in 6), far enough apart to look like missing data.
+                Empty stretches give no point, so fewer than threshold may
+                come back, and two points far apart mean a real silence.
 
         Returns:
             Downsampled list of datapoints
@@ -438,15 +462,18 @@ class TimeseriesDB:
         # Always include first and last points
         sampled = [data[0]]
 
-        # Bucket size (number of datapoints in each bucket)
-        bucket_size = (len(data) - 2) / (threshold - 2)
+        if by_time and data[-1]['timestamp'] > data[0]['timestamp']:
+            ranges = self._time_buckets(data, threshold - 2)
+            ranges.append((len(data) - 1, len(data)))    # the last point: what the last bucket looks ahead to
+        else:
+            # Bucket size (number of datapoints in each bucket)
+            bucket_size = (len(data) - 2) / (threshold - 2)
+            ranges = [(int(i * bucket_size) + 1, min(int((i + 1) * bucket_size) + 1, len(data)))
+                      for i in range(threshold - 1)]
 
-        point_index = 0
-
-        for i in range(threshold - 2):
+        for i in range(len(ranges) - 1):
             # Calculate point average for next bucket (for area calculation)
-            avg_range_start = int((i + 1) * bucket_size) + 1
-            avg_range_end = min(int((i + 2) * bucket_size) + 1, len(data))
+            avg_range_start, avg_range_end = ranges[i + 1]
 
             avg_x = 0.0
             avg_y = 0.0
@@ -465,8 +492,7 @@ class TimeseriesDB:
                 avg_y = data[-1]['value'] if data[-1]['value'] is not None else 0
 
             # Get the range for this bucket
-            range_offs = int(i * bucket_size) + 1
-            range_to = int((i + 1) * bucket_size) + 1
+            range_offs, range_to = ranges[i]
 
             # Point a (previous selected point)
             point_a_x = sampled[-1]['timestamp']
@@ -476,7 +502,7 @@ class TimeseriesDB:
             max_area_point = range_offs
 
             # Find point in current bucket that forms largest triangle
-            for j in range(range_offs, min(range_to, len(data))):
+            for j in range(range_offs, range_to):
                 point_val = data[j]['value'] if data[j]['value'] is not None else 0
 
                 # Calculate triangle area
@@ -595,7 +621,7 @@ class TimeseriesDB:
         if algorithm == 'average' and len(data) > 2:
             data = self._smooth_moving_average(data)
         if max_points and len(data) > max_points:
-            data = self._downsample_lttb(data, max_points)
+            data = self._downsample_lttb(data, max_points, by_time=algorithm == 'lttb_time')
         return data
 
     def _derived_latest(self, timeseries_id: str, limit: int) -> List[Dict[str, Any]]:
