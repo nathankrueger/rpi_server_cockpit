@@ -1880,9 +1880,13 @@
     font-variant-numeric: tabular-nums;
 }
 
+/* The graph is the part of a stat card that gives: it fills whatever height
+   the card is set to, and shrinks (to 18px) before the card has to scroll. */
 #ram-spark,
 #cpu-spark {
-    height: 34px;
+    flex: 1 1 34px;
+    height: auto;
+    min-height: 18px;
 }
 
 .disk-visual {
@@ -1927,8 +1931,8 @@
 
 .net-spark {
     position: relative;
-    height: 40px;
-    margin-top: auto;
+    flex: 1 1 40px;
+    min-height: 18px;
 }
 
 .net-spark .sparkline {

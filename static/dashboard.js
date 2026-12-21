@@ -2182,7 +2182,11 @@ function handleSystemStatsUpdate(stats) {
         setText('ram-detail', `${stats.ram_used_gb} / ${stats.ram_total_gb} GB`);
         updateMeter('ram-progress', stats.ram_percent);
         history.ram.push(Number(stats.ram_percent));
-        C.sparkline(document.getElementById('ram-spark'), history.ram.values, { min: 0, max: 100, capacity: history.ram.capacity });
+        // Up to the next 10% above the peak: on a 0-100 scale a quarter-full
+        // Pi is a line along the bottom of an empty card. The meter under it
+        // has the whole 0-100.
+        const top = Math.min(100, 10 * Math.ceil((Math.max(...history.ram.values) + 1) / 10));
+        C.sparkline(document.getElementById('ram-spark'), history.ram.values, { min: 0, max: top, capacity: history.ram.capacity });
     }
 
     if (stats.disk_percent !== undefined) {

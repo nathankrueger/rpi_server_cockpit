@@ -1454,6 +1454,7 @@ input[type="range"] {
 /* Key/value list */
 .kv {
     display: grid;
+    margin: 0;
     grid-template-columns: auto 1fr;
     gap: 6px 14px;
     font-size: 13px;

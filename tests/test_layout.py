@@ -685,3 +685,68 @@ localStorage.setItem('cockpit.layout.full.dashboard.services', JSON.stringify({
 def test_phone_gets_its_own_layout(tmp_path):
     page = _render_dashboard(tmp_path, PHONE_TEST, PHONE_SEED)
     _assert_all(_run(page, 600, 2000))  # 600px: headless can't go below 500; <=760 is compact
+
+
+FIT_TEST = r"""
+for (let i = 0; i < 60 && !document.querySelector('#cpu-cores-container .core'); i++) await wait(50);
+if (PHONE) document.getElementById('system-grid').style.width = '366px';   // a 390px phone
+await wait(100);
+const card = (id) => document.querySelector(`[data-widget-id="${id}"]`);
+const body = (id) => card(id).querySelector('.card-body');
+const over = (id) => body(id).scrollHeight - body(id).clientHeight;
+const H = (sel) => document.querySelector(sel).getBoundingClientRect().height;
+// px between the end of the card's content and the end of its body
+const free = (id) => {
+    const b = body(id);
+    return b.getBoundingClientRect().bottom - parseFloat(getComputedStyle(b).paddingBottom) - b.lastElementChild.getBoundingClientRect().bottom;
+};
+const GRAPHS = {'stat:cpu': '#cpu-spark', 'stat:ram': '#ram-spark', 'stat:net': '.net-spark'};
+Object.keys(SIZES).forEach(id => {
+    check(`${id} has the height that was set`, card(id).dataset.h === String(SIZES[id].h), card(id).dataset.h);
+    check(`${id}: everything fits, so there is nothing to scroll`, over(id) <= 0, over(id));
+});
+check('CPU: the graph is what gave', H('#cpu-spark') >= 18 && H('#cpu-spark') < 60, H('#cpu-spark'));
+check('…the core bars are whole', H('.core-bar') === 34, H('.core-bar'));
+for (const px of [240, 320, 480]) {
+    for (const [id, sel] of Object.entries(GRAPHS)) {
+        card(id).style.height = '240px';
+        const before = H(sel);
+        card(id).style.height = px + 'px';
+        check(`${id} at ${px}: the graph takes all the height added`, Math.abs(H(sel) - before - (px - 240)) < 1, [before, H(sel)]);
+        check(`${id} at ${px}: nothing empty under the content, nothing to scroll`, Math.abs(free(id)) < 1 && over(id) <= 0, [free(id), over(id)]);
+    }
+}
+check('both throughput lines fill their graph', H('#down-spark') === H('.net-spark') && H('#up-spark') === H('.net-spark'), [H('#down-spark'), H('.net-spark')]);
+// a quarter-full Pi draws most of the graph, not a line along the bottom of a 0-100 one
+const ramLine = () => {
+    const l = document.querySelector('#ram-spark path.line').getBoundingClientRect(), g = document.getElementById('ram-spark').getBoundingClientRect();
+    return (g.bottom - (l.top + l.bottom) / 2) / g.height;
+};
+for (const [pct, lo, hi] of [[26, 0.8, 0.95], [45, 0.85, 0.97], [99.5, 0.9, 1]]) {
+    for (let i = 0; i < 60; i++) __emit('system_stats', {...SYSTEM, ram_percent: pct});
+    check(`Memory at ${pct}%: its line is high in the graph, zero at the bottom`, ramLine() > lo && ramLine() < hi, ramLine());
+}
+card('stat:cpu').style.height = '160px';
+check('a card really too small still scrolls', over('stat:cpu') > 20 && getComputedStyle(body('stat:cpu')).overflowY === 'auto', over('stat:cpu'));
+check('…with its graph at its smallest', H('#cpu-spark') === 18, H('#cpu-spark'));
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+@pytest.mark.parametrize('density', ['compact', 'comfortable'])
+@pytest.mark.parametrize('width', [1240, 600])
+def test_stat_graphs_fill_the_card_and_it_scrolls_only_when_it_must(tmp_path, density, width):
+    """The CPU card at 240 px was 1-5 px short and showed a scrollbar, as did
+    System at 160 px, whose list had the browser's default <dl> margins; and
+    Memory's graph stayed a 34 px strip however tall the card was."""
+    phone = width == 600
+    sizes = {'stat:cpu': {'w': 4, 'h': 240}, 'stat:ram': {'w': 3, 'h': 240}, 'stat:net': {'w': 5, 'h': 240},
+             'stat:sys': {'w': 4, 'h': 160}}
+    if phone:
+        for k in ('stat:ram', 'stat:net'):
+            sizes[k]['ws'] = 6
+    system = dict(FIXTURES['/api/system'], load_avg=[3.62, 2.36, 2.23])
+    seed = (f"window.SIZES = {json.dumps(sizes)}; window.SYSTEM = {json.dumps(system)}; window.PHONE = {json.dumps(phone)}; localStorage.setItem('cockpit.density', '{density}');"
+            f"localStorage.setItem('cockpit.layout.{'compact' if phone else 'full'}.dashboard.system', JSON.stringify({{order: [], sizes: SIZES}}));")
+    page = _render_dashboard(tmp_path, FIT_TEST, seed, fixtures=dict(FIXTURES, **{'/api/system': system}))
+    _assert_all(_run(page, width, 1600))
