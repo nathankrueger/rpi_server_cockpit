@@ -22,6 +22,7 @@
  * `_length`): internals, but stable within the vendored 2.x bundle.
  *   opts.formatX({x, index, input, spanMs}) -> {title, sub}
  *   opts.formatValue(y, input) -> {text, unit, tone: 'up'|'down'|undefined}
+ *   opts.colorOf(y, input) -> '#rrggbb' for the value's dot and swatch, or null (the line's color)
  * `input` is the trace object the page passed to Plotly (gd.data[i]).
  */
 (function () {
@@ -250,7 +251,7 @@
             const dot = s.dotsEl.appendChild(el('span', 'chart-readout-dot'));
             dot.style.setProperty('--c', r.color);
             dot.style.setProperty('--c-soft', softColor(r.color));
-            return { row, val, num, unit, dot };
+            return { row, val, num, unit, dot, swatch, tint: r.color };
         });
         s.card.classList.toggle('is-single', rows.length === 1);
     }
@@ -331,6 +332,15 @@
             if (els.num.nodeValue !== v.text) els.num.nodeValue = v.text;
             setText(els.unit, v.unit || '');
             els.row.classList.toggle('is-missing', missing);
+            // a line colored by its value (Charts): the dot and swatch take the color at this value
+            const tint = (!missing && o.colorOf && o.colorOf(r.y, r.input)) || r.color;
+            if (els.tint !== tint) {
+                els.tint = tint;
+                [els.dot, els.swatch].forEach(el => {
+                    el.style.setProperty('--c', tint);
+                    el.style.setProperty('--c-soft', softColor(tint));
+                });
+            }
             if ((els.val.dataset.tone || '') !== (v.tone || '')) {
                 if (v.tone) els.val.dataset.tone = v.tone; else delete els.val.dataset.tone;
             }

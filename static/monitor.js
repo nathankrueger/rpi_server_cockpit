@@ -91,6 +91,7 @@ let sensorSparkWindow = null;       // {start, end} (epoch s) the tile charts sp
 const sensorThresholds = {};        // id -> [{op, value, name, firing}]: the alert lines on its chart
 let sensorLayout = null;            // the tiles' sizes (Layout, resize only: order is selectedSensors)
 const SENSOR_COLORS_KEY = 'monitor.sensorColors';   // {id: '#rrggbb'}, picked per tile (synced)
+const SENSOR_GRADIENTS_KEY = 'monitor.sensorGradients';   // {id: gradient} (Cockpit.gradients), a line colored by value (synced)
 const lastMinmax = {};              // id -> last good min/max (a failed lookup keeps it)
 let monitorGrid = null;
 
@@ -862,6 +863,7 @@ function drawSensorSpark(item, id) {
     if (empty) {
         setAttr(line, 'd', '');
         setAttr(area, 'd', '');
+        paintSensorGradient(chart, id, null);
         syncThresholdLines(chart, [], 0, 1, item.dataset.units);
         return;
     }
@@ -889,6 +891,8 @@ function drawSensorSpark(item, id) {
     closeSeg(pts.length - 1);
     setAttr(line, 'd', d);
     setAttr(area, 'd', fill);
+    const values = pts.map(p => p[1]);
+    paintSensorGradient(chart, id, { lo: Math.min(...values), hi: Math.max(...values), y });
 
     setIf(chart.querySelector('.sensor-y-max'), 'textContent', fmtAxis(hi));
     setIf(chart.querySelector('.sensor-y-min'), 'textContent', fmtAxis(lo));
@@ -897,6 +901,18 @@ function drawSensorSpark(item, id) {
     setIf(chart.querySelector('.sensor-x-mid'), 'textContent', fmtAxisTime((win.start + win.end) / 2, hours));
     setIf(chart.querySelector('.sensor-x-end'), 'textContent', 'now');
     syncThresholdLines(chart, shown, lo, hi, item.dataset.units);
+}
+
+/** Color a tile's line (and its fill) by value where a gradient is set for the sensor, else its color. */
+function paintSensorGradient(chart, id, data) {
+    const svg = chart.querySelector('svg.sensor-spark');
+    const line = svg.querySelector('path.line');
+    const area = svg.querySelector('path.area');
+    const g = data && sensorGradient(id);
+    const url = g ? C.gradients.paint(svg, `value-${id}`.replace(/[^\w-]/g, '_'), g, data.lo, data.hi, data.y) : '';
+    setIf(line.style, 'stroke', url);
+    setIf(area.style, 'fill', url);
+    setIf(area.style, 'fillOpacity', url ? '0.16' : '');
 }
 
 /** One dashed line per alert threshold in range, kept in place across redraws. */
@@ -927,7 +943,24 @@ function sensorColor(id) {
     return palette[i % palette.length];
 }
 
+function sensorGradients() {
+    const all = C.store.getJSON(SENSOR_GRADIENTS_KEY, {});
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+}
+
+/** A tile's gradient (its line colored by value), or null. */
+function sensorGradient(id) {
+    return C.gradients.normalize(sensorGradients()[id]);
+}
+
 function applySensorColor(item, id) {
+    const swatch = item.querySelector('.sensor-swatch');
+    const g = sensorGradient(id);
+    const bg = g ? C.gradients.css(g) : '';
+    if (swatch && swatch.dataset.gradient !== bg) {
+        swatch.dataset.gradient = bg;
+        swatch.style.background = bg;
+    }
     const rgb = C.hexToRgb(sensorColor(id));
     const value = rgb ? `${rgb.r}, ${rgb.g}, ${rgb.b}` : '';
     if (item.style.getPropertyValue('--spark-rgb') !== value) {
@@ -937,10 +970,20 @@ function applySensorColor(item, id) {
 }
 
 function recolorSensorTiles() {
-    document.querySelectorAll('#sensor-data > .sensor-item').forEach(el => applySensorColor(el, el.dataset.sortId));
+    document.querySelectorAll('#sensor-data > .sensor-item').forEach((el) => {
+        applySensorColor(el, el.dataset.sortId);
+        drawSensorSpark(el, el.dataset.sortId);    // its gradient, if it has one
+    });
+}
+
+/** {lo, hi} of the readings a tile's chart shows, or null. */
+function sparkRange(id) {
+    const vs = ((sensorSparks[id] || {}).v || []).filter(v => typeof v === 'number' && isFinite(v));
+    return vs.length ? { lo: Math.min(...vs), hi: Math.max(...vs) } : null;
 }
 
 function openSensorColor(anchor, id) {
+    const item = anchor.closest('.sensor-item');
     C.colorPicker.open(anchor, {
         value: sensorColor(id),
         label: 'Line color',
@@ -951,6 +994,19 @@ function openSensorColor(anchor, id) {
             if (Object.keys(all).length) C.store.setJSON(SENSOR_COLORS_KEY, all);
             else C.store.remove(SENSOR_COLORS_KEY);
             recolorSensorTiles();
+        },
+        gradient: {
+            value: sensorGradient(id),
+            units: item ? item.dataset.units : '',
+            range: sparkRange(id),
+            onChange: (g) => {
+                const all = sensorGradients();
+                if (g) all[id] = g;
+                else delete all[id];
+                if (Object.keys(all).length) C.store.setJSON(SENSOR_GRADIENTS_KEY, all);
+                else C.store.remove(SENSOR_GRADIENTS_KEY);
+                recolorSensorTiles();
+            },
         },
     });
 }

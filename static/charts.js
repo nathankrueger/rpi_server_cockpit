@@ -506,6 +506,97 @@ function setSeriesColor(chartId, seriesId, color) {
     if (plotDiv && plotDiv.dataset.plotted === '1') plotChart(config, lastDataBySeriesId);
 }
 
+/** A series' value gradient in a chart (Cockpit.gradients), or null: the line is one color. */
+function seriesGradient(config, seriesId) {
+    return C.gradients.normalize(config.gradients && config.gradients[seriesId]);
+}
+
+/** Set (or clear, with null) it; the line is recolored in place, no Plotly redraw. */
+function setSeriesGradient(chartId, seriesId, gradient) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    if (!config) return;
+    config.gradients = Object.assign({}, config.gradients);
+    if (gradient) config.gradients[seriesId] = gradient;
+    else delete config.gradients[seriesId];
+    if (!Object.keys(config.gradients).length) delete config.gradients;
+    saveChartConfigs();
+    const plotDiv = chartPlotFor(chartId);
+    if (plotDiv && plotDiv.dataset.plotted === '1') paintGradients(plotDiv);
+}
+
+/** What a series' swatch shows: its gradient, or its color. */
+function seriesSwatch(config, seriesId) {
+    const g = seriesGradient(config, seriesId);
+    return g ? C.gradients.css(g) : seriesColor(config, seriesId);
+}
+
+/** {lo, hi} of a trace's values (kept per array: the readout asks on every move). */
+const yExtents = new WeakMap();
+function yExtent(ys) {
+    if (!ys || typeof ys !== 'object') return { lo: NaN, hi: NaN };
+    let e = yExtents.get(ys);
+    if (!e) {
+        e = { lo: Infinity, hi: -Infinity };
+        for (let i = 0; i < ys.length; i++) {
+            const v = ys[i];
+            if (typeof v !== 'number' || !isFinite(v)) continue;
+            if (v < e.lo) e.lo = v;
+            if (v > e.hi) e.hi = v;
+        }
+        yExtents.set(ys, e);
+    }
+    return e;
+}
+
+/**
+ * Color a chart's lines by value where the chart says so: a vertical gradient
+ * in the plot's y pixels (Cockpit.gradients.paint) as the line's stroke, and
+ * the same one along its legend sample. Plotly puts the plain color back on
+ * every redraw (zoom, resize, react), so this runs on each plotly_afterplot.
+ */
+function paintGradients(gd) {
+    const config = chartConfigs.find(c => c.id === gd.__chartId);
+    const fl = gd._fullLayout;
+    const svg = gd.querySelector('.main-svg');
+    if (!config || !fl || !fl.yaxis || !svg) return;
+    const paintAll = (groups, legend) => groups.forEach((g) => {
+        const cd = g.__data__;
+        const trace = cd && cd[0] && cd[0].trace;
+        const id = trace && trace.meta && trace.meta.id;
+        if (!id) return;
+        const grad = seriesGradient(config, id);
+        g.querySelectorAll('path.js-line').forEach((path) => {
+            if (!grad) {
+                if (/url\(["']?#value-/.test(path.style.stroke)) path.style.stroke = trace.line.color;
+                return;
+            }
+            const { lo, hi } = yExtent(trace.y);
+            const gid = `value-${config.id}-${id}`.replace(/[^\w-]/g, '_') + (legend ? '-legend' : '');
+            let url;
+            if (legend) {
+                const e = C.gradients.extent(grad, lo, hi);
+                const box = path.getBBox();
+                url = C.gradients.paint(svg, gid, grad, lo, hi,
+                    v => (e.up > e.down ? box.x + ((v - e.down) / (e.up - e.down)) * box.width : box.x), 'x');
+            } else {
+                url = C.gradients.paint(svg, gid, grad, lo, hi, v => fl.yaxis.c2p(v));
+            }
+            path.style.stroke = url;
+        });
+    });
+    paintAll(gd.querySelectorAll('.scatterlayer .trace'), false);
+    paintAll(gd.querySelectorAll('.legend .traces'), true);
+}
+
+/** The readout's color for a value (its dot and swatch), or null: the line's own. */
+function readoutColor(gd, y, input) {
+    const config = chartConfigs.find(c => c.id === gd.__chartId);
+    const grad = config && input && input.meta && seriesGradient(config, input.meta.id);
+    if (!grad) return null;
+    const { lo, hi } = yExtent(input.y);
+    return C.gradients.colorAt(grad, y, lo, hi);
+}
+
 // Build traces and layout for a chart
 function buildChartConfig(chartConfig, seriesDataList) {
     const traces = seriesDataList.map((ts, traceIndex) => ({
@@ -513,7 +604,7 @@ function buildChartConfig(chartConfig, seriesDataList) {
         y: ts.data.map(point => point.value),
         mode: 'lines',
         name: ts.name,
-        meta: { units: ts.units || '' }, // for the readout (chart-readout.js)
+        meta: { units: ts.units || '', id: ts.id }, // for the readout (chart-readout.js) and paintGradients()
         line: {
             width: 2,
             // Color follows the series' slot in this chart's config, not its rank in the response
@@ -716,7 +807,13 @@ function plotChart(config, dataBySeriesId) {
         Plotly.newPlot(plotDiv, traces, layout, PLOTLY_OPTIONS);
         plotDiv.dataset.plotted = '1';
     }
-    ChartReadout.attach(plotDiv);
+    plotDiv.__chartId = config.id;
+    if (plotDiv._ev && plotDiv.__gradientEv !== plotDiv._ev) {   // Plotly.purge drops the emitter
+        plotDiv.__gradientEv = plotDiv._ev;
+        plotDiv.on('plotly_afterplot', () => paintGradients(plotDiv));
+    }
+    paintGradients(plotDiv);
+    ChartReadout.attach(plotDiv, { colorOf: (y, input) => readoutColor(plotDiv, y, input) });
     delete plotDiv.dataset.stale;
     updateChartMeta(config, series);
 }
@@ -1062,7 +1159,7 @@ function renderManageChartsModal() {
             const pill = h('span.series-pill', { title: ts ? (ts.description || ts.name) : seriesId },
                 h('button.series-swatch', {
                     type: 'button', title: 'Change color', 'aria-label': `Change color of ${ts ? ts.name : seriesId}`,
-                    style: { background: seriesColor(config, seriesId) },
+                    style: { background: seriesSwatch(config, seriesId) },
                     onclick: (e) => { e.stopPropagation(); openColorPicker(e.currentTarget, config.id, seriesId); },
                 }),
                 window.Formulas && Formulas.isFormula(seriesId) && ts
@@ -1226,18 +1323,27 @@ function closeColorPicker() {
     C.colorPicker.close();
 }
 
-/** Popover by a series swatch (Cockpit.colorPicker): the chart palette, a custom color, or back to the default. */
+/**
+ * Popover by a series swatch (Cockpit.colorPicker): the chart palette, a
+ * custom color, back to the default, or a gradient by value.
+ */
 function openColorPicker(anchor, chartId, seriesId) {
     const config = chartConfigs.find(c => c.id === chartId);
     if (!config) return;
+    const ts = availableTimeseriesMap[seriesId];
+    const data = lastDataBySeriesId[seriesId];
+    const swatch = () => { anchor.style.background = seriesSwatch(chartConfigs.find(c => c.id === chartId) || config, seriesId); };
     C.colorPicker.open(anchor, {
         value: seriesColor(config, seriesId),
         label: 'Series color',
         // on the overlay itself, not inside the scrolling, edge-faded dialog body
         host: document.getElementById('manage-charts-modal'),
-        onChange: (color) => {
-            setSeriesColor(chartId, seriesId, color);
-            anchor.style.background = seriesColor(chartConfigs.find(c => c.id === chartId) || config, seriesId);
+        onChange: (color) => { setSeriesColor(chartId, seriesId, color); swatch(); },
+        gradient: {
+            value: seriesGradient(config, seriesId),
+            units: ts ? ts.units : '',
+            range: data ? yExtent(data.data.map(p => p.value)) : null,
+            onChange: (g) => { setSeriesGradient(chartId, seriesId, g); swatch(); },
         },
     });
 }

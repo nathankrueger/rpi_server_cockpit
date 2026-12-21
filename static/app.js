@@ -155,6 +155,16 @@
         return out;
     }
 
+    /** An object keyed by series id, renamed (a value already under the new name wins). */
+    function remapKeys(obj, map) {
+        const out = {};
+        Object.keys(obj).forEach(id => {
+            const next = map[id] || id;
+            if (!(next in out) || id === next) out[next] = obj[id];
+        });
+        return out;
+    }
+
     function applySeriesRenameMap(map) {
         let ls;
         try { ls = window.localStorage; } catch (e) { return false; }
@@ -168,18 +178,23 @@
                     if (!c || !Array.isArray(c.seriesIds)) return;
                     const ids = remapIdList(c.seriesIds, map);
                     if (JSON.stringify(ids) !== JSON.stringify(c.seriesIds)) { c.seriesIds = ids; touched = true; }
-                    if (c.colors) {
-                        const colors = {};
-                        Object.keys(c.colors).forEach(id => {
-                            const next = map[id] || id;
-                            if (!(next in colors) || id === next) colors[next] = c.colors[id];
-                        });
-                        if (JSON.stringify(colors) !== JSON.stringify(c.colors)) { c.colors = colors; touched = true; }
-                    }
+                    ['colors', 'gradients'].forEach((key) => {
+                        if (!c[key]) return;
+                        const next = remapKeys(c[key], map);
+                        if (JSON.stringify(next) !== JSON.stringify(c[key])) { c[key] = next; touched = true; }
+                    });
                 });
                 if (touched) { ls.setItem('chartConfigs', JSON.stringify(charts)); changed = true; }
             }
         } catch (e) { /* unreadable: leave it */ }
+        ['monitor.sensorColors', 'monitor.sensorGradients'].forEach((key) => {
+            try {
+                const all = JSON.parse(ls.getItem(key) || 'null');
+                if (!all || typeof all !== 'object' || Array.isArray(all)) return;
+                const next = remapKeys(all, map);
+                if (JSON.stringify(next) !== JSON.stringify(all)) { ls.setItem(key, JSON.stringify(next)); changed = true; }
+            } catch (e) { /* unreadable: leave it */ }
+        });
         try {
             const sensors = JSON.parse(ls.getItem('selectedSensors') || 'null');
             if (Array.isArray(sensors)) {
@@ -238,7 +253,7 @@
         'downsampleAlgorithm', 'selectedSensors', 'sensorUpdateInterval', 'sensorMinmaxHours',
         'stockSymbols', 'stockNames', 'stockDateRange', 'stockMaxDataPoints', 'weatherLocation',
         'automationOutputFontSize', 'cockpit.confirmStops', 'cockpit.clock24h', 'cockpit.clockSeconds',
-        'cockpit.charts.range', 'monitor.sensorColors',
+        'cockpit.charts.range', 'monitor.sensorColors', 'monitor.sensorGradients',
     ]);
     const SYNC_PREFIXES = ['cockpit.layout.', 'cockpit.history.'];
 
@@ -892,14 +907,164 @@
         set(area, 'd', `${d}L${W} ${H}L${x0.toFixed(2)} ${H}Z`);
     }
 
+    // --------------------------------------------------------- value gradients
+    /**
+     * A line colored by its value: neutral at a split value, one color growing
+     * stronger the further above it, another the further below (a rate of
+     * change: greener the faster it rises, redder the faster it falls). A
+     * gradient is {mid, span, up, down}: `mid` the split; `span` how far from
+     * it the colors are full (null: at the data's own highest and lowest);
+     * `up` / `down` a status color name (ok, bad, warn, info: they follow the
+     * theme and the colorblind-safe status colors) or '#rrggbb'.
+     *
+     * It's drawn as one vertical SVG gradient in the chart's own y units, so a
+     * point's color is its value wherever the line runs, at any zoom, with no
+     * line per segment. Charts (charts.js paintGradients) and Monitor's
+     * sensor tiles (monitor.js) draw it; the color picker edits it.
+     */
+    const gradients = (function () {
+        const NAMED = Object.assign(Object.create(null), { ok: '--ok', bad: '--bad', warn: '--warn', info: '--info' });
+        const PRESETS = [
+            { key: 'good', label: 'More is good', up: 'ok', down: 'bad', title: 'Green above, red below' },
+            { key: 'heat', label: 'Hot / cold', up: 'bad', down: 'info', title: 'Red above, blue below' },
+            { key: 'limit', label: 'Less is good', up: 'bad', down: 'ok', title: 'Red above, green below' },
+        ];
+
+        const isColor = c => typeof c === 'string' && (c in NAMED || /^#[0-9a-f]{6}$/i.test(c));
+
+        /** A stored gradient, checked and cleaned, or null. */
+        function normalize(g) {
+            if (!g || typeof g !== 'object') return null;
+            const mid = Number(g.mid);
+            if (!isFinite(mid)) return null;
+            const span = g.span === null || g.span === undefined || g.span === '' ? NaN : Number(g.span);
+            return {
+                mid,
+                span: isFinite(span) && span > 0 ? span : null,
+                up: isColor(g.up) ? g.up.toLowerCase() : 'ok',
+                down: isColor(g.down) ? g.down.toLowerCase() : 'bad',
+            };
+        }
+
+        const color = c => (c in NAMED ? cssVar(NAMED[c]) : c);
+        const neutral = () => cssVar('--gradient-mid') || '#8a93a3';
+        const toHex = (c) => {
+            const m = /^rgba?\(([^)]+)\)/.exec(c);
+            if (!m) return c;
+            return '#' + m[1].split(',').slice(0, 3).map(x => Math.round(parseFloat(x)).toString(16).padStart(2, '0')).join('');
+        };
+
+        /** The values the colors are full at: {up, down}, for data from lo to hi. */
+        function extent(g, lo, hi) {
+            const ok = isFinite(lo) && isFinite(hi);
+            return {
+                up: g.span !== null ? g.mid + g.span : Math.max(g.mid, ok ? hi : g.mid),
+                down: g.span !== null ? g.mid - g.span : Math.min(g.mid, ok ? lo : g.mid),
+            };
+        }
+
+        /** [[value, '#rrggbb'], …] from the top value down (one entry if there's nothing to grade). */
+        function stops(g, lo, hi) {
+            const e = extent(g, lo, hi);
+            const mid = toHex(neutral());
+            const out = [];
+            if (e.up > g.mid) out.push([e.up, toHex(color(g.up))]);
+            out.push([g.mid, mid]);
+            if (e.down < g.mid) out.push([e.down, toHex(color(g.down))]);
+            return out;
+        }
+
+        /** The color of one value: '#rrggbb'. */
+        function colorAt(g, v, lo, hi) {
+            const st = stops(g, lo, hi);
+            if (v >= st[0][0]) return st[0][1];
+            for (let i = 1; i < st.length; i++) {
+                if (v < st[i][0]) continue;
+                const [va, ca] = st[i - 1];
+                const [vb, cb] = st[i];
+                const f = (va - v) / (va - vb);
+                const a = hexToRgb(ca);
+                const b = hexToRgb(cb);
+                return '#' + ['r', 'g', 'b'].map(k => Math.round(a[k] + (b[k] - a[k]) * f).toString(16).padStart(2, '0')).join('');
+            }
+            return st[st.length - 1][1];
+        }
+
+        /** A CSS gradient of it, from the below color to the above one (`dir`, e.g. 'to top'). */
+        function css(g, dir) {
+            return g && isColor(g.up) && isColor(g.down)
+                ? `linear-gradient(${dir || 'to top'}, ${color(g.down)}, ${neutral()} 50%, ${color(g.up)})` : '';
+        }
+
+        /**
+         * Put (or update) the gradient `id` in `svg`'s <defs>, for a line whose
+         * y is yOf(value) in its own coordinates (or xOf for a legend's
+         * sample, drawn along x). userSpaceOnUse: a flat line has an empty
+         * bounding box, and a bounding-box gradient draws nothing on one.
+         */
+        function paint(svg, id, g, lo, hi, yOf, axis) {
+            let defs = svg.querySelector('defs.value-gradients');
+            if (!defs) {
+                defs = document.createElementNS(SVG_NS, 'defs');
+                defs.setAttribute('class', 'value-gradients');
+                svg.insertBefore(defs, svg.firstChild);
+            }
+            let el = Array.from(defs.children).find(c => c.id === id);
+            if (!el) {
+                el = document.createElementNS(SVG_NS, 'linearGradient');
+                el.id = id;
+                el.setAttribute('gradientUnits', 'userSpaceOnUse');
+                defs.appendChild(el);
+            }
+            const st = stops(g, lo, hi);
+            const p0 = yOf(st[0][0]);
+            const p1 = yOf(st[st.length - 1][0]);
+            const at = (p) => (axis === 'x' ? { x1: p, x2: p, y1: 0, y2: 0 } : { x1: 0, x2: 0, y1: p, y2: p });
+            const from = at(p0);
+            const to = at(p1 === p0 ? p0 + 1 : p1);
+            const set = (node, name, value) => { if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value); };
+            set(el, 'x1', from.x1);
+            set(el, 'y1', from.y1);
+            set(el, 'x2', to.x2);
+            set(el, 'y2', to.y2);
+            const want = st.map(([v, c]) => ({ offset: st.length > 1 ? (st[0][0] - v) / (st[0][0] - st[st.length - 1][0]) : 0, color: c }));
+            while (el.children.length > want.length) el.lastChild.remove();
+            want.forEach((w, i) => {
+                let stop = el.children[i];
+                if (!stop) { stop = document.createElementNS(SVG_NS, 'stop'); el.appendChild(stop); }
+                set(stop, 'offset', w.offset.toFixed(5));
+                set(stop, 'stop-color', w.color);
+            });
+            return `url("#${id}")`;     // as the browser spells it back, so an unchanged value isn't rewritten
+        }
+
+        /** A first gradient for data from lo to hi: split at 0 when the data crosses it, else at a round number near its middle. */
+        function initial(range) {
+            const { lo, hi } = range || {};
+            let mid = 0;
+            if (isFinite(lo) && isFinite(hi) && !(lo <= 0 && hi >= 0)) {
+                const spread = Math.max(hi - lo, Math.abs(hi) * 0.01, 1e-9);
+                const step = Math.pow(10, Math.floor(Math.log10(spread)));
+                mid = Math.round((lo + hi) / 2 / step) * step;
+                mid = +mid.toFixed(6);
+            }
+            return { mid, span: null, up: PRESETS[0].up, down: PRESETS[0].down };
+        }
+
+        return { PRESETS, normalize, extent, colorAt, css, paint, initial, color: c => toHex(color(c)), neutral: () => toHex(neutral()) };
+    })();
+
     // ------------------------------------------------------------- color picker
     /**
      * A popover by `anchor` for picking a color: the chart palette (in the
      * user's palette), a custom color, or Default (null). Used by a chart
      * series' swatch (Edit chart) and a Monitor sensor tile's swatch.
      * opts: {value, onChange(color | null), label, host (appended to; default
-     * <body>)}. Opening it again on the same anchor closes it; so do a click
-     * elsewhere, Escape (focus back on the anchor) and a page scroll.
+     * <body>), gradient}. With `gradient` = {value, units, range: {lo, hi},
+     * onChange(gradient | null)} it also offers "By value" (see gradients
+     * above): colors by preset or custom, the split value, how far from it the
+     * colors are full. Opening it again on the same anchor closes it; so do a
+     * click elsewhere, Escape (focus back on the anchor) and a page scroll.
      */
     const colorPicker = (function () {
         let cur = null;     // {el, anchor}
@@ -927,7 +1092,7 @@
             const custom = h('input.color-custom', { type: 'color', title: 'Custom color', 'aria-label': 'Custom color' });
             custom.value = /^#[0-9a-f]{6}$/.test(current) ? current : '#888888';
             custom.addEventListener('input', () => apply(custom.value));
-            el = h('div.color-picker', { role: 'dialog', 'aria-label': opts.label || 'Color' },
+            const solid = h('div.color-solid',
                 h('div.color-options',
                     seriesColors().map((c, i) => h('button.color-option', {
                         type: 'button', title: `Palette color ${i + 1}`, 'aria-label': `Palette color ${i + 1}`,
@@ -938,28 +1103,134 @@
                 h('div.color-picker-foot',
                     h('label.color-custom-label', custom, h('span', { text: 'Custom' })),
                     h('button.btn.btn-ghost.btn-xs', { type: 'button', onclick: () => { apply(null); done(); } }, icon('rotate-ccw'), 'Default')));
+            const byValue = opts.gradient ? gradientPanel(opts.gradient) : null;
+            el = h('div.color-picker', { role: 'dialog', 'aria-label': opts.label || 'Color' });
+            if (byValue) {
+                const on = !!gradients.normalize(opts.gradient.value);
+                const tabs = [['Solid', false], ['By value', true]].map(([text, value]) =>
+                    h('button', { type: 'button', text, 'aria-pressed': value === on ? 'true' : 'false', dataset: { mode: value ? 'value' : 'solid' } }));
+                const show = (value) => {
+                    tabs.forEach(t => t.setAttribute('aria-pressed', (t.dataset.mode === 'value') === value ? 'true' : 'false'));
+                    solid.hidden = value;
+                    byValue.el.hidden = !value;
+                    byValue.enable(value);
+                };
+                tabs.forEach(t => t.addEventListener('click', () => { show(t.dataset.mode === 'value'); place(); }));
+                el.classList.add('has-modes');
+                el.append(h('div.segmented.color-modes', { role: 'group', 'aria-label': 'Color the line' }, tabs), solid, byValue.el);
+                solid.hidden = on;
+                byValue.el.hidden = !on;
+            } else {
+                el.append(solid);
+            }
             el.addEventListener('click', e => e.stopPropagation());
             el.addEventListener('keydown', e => {
                 if (e.key === 'Escape') { e.stopPropagation(); done(); }
             });
             (opts.host || document.body).appendChild(el);
             // under the anchor, kept on screen (above it when there's no room below)
-            const r = anchor.getBoundingClientRect();
-            const w = el.offsetWidth;
-            const hgt = el.offsetHeight;
-            const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
-            const below = r.bottom + 8;
-            el.style.left = `${left}px`;
-            el.style.top = `${below + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 8) : below}px`;
+            const place = () => {
+                const r = anchor.getBoundingClientRect();
+                const w = el.offsetWidth;
+                const hgt = el.offsetHeight;
+                const left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8));
+                const below = r.bottom + 8;
+                el.style.left = `${left}px`;
+                el.style.top = `${below + hgt > window.innerHeight - 8 ? Math.max(8, r.top - hgt - 8) : below}px`;
+            };
+            place();
             cur = { el, anchor };
             const first = el.querySelector('.color-option[aria-pressed="true"]') || el.querySelector('.color-option');
             if (first) first.focus({ preventScroll: true });
         }
 
+        /** The By value controls: {el, enable(on)}; every change is applied at once. */
+        function gradientPanel(opts) {
+            const units = opts.units || '';
+            const range = opts.range || {};
+            let g = gradients.normalize(opts.value) || gradients.initial(range);
+            const isPreset = () => gradients.PRESETS.find(p => p.up === g.up && p.down === g.down);
+            let custom = !isPreset();
+            const chips = gradients.PRESETS.map(p => h('button.grad-chip', {
+                type: 'button', title: p.title,
+                onclick: () => { custom = false; set({ up: p.up, down: p.down }); },
+            }, h('span.grad-chip-bar', { style: { background: gradients.css(p, 'to right') } }), h('span', { text: p.label })));
+            const customChip = h('button.grad-chip', { type: 'button', title: 'Pick both colors', onclick: () => { custom = true; draw(); } },
+                h('span.grad-chip-bar'), h('span', { text: 'Custom' }));
+            const pick = (key, label) => {
+                const input = h('input.color-custom', { type: 'color', 'aria-label': `Color ${label}` });
+                input.addEventListener('input', () => set({ [key]: input.value }));
+                return { key, input, el: h('label.color-custom-label', input, h('span', { text: label })) };
+            };
+            const picks = [pick('up', 'Above'), pick('down', 'Below')];
+            const picksEl = h('div.grad-custom', picks.map(p => p.el));
+            const num = (cls, label, attrs) => h(`input.input.grad-num.${cls}`, Object.assign({ type: 'number', step: 'any', 'aria-label': label }, attrs));
+            const midInput = num('grad-mid', 'Split at');
+            const spanInput = num('grad-span', 'Full color this far from the split', { min: '0', placeholder: 'auto' });
+            midInput.value = String(g.mid);
+            spanInput.value = g.span === null ? '' : String(g.span);
+            midInput.addEventListener('input', () => {
+                if (midInput.value.trim() !== '' && isFinite(Number(midInput.value))) set({ mid: Number(midInput.value) });
+            });
+            spanInput.addEventListener('input', () => {
+                const v = Number(spanInput.value);
+                set({ span: spanInput.value.trim() !== '' && isFinite(v) && v > 0 ? v : null });
+            });
+            const bar = h('div.grad-bar');
+            const ends = ['below', 'mid', 'above'].map(k => h(`span.grad-end-${k}`));
+            const el = h('div.grad-panel',
+                h('div.grad-chips', chips, customChip),
+                picksEl,
+                h('label.grad-row', h('span', { text: 'Split at' }), midInput, h('span.grad-units', { text: units })),
+                h('label.grad-row', { title: 'How far above and below the split the colors reach full strength. Auto: the highest and lowest values shown.' },
+                    h('span', { text: 'Full color ±' }), spanInput, h('span.grad-units', { text: units })),
+                h('div.grad-preview', bar, h('div.grad-ends', ends)));
+
+            function set(change) {
+                g = Object.assign({}, g, change);
+                draw();
+                if (opts.onChange) opts.onChange(Object.assign({}, g));
+            }
+
+            function draw() {
+                const preset = isPreset();
+                chips.forEach((c, i) => c.setAttribute('aria-pressed', !custom && gradients.PRESETS[i] === preset ? 'true' : 'false'));
+                customChip.setAttribute('aria-pressed', custom ? 'true' : 'false');
+                customChip.firstChild.style.background = gradients.css(g, 'to right');
+                picksEl.hidden = !custom;
+                picks.forEach(p => { p.input.value = gradients.color(g[p.key]); });
+                // the bar runs from the lowest to the highest full-color value, the split where it falls
+                const e = gradients.extent(g, range.lo, range.hi);
+                const fmt = v => String(+Number(v).toPrecision(3));
+                const width = e.up - e.down;
+                const at = width > 0 ? ((g.mid - e.down) / width) * 100 : 50;
+                bar.style.background = width > 0
+                    ? `linear-gradient(to right, ${gradients.color(g.down)}, ${gradients.neutral()} ${at.toFixed(1)}%, ${gradients.color(g.up)})`
+                    : gradients.neutral();
+                ends[0].textContent = width > 0 && at > 18 ? fmt(e.down) : '';
+                ends[1].textContent = `${fmt(g.mid)}${units ? ` ${units}` : ''}`;
+                ends[1].style.left = `${Math.max(12, Math.min(88, at))}%`;
+                ends[2].textContent = width > 0 && at < 82 ? fmt(e.up) : '';
+            }
+
+            draw();
+            return {
+                el,
+                enable(on) {
+                    if (opts.onChange) opts.onChange(on ? Object.assign({}, g) : null);
+                },
+            };
+        }
+
         document.addEventListener('click', (e) => {
             if (cur && !cur.el.contains(e.target) && !cur.anchor.contains(e.target)) close();
         });
-        window.addEventListener('scroll', () => close(), { passive: true });
+        // a scroll takes it away from its anchor, but a phone's own scroll to a field being typed in doesn't close it
+        window.addEventListener('scroll', () => {
+            const f = document.activeElement;
+            if (cur && f && cur.el.contains(f) && f.matches('.grad-num')) return;
+            close();
+        }, { passive: true });
         return { open, close, isOpen: () => !!cur };
     })();
 
@@ -3037,7 +3308,7 @@
         formatBytes, formatDuration, formatAgo, formatClock, humanizeName, severity,
         toast, openModal, closeModal, isModalOpen, confirm: confirmDialog,
         setConnection, fetchJSON, postJSON, plotly,
-        sparkline, Series, colorPicker,
+        sparkline, Series, colorPicker, gradients,
         prefs, applyTheme, colors, cssVar, hexToRgb, seriesColors, plotlyTheme,
         openSettings, selectSettingsTab,
         setEditing, isEditing, pageKey,
