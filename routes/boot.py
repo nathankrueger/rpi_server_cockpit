@@ -34,7 +34,7 @@ PAGES = {
     'index.html': ['/api/services', '/api/remote_machines', '/api/devices', '/api/automations',
                    '/api/status', '/api/system', '/api/devices/status'],
     'monitor.html': ['/api/services', '/api/status', '/api/system', '/api/timeseries/list', '/api/notify/rules'],
-    'charts.html': ['/api/timeseries/list', '/api/notify/rules'],
+    'charts.html': ['/api/timeseries/list', '/api/notify/rules', '/api/timeseries/analyses'],
 }
 
 

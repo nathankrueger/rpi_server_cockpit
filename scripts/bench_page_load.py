@@ -63,7 +63,7 @@ DEVICES = {
 }
 
 # Same-origin POSTs that only read (queries with a body); every other non-GET is blocked.
-READ_POSTS = ['/api/timeseries/data/batch', '/api/timeseries/minmax', '/api/weather', '/api/stocks/',
+READ_POSTS = ['/api/timeseries/data/batch', '/api/timeseries/minmax', '/api/timeseries/analyze', '/api/weather', '/api/stocks/',
               '/socket.io/']
 
 

@@ -23,7 +23,10 @@
  *   opts.formatX({x, index, input, spanMs}) -> {title, sub}
  *   opts.formatValue(y, input) -> {text, unit, tone: 'up'|'down'|undefined}
  *   opts.colorOf(y, input) -> '#rrggbb' for the value's dot and swatch, or null (the line's color)
- * `input` is the trace object the page passed to Plotly (gd.data[i]).
+ * `input` is the trace object the page passed to Plotly (gd.data[i]). A trace
+ * with `meta: {readout: false}` (a band's edges, a fitted line) isn't read out;
+ * one with `meta: {readout: 'near'}` (a forecast) is listed only where it has a
+ * point, instead of as "—".
  */
 (function () {
     'use strict';
@@ -160,7 +163,7 @@
         let snap = null;
         (s.gd.calcdata || []).forEach(cd => {
             const trace = cd && cd[0] && cd[0].trace;
-            if (!trace || trace.visible !== true) return;
+            if (!trace || trace.visible !== true || (trace.meta && trace.meta.readout === false)) return;
             const entry = { cd, trace, input: (s.gd.data || [])[trace.index] || trace };
             series.push(entry);
             const j = nearest(cd, c);
@@ -184,7 +187,7 @@
                 x,
                 py: hit ? geo.T + ya.c2p(y) : null,
             };
-        });
+        }).filter(r => r.y != null || !(r.input.meta && r.input.meta.readout === 'near'));
         const input = snap.entry.input;
         return {
             x: snap.x,

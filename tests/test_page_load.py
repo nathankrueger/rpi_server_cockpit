@@ -210,7 +210,7 @@ def test_charts_page_embeds_the_series_list_and_renames(timeseries_env, store):
     r = client.get('/charts')
     assert r.status_code == 200
     boot = boot_of(r.get_data(as_text=True))
-    assert sorted(boot) == ['/api/timeseries/list', '/api/timeseries/renames', '/api/ui_state']
+    assert sorted(boot) == ['/api/timeseries/analyses', '/api/timeseries/list', '/api/timeseries/renames', '/api/ui_state']
     assert any(s['id'] == 'shop_temp' for s in boot['/api/timeseries/list'])
     assert boot['/api/timeseries/renames'] == client.get('/api/timeseries/renames').get_json()
 

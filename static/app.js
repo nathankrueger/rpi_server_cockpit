@@ -165,6 +165,23 @@
         return out;
     }
 
+    /** A chart's analyses (static/analysis.js): the series each is of, and any its
+     *  settings name (a battery's curve recorded from another node). A merge can
+     *  leave two of a kind on one series; the first stays. */
+    function remapAnalyses(list, map) {
+        const seen = new Set();
+        const id = (v) => (typeof v === 'string' && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : v);
+        return list.map(a => {
+            if (!a || typeof a !== 'object') return a;
+            const params = {};
+            Object.keys(a.params || {}).forEach(k => { params[k] = id(a.params[k]); });
+            return Object.assign({}, a, { seriesId: id(a.seriesId), params });
+        }).filter(a => {
+            const k = a && `${a.type}:${a.seriesId}`;
+            return k && !seen.has(k) && seen.add(k);
+        });
+    }
+
     function applySeriesRenameMap(map) {
         let ls;
         try { ls = window.localStorage; } catch (e) { return false; }
@@ -183,6 +200,10 @@
                         const next = remapKeys(c[key], map);
                         if (JSON.stringify(next) !== JSON.stringify(c[key])) { c[key] = next; touched = true; }
                     });
+                    if (Array.isArray(c.analyses)) {
+                        const next = remapAnalyses(c.analyses, map);
+                        if (JSON.stringify(next) !== JSON.stringify(c.analyses)) { c.analyses = next; touched = true; }
+                    }
                 });
                 if (touched) { ls.setItem('chartConfigs', JSON.stringify(charts)); changed = true; }
             }

@@ -31,8 +31,15 @@ def get_maintenance() -> Maintenance:
 def get_runner() -> JobRunner:
     global _runner
     if _runner is None or _runner.m is not get_maintenance():
-        _runner = JobRunner(get_maintenance(), on_change=invalidate_stats)
+        _runner = JobRunner(get_maintenance(), on_change=_data_changed)
     return _runner
+
+
+def _data_changed():
+    """After every job: series were renamed, cleared or pruned."""
+    from . import analysis_routes   # loaded after this module (timeseries/__init__.py)
+    invalidate_stats()
+    analysis_routes.invalidate()
 
 
 def invalidate_stats():

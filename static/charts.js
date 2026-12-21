@@ -14,7 +14,7 @@ const { h, icon } = C;
 // State management
 let availableTimeseries = [];
 let availableTimeseriesMap = {}; // id -> metadata for quick lookup
-let chartConfigs = []; // Array of {id, name, seriesIds, nameManuallySet, collapsed?} in display order
+let chartConfigs = []; // Array of {id, name, seriesIds, nameManuallySet, collapsed?, colors?, gradients?, analyses?} in display order
 let autoRefreshEnabled = false;
 let autoRefreshInterval = null;
 let autoRefreshRate = 30000; // milliseconds
@@ -27,6 +27,7 @@ let chartUpdateQueued = null;      // an update requested mid-flight runs right 
 let activeRangeSeconds = null;     // quick range in effect (null = custom range)
 let chartLayout = null;            // widget sizes (static/layout.js)
 let alertRules = [];               // alert rules + live state (Alerts.onChange): threshold lines, bells
+let shownRange = null;             // [start, end] (epoch s) of the data on screen
 
 const DEFAULT_CHART_HEIGHT = 400;
 
@@ -99,6 +100,19 @@ async function initCharts() {
         Alerts.onChange(onAlertsSummary);
         openAlertsFromHash();
         window.addEventListener('hashchange', openAlertsFromHash);
+    }
+
+    // Analyses (static/analysis.js, loaded before this file like alerts.js): the
+    // list of kinds is boot data, the answers follow the charts.
+    if (window.Analysis) {
+        await Analysis.init({
+            configs: () => chartConfigs,
+            meta: id => availableTimeseriesMap[id],
+            color: seriesColor,
+            card: chartWrapperFor,
+            redraw: redrawForecasts,
+            save: saveChartConfigs,
+        });
     }
 
     // Initial chart update (autoUpdate=true to set end time to now)
@@ -215,6 +229,7 @@ function removeSeriesFromChart(seriesId, chartId) {
     const config = chartConfigs.find(c => c.id === chartId);
     if (!config) return;
     config.seriesIds = config.seriesIds.filter(id => id !== seriesId);
+    if (config.analyses) config.analyses = config.analyses.filter(a => a.seriesId !== seriesId);
     if (!config.nameManuallySet) config.name = generateChartName(config.seriesIds, chartConfigs.indexOf(config));
     saveChartConfigs();
     updateCharts();
@@ -407,8 +422,10 @@ async function updateCharts(autoUpdate = false, { quiet = false } = {}) {
                     showLoading(`Drawing ${plural(drawing, 'chart')}`);
                     await afterPaint();
                 }
+                shownRange = [startTime, endTime];
                 renderCharts(chartConfigs, dataBySeriesId, { keepShown: autoUpdate });
                 fetchedPoints = points;
+                if (window.Analysis) Analysis.refresh(); // its own cadence; the charts don't wait for it
                 updateSubtitle(startTime, endTime);
                 return; // Success
             } catch (error) {
@@ -613,6 +630,9 @@ function buildChartConfig(chartConfig, seriesDataList) {
         }
     }));
 
+    // Dashed continuations of the series with an analysis that forecasts
+    const forecasts = window.Analysis && shownRange ? Analysis.forecastTraces(chartConfig, ...shownRange) : [];
+
     // y-axis label: common units if all series share them
     const unitSet = new Set(seriesDataList.map(ts => ts.units));
     const yAxisTitle = unitSet.size === 1 ? [...unitSet][0] : '';
@@ -637,7 +657,21 @@ function buildChartConfig(chartConfig, seriesDataList) {
     const overlay = thresholdOverlay(chartConfig, seriesDataList);
     layout.shapes = overlay.shapes;
     layout.annotations = overlay.annotations;
-    return { traces, layout, alertSig: overlay.sig };
+    return { traces: traces.concat(forecasts), layout, alertSig: overlay.sig, forecastSig: forecastSig(forecasts) };
+}
+
+function forecastSig(traces) {
+    return traces.map(t => `${t.name}|${t.line.color}|${t.x.length}|${+t.x[0]}|${+t.x[t.x.length - 1]}|${t.y[t.y.length - 1]}`).join('\n');
+}
+
+/** An answer landed or an analysis was edited: redraw the chart if its forecast lines changed. */
+function redrawForecasts(config) {
+    const plotDiv = chartPlotFor(config.id);
+    if (!plotDiv || plotDiv.dataset.plotted !== '1' || config.collapsed || !shownRange) return;
+    if (chartSorter && chartSorter.isDragging()) return; // the drop re-renders
+    if (forecastSig(Analysis.forecastTraces(config, ...shownRange)) !== (plotDiv.dataset.forecastSig || '')) {
+        plotChart(config, lastDataBySeriesId);
+    }
 }
 
 // ------------------------------------------------------------ alerts
@@ -799,8 +833,9 @@ function plotChart(config, dataBySeriesId) {
         return;
     }
     const series = seriesDataFor(config, dataBySeriesId);
-    const { traces, layout, alertSig } = buildChartConfig(config, series);
+    const { traces, layout, alertSig, forecastSig: fsig } = buildChartConfig(config, series);
     plotDiv.dataset.alertSig = alertSig;
+    plotDiv.dataset.forecastSig = fsig;
     if (plotDiv.dataset.plotted === '1') {
         Plotly.react(plotDiv, traces, layout);
     } else {
@@ -823,7 +858,9 @@ function updateChartMeta(config, series) {
     const wrapper = chartWrapperFor(config.id);
     const meta = wrapper && wrapper.querySelector('.chart-meta');
     if (!meta) return;
-    if (series.length === 1 && series[0].data.length) {
+    const single = series.length === 1 && series[0].data.length > 0;
+    meta.classList.toggle('is-count', !single); // a phone drops the count, never a value (charts.css)
+    if (single) {
         const s = series[0];
         const last = s.data[s.data.length - 1].value;
         meta.textContent = typeof last === 'number' ? `${last.toFixed(2)} ${s.units || ''}`.trim() : '';
@@ -873,6 +910,7 @@ function createChartElement(config) {
         h('span.chart-meta.tnum'),
         window.Alerts ? h('button.btn.btn-ghost.btn-icon.btn-sm.chart-bell', { type: 'button', title: 'Add an alert for this chart', 'aria-label': 'Add an alert for this chart', onclick: () => openChartAlerts(config.id) },
             icon('bell'), h('span.chart-bell-count.tnum', { hidden: true })) : null,
+        window.Analysis ? h('button.btn.btn-ghost.btn-icon.btn-sm.analyze-btn', { type: 'button', title: 'Analyze', 'aria-label': 'Analyze this chart', hidden: true, onclick: () => Analysis.open(config.id) }, icon('trend-up')) : null,
         h('button.btn.btn-ghost.btn-icon.btn-sm.edit-chart-btn', { type: 'button', title: 'Edit chart: name, series, colors', 'aria-label': 'Edit chart', onclick: () => openManageChartsModal(false, config.id) }, icon('pencil')),
         h('button.btn.btn-ghost.btn-icon.btn-sm', { type: 'button', title: 'Download CSV', 'aria-label': 'Download CSV', onclick: () => downloadChartCsv(config.id) }, icon('download')),
         h('button.btn.btn-ghost.btn-icon.btn-sm.fullscreen-btn', { type: 'button', title: 'Fullscreen', 'aria-label': 'Fullscreen', onclick: () => toggleFullscreen(wrapper) }, icon('maximize')));
@@ -882,6 +920,7 @@ function createChartElement(config) {
 
     // The handle sits in the wrapper's corner, not on the title row
     wrapper.append(handle, header, plotDiv);
+    if (window.Analysis) Analysis.syncStrip(config, wrapper);
     setCollapsedClass(wrapper, config.collapsed);
     return wrapper;
 }
@@ -951,6 +990,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
             if (title && title.textContent !== config.name) title.textContent = config.name;
             setCollapsedClass(wrapper, config.collapsed);
             updateChartBell(config);
+            if (window.Analysis) Analysis.syncStrip(config, wrapper);
             plotChart(config, dataBySeriesId);
         });
     } else {
@@ -1476,6 +1516,9 @@ C.registerCommands(() => {
         const wrapper = chartWrapperFor(cfg.id);
         if (!wrapper) return;
         cmds.push({ group: 'Charts', icon: 'pencil', title: `Edit chart: ${cfg.name}`, keywords: 'color series rename', run: () => openManageChartsModal(false, cfg.id) });
+        if (window.Analysis && Analysis.canAnalyze(cfg)) {
+            cmds.push({ group: 'Charts', icon: 'trend-up', title: `Analyze: ${cfg.name}`, keywords: 'battery life forecast depletion', run: () => Analysis.open(cfg.id) });
+        }
         cmds.push({ group: 'Charts', icon: 'maximize', title: `Fullscreen: ${cfg.name}`, run: () => toggleFullscreen(wrapper) });
         cmds.push({ group: 'Charts', icon: 'download', title: `Download CSV: ${cfg.name}`, run: () => downloadChartCsv(cfg.id) });
     });

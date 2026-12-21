@@ -163,6 +163,30 @@
             </div>
         </div>
     </div>
+
+    <!-- Analysis of a chart's series (static/analysis.js) -->
+    <div id="analysis-modal" class="modal modal-wide analysis-modal" data-dismiss="x" role="dialog" aria-modal="true" aria-labelledby="analysis-title">
+        <div class="modal-content analysis-panel">
+            <div class="modal-header">
+                <span class="icon-chip accent" id="analysis-chip"><svg class="icon"><use href="#i-trend-up"/></svg></span>
+                <div class="modal-title-stack">
+                    <span class="modal-title" id="analysis-title">Analyze</span>
+                    <span class="modal-subtitle" id="analysis-subtitle"></span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-icon modal-close" aria-label="Close" onclick="Cockpit.closeModal('analysis-modal')"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="modal-body analysis-body">
+                <div class="analysis-form" id="analysis-form"></div>
+                <div class="analysis-result" id="analysis-result"></div>
+            </div>
+            <div class="modal-footer analysis-footer">
+                <button type="button" class="btn btn-ghost btn-danger" id="analysis-remove" hidden><svg class="icon"><use href="#i-trash"/></svg>Remove</button>
+                <span class="spacer"></span>
+                <button type="button" class="btn" onclick="Cockpit.closeModal('analysis-modal')">Cancel</button>
+                <button type="button" class="btn btn-primary" id="analysis-save">Add to chart</button>
+            </div>
+        </div>
+    </div>
 {% endblock %}
 
 {% block settings_tabs %}
@@ -196,10 +220,11 @@
 {% endblock %}
 
 {% block scripts %}
-    {# alerts.js before charts.js: charts.js draws threshold lines from window.Alerts as soon as it boots #}
+    {# alerts.js and analysis.js before charts.js: it draws threshold lines, analyses and forecasts as soon as it boots #}
     <script defer src="{{ versioned_static('chart-readout.js') }}"></script>
     <script defer src="{{ versioned_static('alerts.js') }}"></script>
     <script defer src="{{ versioned_static('formulas.js') }}"></script>
+    <script defer src="{{ versioned_static('analysis.js') }}"></script>
     <script defer src="{{ versioned_static('charts.js') }}"></script>
     <script defer src="{{ versioned_static('data-sources.js') }}"></script>
     <script defer src="{{ versioned_static('data-manager.js') }}"></script>

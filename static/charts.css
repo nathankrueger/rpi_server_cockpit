@@ -161,6 +161,13 @@
     white-space: nowrap;
 }
 
+/* on a phone the title needs the room more than "2 series" does */
+@media (max-width: 520px) {
+    .chart-meta.is-count {
+        display: none;
+    }
+}
+
 .chart-plot {
     height: 400px;
     min-height: 0;
@@ -3009,5 +3016,250 @@ button.series-pill-formula:focus-visible {
 
     .station-node-actions {
         margin-left: 16px;
+    }
+}
+
+/* ==========================================================================
+   Analyses (static/analysis.js): the lines under a chart's header, and the dialog
+   ========================================================================== */
+
+/* Rows are set by how many analyses there are, never by what they say, so
+   the chart under them doesn't move when an answer lands. */
+.chart-analyses {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+    gap: 2px 8px;
+    padding: 0 10px 6px;
+}
+
+.chart-analysis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: none;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.chart-analysis:hover,
+.chart-analysis:focus-visible {
+    background: var(--surface-2);
+    color: var(--text);
+}
+
+.chart-analysis-name {
+    flex: 0 1 auto;
+    min-width: 3em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chart-analysis-says {
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+    font-weight: 560;
+}
+
+.analysis-icon {
+    flex: 0 0 auto;
+    color: var(--text-3);
+}
+
+.chart-analysis .analysis-icon {
+    width: 16px;
+    height: 16px;
+}
+
+.analysis-icon[data-tone="ok"] {
+    color: var(--ok);
+}
+
+.analysis-icon[data-tone="warn"] {
+    color: var(--warn);
+}
+
+.analysis-icon[data-tone="bad"] {
+    color: var(--bad);
+}
+
+.analysis-icon[data-tone="info"] {
+    color: var(--info);
+}
+
+.analysis-body {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.analysis-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px;
+    align-items: start;
+    min-height: 62px;
+    flex: 0 0 auto;
+}
+
+.analysis-form .select,
+.analysis-form .input {
+    width: 100%;
+    min-width: 0;
+}
+
+.analysis-result {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex: 0 0 auto;
+    transition: opacity var(--dur);
+}
+
+.analysis-result.is-loading:not(.is-empty) {
+    opacity: 0.6;
+}
+
+.analysis-headline {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 26px;
+    font-size: 17px;
+    font-weight: 620;
+    line-height: 1.35;
+}
+
+.analysis-headline .analysis-icon {
+    width: 22px;
+    height: 22px;
+}
+
+.analysis-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    min-height: 82px;
+}
+
+.analysis-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+}
+
+.analysis-stat-label,
+.analysis-stat-sub {
+    font-size: 12px;
+    color: var(--text-2);
+}
+
+.analysis-stat-value {
+    font-size: 15.5px;
+    font-weight: 620;
+    line-height: 1.3;
+}
+
+.analysis-stat-sub {
+    margin-top: auto;
+}
+
+.analysis-plot {
+    position: relative;
+    height: 260px;
+}
+
+.analysis-under {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 20px;
+}
+
+.analysis-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--text-2);
+}
+
+.analysis-key-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+}
+
+.analysis-key-mark {
+    width: 20px;
+    border-top: 2px solid var(--c);
+}
+
+.analysis-key-mark.is-dash {
+    border-top-style: dashed;
+}
+
+.analysis-key-mark.is-fit {
+    border-top: 2px dotted var(--chart-text);
+}
+
+.analysis-key-mark.is-band {
+    height: 10px;
+    border: 0;
+    border-radius: 2px;
+    background: var(--c-soft);
+}
+
+.analysis-notes {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+.analysis-forecast {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-2);
+    cursor: pointer;
+}
+
+@media (max-width: 620px) {
+    .analysis-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        min-height: 164px;
+    }
+
+    .analysis-plot {
+        height: 220px;
+    }
+
+    /* the answer first, its settings under it */
+    .analysis-form {
+        order: 1;
+        grid-template-columns: minmax(0, 1fr);
     }
 }

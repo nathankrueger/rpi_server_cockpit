@@ -5,6 +5,7 @@ This module handles all database operations for storing and retrieving
 timeseries data points and settings.
 """
 
+import itertools
 import sqlite3
 import threading
 from datetime import datetime
@@ -569,6 +570,8 @@ class TimeseriesDB:
     # query_latest / query_before look this far back for the inputs' last common reading.
     _DERIVED_LATEST_SPAN = 3600
     _DERIVED_MINMAX_POINTS = 4000
+    # query_means of a formula goes back this far (each read computes it from its inputs).
+    _MEANS_DERIVED_SPAN = 400 * 86400
 
     def _derived_columns(self, defn: dict, start: float, end: float,
                          max_points: Optional[int], reach: float = 0) -> Dict[str, list]:
@@ -675,6 +678,29 @@ class TimeseriesDB:
                 {'timestamp': row['timestamp'], 'value': row['value']}
                 for row in cursor.fetchall()
             ]))
+        finally:
+            conn.close()
+
+    def query_means(self, timeseries_id: str, start: float, end: float, width: float) -> List[tuple]:
+        """[(mean time, mean value)] over [start, end], one per `width` seconds that has
+        readings, oldest first: a series' whole history in a size an analysis
+        (timeseries/analysis.py) can work on. Buckets are aligned to the epoch,
+        so the same readings always fall in the same ones."""
+        if derived.is_derived_id(timeseries_id):
+            points = [(p['timestamp'], p['value']) for p in self._derived_window(
+                timeseries_id, max(start, end - self._MEANS_DERIVED_SPAN), end, self._DERIVED_MINMAX_POINTS)]
+            out: List[tuple] = []
+            for _, group in itertools.groupby(points, key=lambda p: int(p[0] // width)):
+                ts, vs = zip(*group)
+                out.append((sum(ts) / len(ts), sum(vs) / len(vs)))
+            return out
+        conn = self._get_connection()
+        try:
+            return [(r[0], r[1]) for r in conn.execute('''
+                SELECT avg(timestamp), avg(value) FROM timeseries_data
+                WHERE timeseries_id = ? AND timestamp >= ? AND timestamp <= ? AND value IS NOT NULL
+                GROUP BY CAST(timestamp / ? AS INT) ORDER BY 1
+            ''', (timeseries_id, start, end, width))]
         finally:
             conn.close()
 
