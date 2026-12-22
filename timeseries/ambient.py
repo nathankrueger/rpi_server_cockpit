@@ -110,6 +110,17 @@ class AmbientSource(StationSource):
             device = self._devices.get(mac)
         return awn.device_summary(device)['name'] if device else None
 
+    def station_location(self, mac: str) -> Optional[tuple]:
+        """(lat, lon) the station was placed at on ambientweather.net, for the
+        weather forecast (timeseries/forecast.py), which keeps it only to a
+        tenth of a degree. Never sent to the browser (see device_summary)."""
+        with self._lock:
+            device = self._devices.get(mac)
+        coords = (((device or {}).get('info') or {}).get('coords') or {}).get('coords') or {}
+        lat, lon = coords.get('lat'), coords.get('lon')
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lon))
+        return (float(lat), float(lon)) if ok else None
+
     def fields_for(self, mac: str, record: dict, cfg: Optional[dict] = None) -> List[str]:
         """The keys to record for a station: the ones picked for it (none until the user picks)."""
         cfg = cfg or self.config()

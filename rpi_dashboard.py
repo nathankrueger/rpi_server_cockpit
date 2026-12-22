@@ -114,6 +114,11 @@ start_data_maintenance(get_runner())
 from timeseries.sources import start_sources  # noqa: E402
 start_sources()
 
+# The weather forecast for this place (Open-Meteo; off until Charts → Data →
+# Sources sets the location, kept in gitignored config/forecast.json)
+from timeseries.forecast import start_forecast  # noqa: E402
+start_forecast()
+
 # Notifications: delivery (ntfy, ...), threshold alerts on chart data, and the
 # host-rebooted-unexpectedly check (notify/; config/notifications.json)
 from notify import start_notifications  # noqa: E402

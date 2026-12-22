@@ -11,6 +11,9 @@ PUT    /api/sources/<id>             a change: name, keys, enabled, stations / d
 DELETE /api/sources/<id>             remove it: stops polling, deletes its keys (what it recorded stays)
 POST   /api/sources/<id>/test        what some keys (+ a station id) read; saves nothing
 POST   /api/sources/<id>/backfill    {days}: fetch that much history in the background
+GET    /api/forecast                 the weather forecast's status (timeseries/forecast.py; also in GET /api/sources)
+PUT    /api/forecast                 {latitude, longitude} | {from_station: true}, series, enabled
+DELETE /api/forecast                 forget the location (the forecast stops); → the status
 
 Calls to the services run in the request's own (green) thread, like the
 notification channels' Test: under eventlet the socket is cooperative, and a
@@ -18,6 +21,7 @@ green socket must not be used from a tpool OS thread.
 """
 from flask import jsonify, request
 
+from timeseries.forecast import get_forecast
 from timeseries.routes import timeseries_bp
 from timeseries.sources import TYPES, get_registry
 from timeseries.station_source import SourceError
@@ -44,7 +48,8 @@ def _types():
 
 @timeseries_bp.route('/api/sources', methods=['GET'])
 def sources_list():
-    return jsonify({'types': _types(), 'sources': [src.status() for src in get_registry().list()]})
+    return jsonify({'types': _types(), 'sources': [src.status() for src in get_registry().list()],
+                    'forecast': get_forecast().status()})
 
 
 @timeseries_bp.route('/api/sources', methods=['POST'])
@@ -101,3 +106,30 @@ def source_backfill(source_id):
         return jsonify({'success': True, 'backfill': src.start_backfill(_body().get('days'))})
     except SourceError as e:
         return _err(e)
+
+
+def _forecast_changed():
+    from timeseries import analysis_routes     # answers made with the old forecast
+    analysis_routes.invalidate()
+
+
+@timeseries_bp.route('/api/forecast', methods=['GET'])
+def forecast_status():
+    return jsonify(get_forecast().status())
+
+
+@timeseries_bp.route('/api/forecast', methods=['PUT'])
+def forecast_update():
+    try:
+        status = get_forecast().update(_body())
+    except SourceError as e:
+        return _err(e)
+    _forecast_changed()
+    return jsonify(status)
+
+
+@timeseries_bp.route('/api/forecast', methods=['DELETE'])
+def forecast_remove():
+    get_forecast().remove()
+    _forecast_changed()
+    return jsonify(get_forecast().status())

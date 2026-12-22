@@ -7,8 +7,12 @@ instead of eventlet greenthreads, which would never run without a hub.
 import os
 import pathlib
 import sys
+import tempfile
 
 os.environ.setdefault('DEBUG_MODE', '1')
+# the weather forecast's settings (timeseries/forecast.py): never the install's own
+os.environ.setdefault('COCKPIT_FORECAST_CONFIG',
+                      os.path.join(tempfile.mkdtemp(prefix='cockpit-forecast-'), 'forecast.json'))
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:

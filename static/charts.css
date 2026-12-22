@@ -65,6 +65,27 @@
     width: auto;
 }
 
+/* Ahead: how far forecast lines reach. Smaller than Range: it's secondary,
+   and only there while a chart has a forecast. */
+.ahead-group[hidden] {
+    display: none;
+}
+
+.ahead-group {
+    gap: 6px;
+}
+
+.segmented.segmented-sm {
+    padding: 2px;
+    gap: 1px;
+}
+
+.segmented.segmented-sm button {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11.5px;
+}
+
 @media (max-width: 760px) {
     .chart-toolbar {
         position: static;
@@ -2724,6 +2745,42 @@ button.series-pill-formula:focus-visible {
     align-items: baseline;
 }
 
+/* a recording station's checklist folds (data-sources.js station()) */
+.source-fields-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: -4px -6px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    align-self: center;
+}
+
+.source-fields-toggle:hover {
+    background: var(--surface-hover);
+}
+
+.source-fields-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.source-fields-toggle .collapse-arrow {
+    width: 15px;
+    height: 15px;
+    color: var(--text-3);
+}
+
+.source-fields-head .hint[hidden],
+.source-fields[hidden] {
+    display: none;
+}
+
 .source-fields {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -2925,6 +2982,7 @@ button.series-pill-formula:focus-visible {
 
 .source-rename {
     flex: 0 0 auto;
+    margin-block: -4px;             /* the title line is as tall as an "Add a source" row's */
     color: var(--text-3);
     opacity: 0.7;
 }
@@ -3103,6 +3161,124 @@ button.series-pill-formula:focus-visible {
     gap: 18px;
 }
 
+.analysis-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.analysis-back {
+    order: -1;
+    align-self: flex-start;
+    margin: -6px 0 -8px -8px;
+}
+
+/* --- the chart's analyses: a card each */
+.analysis-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.analysis-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    padding: 12px 12px 12px 16px;
+    border-radius: var(--radius-lg);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+}
+
+.analysis-card > .analysis-icon {
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+}
+
+.analysis-card-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.analysis-card-main:hover .analysis-card-name,
+.analysis-card-main:focus-visible .analysis-card-name {
+    color: var(--accent);
+}
+
+.analysis-card-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+.analysis-card-name {
+    font-size: 14px;
+    font-weight: 640;
+    letter-spacing: -0.005em;
+}
+
+.analysis-card-title .chip {
+    height: 20px;
+    font-size: 11px;
+}
+
+.analysis-card-says {
+    font-size: 13.5px;
+    font-weight: 560;
+}
+
+.analysis-card-sub {
+    color: var(--text-2);
+    font-size: 12.5px;
+    overflow-wrap: anywhere;
+}
+
+.analysis-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.analysis-card-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 6px;
+    font-size: 12.5px;
+    color: var(--text-2);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.analysis-empty {
+    padding: 14px 2px;
+    font-size: 13.5px;
+    color: var(--text-2);
+}
+
+@media (max-width: 600px) {
+    .analysis-card {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .analysis-card-actions {
+        grid-column: 2;
+        flex-wrap: wrap;
+    }
+}
+
 .analysis-form {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -3110,6 +3286,37 @@ button.series-pill-formula:focus-visible {
     align-items: start;
     min-height: 62px;
     flex: 0 0 auto;
+}
+
+.analysis-field-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.analysis-help-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin: -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--text-3);
+    cursor: pointer;
+}
+
+.analysis-help-btn .icon {
+    width: 15px;
+    height: 15px;
+}
+
+.analysis-help-btn:hover,
+.analysis-help-btn:focus-visible,
+.analysis-help-btn[aria-expanded="true"] {
+    color: var(--accent);
 }
 
 .analysis-form .select,
@@ -3216,7 +3423,11 @@ button.series-pill-formula:focus-visible {
 }
 
 .analysis-key-mark.is-fit {
-    border-top: 2px dotted var(--chart-text);
+    border-top: 1.25px solid var(--chart-text);
+}
+
+.analysis-key-mark.is-dot {
+    border-top-style: dotted;
 }
 
 .analysis-key-mark.is-band {
@@ -3262,4 +3473,121 @@ button.series-pill-formula:focus-visible {
         order: 1;
         grid-template-columns: minmax(0, 1fr);
     }
+}
+
+/* --- Data → Sources: the weather forecast's card */
+.source-forecast {
+    margin-top: 14px;
+}
+
+.source-forecast:empty {
+    display: none;
+}
+
+.forecast-open {
+    flex: 0 0 auto;
+}
+
+.forecast-kv dd {
+    text-align: left;
+    white-space: normal;
+}
+
+.forecast-accuracy {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.forecast-leads {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+    gap: 6px;
+}
+
+.forecast-lead {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 4px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+}
+
+.forecast-lead-day {
+    font-size: 11px;
+    color: var(--text-3);
+}
+
+.forecast-lead-err {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.forecast-accuracy-wait {
+    margin: 0;
+}
+
+.forecast-form .select {
+    max-width: 320px;
+}
+
+.forecast-place-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.forecast-place-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.forecast-place-choice[hidden],
+.forecast-coords[hidden] {
+    display: none;
+}
+
+.forecast-place-choice > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.forecast-place-choice input {
+    margin-top: 2px;
+    accent-color: var(--accent);
+}
+
+.forecast-coords .input {
+    flex: 1 1 130px;
+    max-width: 180px;
+}
+
+/* --- Data → Sources: a card folds to its head, as thin as an "Add a source" row */
+.source-head.is-foldable {
+    cursor: pointer;
+}
+
+.source-collapse {
+    flex: 0 0 auto;
+    margin-right: -4px;
+}
+
+.source-collapse .collapse-arrow {
+    width: 15px;
+    height: 15px;
+    color: var(--text-3);
+}
+
+.source-card.is-collapsed .source-title .hint,
+.source-card.is-collapsed .source-title > .ret-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

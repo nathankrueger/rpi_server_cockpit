@@ -60,6 +60,22 @@ def _stored_series():
             for m in get_timeseries_info() + _ts.timeseries_db.list_external_timeseries()]
 
 
+def _alerts(sid):
+    """The series' enabled above/below alert rules, as an analysis reads them
+    (ctx.alerts). None configured, or notifications unavailable: none."""
+    try:
+        import notify
+        rules = notify.service().config.get()['rules']
+    except Exception:
+        return []
+    out = []
+    for entry in rules:
+        r = entry.get('rule')
+        if r and r.enabled and r.op in ('above', 'below') and sid in r.series:
+            out.append({'op': r.op, 'value': r.value, 'name': r.name})
+    return sorted(out, key=lambda a: (a['op'], a['value'], a['name']))
+
+
 def _run(item, listing):
     if not isinstance(item, dict):
         return {'error': 'Expected {type, series_id, params}'}
@@ -68,11 +84,14 @@ def _run(item, listing):
     if not meta:
         return {'error': 'Series not found'}
     results, shared = _caches()
-    key = (kind, sid, repr(sorted(params.items(), key=str)) if isinstance(params, dict) else repr(params))
+    alerts = _alerts(sid)
+    # an alert added, moved or turned off is another question, and so is newer outside data
+    key = (kind, sid, repr(sorted(params.items(), key=str)) if isinstance(params, dict) else repr(params), repr(alerts),
+           analysis.REGISTRY[kind].version() if kind in analysis.REGISTRY else None)
     try:
         if key in results:
             return results[key][1]
-        ctx = analysis.Context(_ts.timeseries_db, sid, meta, all_series=lambda: listing, cache=shared)
+        ctx = analysis.Context(_ts.timeseries_db, sid, meta, all_series=lambda: listing, cache=shared, alerts=alerts)
         result = call_blocking(analysis.analyze, ctx, kind, params)
     except analysis.AnalysisError as e:
         return {'error': str(e), 'field': e.field}

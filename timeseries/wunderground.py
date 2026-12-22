@@ -45,6 +45,7 @@ history job are shared: timeseries/station_source.py.
 import hashlib
 import json
 import os
+import math
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -251,6 +252,16 @@ class WundergroundSource(StationSource):
     def station_name(self, sid: str) -> Optional[str]:
         """The station ID: unique, unlike its neighborhood name (often just the town)."""
         return sid
+
+    def station_location(self, sid: str) -> Optional[tuple]:
+        """(lat, lon) from the station's latest report, for the weather forecast
+        (timeseries/forecast.py), which keeps it only to a tenth of a degree.
+        Never sent to the browser (see wu.station_summary)."""
+        with self._lock:
+            obs = self._obs.get(sid) or {}
+        lat, lon = obs.get('lat'), obs.get('lon')
+        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lat, lon))
+        return (float(lat), float(lon)) if ok else None
 
     def fields_for(self, sid: str, obs: Optional[dict], cfg: Optional[dict] = None) -> List[str]:
         """The readings to record: the ones picked for the station (none until the user picks)."""

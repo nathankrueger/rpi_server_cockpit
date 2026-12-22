@@ -6,7 +6,8 @@ Real charts.html in headless Chromium. The battery answers are the real ones
 (timeseries/battery.py on a made-up cell), worked out before the page loads and
 served from a table, so the page is tested against what the server sends. A
 second, made-up analysis of any series ("Trend") checks that nothing here
-knows the battery by name.
+knows the battery by name, and a third ("Drift") has a forecast that starts
+after the chart's last fetch and reaches one of the series' alerts.
 """
 import json
 import shutil
@@ -29,7 +30,7 @@ STUB = r"""
     closet_temp: {id: 'closet_temp', name: 'Camper Closet Temperature', units: '°F', category: 'Camper'},
     shop_temp: {id: 'shop_temp', name: 'Shop Temperature', units: '°F', category: 'Shop'},
   };
-  const READINGS = __READINGS__, ANSWERS = __ANSWERS__, TYPES = __TYPES__;
+  const READINGS = __READINGS__, ANSWERS = __ANSWERS__, TYPES = __TYPES__, WEATHER = __WEATHER__;
   localStorage.setItem('cockpit.theme', 'graphite');
   localStorage.setItem('cockpit.bg', 'none');
   localStorage.setItem('autoRefreshEnabled', 'false');
@@ -44,9 +45,20 @@ STUB = r"""
   const reply = (body, status) => Promise.resolve({ok: !status, status: status || 200, statusText: 'x',
     json: () => Promise.resolve(JSON.parse(JSON.stringify(body))), text: () => Promise.resolve(JSON.stringify(body))});
   const answer = (item) => {
+    if (item.type === 'weather' && WEATHER) return Object.assign({}, WEATHER, {series_id: item.series_id});
     if (item.type === 'trend') return {state: 'ok', tone: 'info', type: 'trend', label: 'Trend', icon: 'trend-up', headline: ['Steady at 50'],
       summary: ['steady'], stats: [], notes: [], chart: {}, params: {}, series_id: item.series_id, series_name: 'x', units: '°F',
       fields: [{name: 'over', label: 'Over', kind: 'select', default: 'day', options: [{value: 'day', label: 'A day'}, {value: 'week', label: 'A week'}]}]};
+    if (item.type === 'drift') {
+      // starts at a reading newer than the chart's fetch, crosses 45 in two days
+      const t0 = Date.now() / 1000 + 120;
+      const forecast = Array.from({length: 91}, (_, i) => [t0 + i * 4 * 3600, 51 - i * 0.15]);
+      return {state: 'ok', tone: 'warn', type: 'drift', label: 'Drift', icon: 'trend-up', headline: ['Below 45 °F from ', {time: t0 + 40 * 3600}],
+        summary: ['Below 45 °F ', {time: t0 + 40 * 3600}], stats: [], notes: [], params: {}, fields: [], series_id: item.series_id,
+        series_name: 'Camper Closet Temperature', units: '°F',
+        chart: {history: [[t0 - 86400, 51], [t0, 51]], forecast, levels: [{value: 45, label: 'Alert below'}],
+                marks: [{t: t0 + 40 * 3600, label: 'Below 45 °F', value: 45, alert: true, tone: 'warn'}]}};
+    }
     const key = JSON.stringify(item.params);
     return ANSWERS[key] || {error: 'no canned answer for ' + key};
   };
@@ -77,6 +89,7 @@ STUB = r"""
 """
 
 TREND = {'type': 'trend', 'label': 'Trend', 'icon': 'trend-up', 'description': '', 'units': None, 'units_help': ''}
+DRIFT = {'type': 'drift', 'label': 'Drift', 'icon': 'trend-up', 'description': '', 'units': ['°F'], 'units_help': ''}
 
 JS = r"""
 const $ = (id) => document.getElementById(id);
@@ -91,6 +104,11 @@ const says = () => $('analysis-headline').textContent;
 const isOpen = () => $('analysis-modal').classList.contains('active') || shown($('analysis-modal').querySelector('.modal-content'));
 const type = (input, text) => { input.focus(); input.value = text; input.dispatchEvent(new Event('input', {bubbles: true})); };
 const pick = (name, v) => { const s = row(name).querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', {bubbles: true})); };
+const cards = () => Array.from(document.querySelectorAll('#analysis-list .analysis-card'));
+const listed = () => shown($('analysis-list')) && !shown($('analysis-edit-view'));
+const editing = () => shown($('analysis-edit-view')) && !shown($('analysis-list'));
+const confirmIt = async () => { await wait(150); $('confirm-ok').click(); await wait(250); };
+const bare = (list) => (list || []).map(a => { const c = Object.assign({}, a); delete c.id; return c; });
 """
 
 
@@ -109,19 +127,22 @@ def answers(timeseries_pkg):
     with pytest.raises(an.AnalysisError) as e:
         ask(an, data, {'curve': 'liion-power', 'empty': 9000}, sid='closet_mv', now=now)
     out[json.dumps({'curve': 'liion-power', 'empty': 9000}, separators=(',', ':'))] = {'error': str(e.value), 'field': e.value.field}
-    types = [cls.info() for cls in an.REGISTRY.values()]
+    # the battery is the one kind these tests know (Predict from weather has its own)
+    types = [an.REGISTRY['battery'].info()]
     return out, [{'timestamp': t, 'value': v} for t, v in data['closet_mv'][::4]], types
 
 
-def page(tmp_path, answers, test, saved=(), types=()):
+def page(tmp_path, answers, test, saved=(), types=(), weather=None):
     canned, readings, real = answers
     stub = (STUB.replace('__READINGS__', json.dumps(readings)).replace('__ANSWERS__', json.dumps(canned))
-            .replace('__TYPES__', json.dumps([*real, *types])).replace('__SAVED__', json.dumps(list(saved))))
+            .replace('__TYPES__', json.dumps([*real, *types])).replace('__SAVED__', json.dumps(list(saved)))
+            .replace('__WEATHER__', json.dumps(weather)))
     return _page('charts.html', stub, JS + test, tmp_path, 'charts')
 
 
 DIALOG = r"""
 check('only a chart with a voltage has the button', shown(button('B')) && !shown(button('T')));
+check('no Ahead buttons while no chart has a forecast', !shown($('ahead-group')));
 check('nothing is asked before anyone does', __asked.length === 0 && !strip().length);
 const plotTop = () => $('chart-plot-B').getBoundingClientRect().top - chart('B').getBoundingClientRect().top;
 
@@ -136,6 +157,12 @@ check('its numbers', /^\d\d%$/.test(stat('Charge left')) && /–/.test(stat('Emp
 check('one series and one kind of analysis: neither is asked about', !row('series') && !row('type'));
 check('the settings the server described', !!row('curve') && !!row('window') && !!row('empty'));
 check('an empty number shows its automatic value', row('empty').querySelector('input').placeholder === '3000', row('empty').querySelector('input').placeholder);
+const help = row('empty').querySelector('.analysis-help'), info = row('empty').querySelector('.analysis-help-btn');
+check('a setting’s help waits behind its ⓘ', !!help && !shown(help) && shown(info) && /voltage where it stops/.test(info.title));
+info.click();
+check('…and opens under it when asked', shown(help) && info.getAttribute('aria-expanded') === 'true');
+info.click();
+check('…and closes', !shown(help));
 const plot = $('analysis-plot');
 check('drawn: readings, fit, forecast and range', plot.data.length === 6 && plot.layout.shapes.length === 1, plot.data.length);
 check('the key names what’s drawn', $('analysis-key').textContent === 'ReadingsFitForecastLikely range', $('analysis-key').textContent);
@@ -187,18 +214,19 @@ check('it offers to add it', $('analysis-save').textContent === 'Add to chart' &
 $('analysis-save').click();
 await wait(300);
 check('saved with the chart, settings that differ from the defaults only', !isOpen()
-  && JSON.stringify(saved()) === JSON.stringify([{type: 'battery', seriesId: 'closet_mv', params: {curve: 'liion-power', empty: 3400}}]), saved());
+  && JSON.stringify(bare(saved())) === JSON.stringify([{type: 'battery', seriesId: 'closet_mv', params: {curve: 'liion-power', empty: 3400}}])
+  && typeof saved()[0].id === 'string', saved());
 check('its line is under the chart’s header, by the short name', strip().length === 1 && /^Battery Voltage\d+%, .+ left$/.test(strip()[0].textContent), strip().map(s => s.textContent));
 check('…with the answer it already has', __asked.length === 4, __asked.length);
+check('…and the Ahead buttons with it', shown($('ahead-group')));
 check('the forecast is on the chart, in the series’ color', forecast().length === 1 && forecast()[0].line.color === $('chart-plot-B').data[1].line.color && !forecast()[0].showlegend);
 const f = forecast()[0];
 check('…from the last reading, no further ahead than the chart looks back', f.x[0] <= new Date() && f.x[f.x.length - 1] - Date.now() <= 30.1 * 864e5 && f.y[0] > f.y[f.y.length - 1],
   [f.x[0], f.x[f.x.length - 1], f.y[0], f.y[f.y.length - 1]]);
 
-// an hour of a months-long forecast is a flat line: not drawn
 setQuickRange(3600);
 await wait(400);
-check('a short range draws no forecast, but keeps the line under the header', !forecast().length && strip().length === 1);
+check('a short range draws a short forecast, and keeps the line under the header', forecast().length === 1 && strip().length === 1);
 setQuickRange(30 * 86400);
 await wait(400);
 check('a long one does', forecast().length === 1);
@@ -227,7 +255,7 @@ check('Cancel leaves it as it was', !isOpen() && !saved()[0].params.window);
 strip()[0].click();
 await wait(400);
 $('analysis-remove').click();
-await wait(200);
+await confirmIt();
 check('Remove takes it off the chart', !isOpen() && !saved() && !strip().length && !chart('B').querySelector('.chart-analyses') && !forecast().length, saved());
 """
 
@@ -277,6 +305,73 @@ def test_a_saved_analysis_loads_quietly_and_follows_its_series(tmp_path, answers
     _assert_all(_run(html, 1280, 1000))
 
 
+AHEAD = r"""
+const group = $('ahead-group');
+const btn = (v) => group.querySelector(`[data-ahead="${v}"]`);
+const pressed = () => Array.from(group.querySelectorAll('[aria-pressed="true"]')).map(b => b.textContent);
+const reach = () => { const f = forecast(); return f.length ? (f[0].x[f[0].x.length - 1] - Date.now()) / 864e5 : null; };
+let batches = 0;
+const fetch0 = window.fetch;
+window.fetch = (u, o) => { if (String(u).includes('/data/batch')) batches++; return fetch0(u, o); };
+await wait(500);
+check('Ahead once one has', shown(group) && JSON.stringify(pressed()) === '["Auto"]', pressed());
+check('Auto: a third of what the range looks back (30 days), a quarter of the chart', Math.abs(reach() - 10) < 0.1, reach());
+const small = btn('259200').getBoundingClientRect(), big = document.querySelector('#quick-ranges button').getBoundingClientRect();
+check('smaller than Range', small.height < big.height && parseFloat(getComputedStyle(btn('259200')).fontSize) < parseFloat(getComputedStyle(document.querySelector('#quick-ranges button')).fontSize), [small.height, big.height]);
+const bar = document.querySelector('.chart-toolbar').getBoundingClientRect(), g = group.getBoundingClientRect();
+check('inside the toolbar', g.left >= bar.left && g.right <= bar.right + 0.5, [g.left, g.right, bar.left, bar.right]);
+
+btn('259200').click();
+await wait(300);
+check('3d: the forecast reaches three days', Math.abs(reach() - 3) < 0.1 && JSON.stringify(pressed()) === '["3d"]', [reach(), pressed()]);
+check('…kept', localStorage.getItem('cockpit.charts.ahead') === '259200');
+check('…and nothing fetched again', batches === 0, batches);
+setQuickRange(3600);
+await wait(400);
+check('a chosen Ahead draws on a short range too', Math.abs(reach() - 3) < 0.1, reach());
+btn('auto').click();
+await wait(300);
+check('Auto again: forgotten, and even an hour’s chart gets its third (never none)', localStorage.getItem('cockpit.charts.ahead') === null
+  && Math.abs(reach() * 24 - 1 / 3) < 0.1 && shown(group), reach() * 24);
+setQuickRange(86400);
+await wait(400);
+check('…a day’s, eight hours', Math.abs(reach() * 24 - 8) < 0.1, reach() * 24);
+setQuickRange(30 * 86400);
+await wait(400);
+
+// its forecast switched off: nothing for Ahead to reach
+strip()[0].click();
+await wait(400);
+$('analysis-forecast').click();
+$('analysis-save').click();
+await wait(300);
+check('gone when no chart draws a forecast', !shown(group) && !forecast().length);
+"""
+
+
+@needs_chromium
+@pytest.mark.parametrize('width', [1280, 600])
+def test_ahead_buttons(tmp_path, answers, width):
+    _assert_all(_run(page(tmp_path, answers, AHEAD, saved=[{'type': 'battery', 'seriesId': 'closet_mv', 'params': {}}]), width, 1000))
+
+
+AHEAD_SAVED = r"""
+await wait(500);
+const btn = (v) => $('ahead-group').querySelector(`[data-ahead="${v}"]`);
+const f = forecast()[0];
+check('a saved Ahead is used from the start', btn('604800').getAttribute('aria-pressed') === 'true'
+  && Math.abs((f.x[f.x.length - 1] - Date.now()) / 864e5 - 7) < 0.1);
+"""
+
+
+@needs_chromium
+def test_ahead_is_remembered(tmp_path, answers):
+    html = page(tmp_path, answers, AHEAD_SAVED, saved=[{'type': 'battery', 'seriesId': 'closet_mv', 'params': {}}])
+    html.write_text(html.read_text().replace("localStorage.setItem('cockpit.charts.range'",
+                                             "localStorage.setItem('cockpit.charts.ahead', '604800');\n  localStorage.setItem('cockpit.charts.range'", 1))
+    _assert_all(_run(html, 1280, 1000))
+
+
 GENERIC = r"""
 check('an analysis of any series puts the button on every chart', shown(button('B')) && shown(button('T')));
 button('T').click();
@@ -319,3 +414,228 @@ check('a late answer to an old question is dropped', $('analysis-title').textCon
 @needs_chromium
 def test_any_kind_of_analysis_on_any_series(tmp_path, answers):
     _assert_all(_run(page(tmp_path, answers, GENERIC, types=[TREND]), 1280, 1000))
+
+
+# ------------------------------------------------------------------ Predict from weather
+def _shift(value, by, key=None):
+    """An answer worked out at the tests' fixed NOW, moved to the real now."""
+    if isinstance(value, dict):
+        return {k: (v + by if k in ('time', 'date', 't', 'at') and isinstance(v, (int, float)) else _shift(v, by, k))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        if key in ('history', 'fit', 'left_out', 'forecast', 'band'):
+            return [[p[0] + by, *p[1:]] for p in value]
+        return [_shift(v, by, key) for v in value]
+    return value
+
+
+@pytest.fixture
+def weather(timeseries_pkg):
+    from tests.test_weather_forecast import HOUR as H, NOW as WNOW, World, ask as wask
+    from timeseries import analysis as an
+    from timeseries import forecast as fmod
+    from tests.test_weather_forecast import FREEZE
+    w = World(snap=lambda k: 0 if k < 24 else 35 * min(1.0, (k - 24) / 24))
+    w.space('closet', 0.6, 12.0, 30.0)
+    try:
+        r = wask(an, fmod, w, 'closet', alerts=FREEZE)
+    finally:
+        fmod.set_forecast(None)
+    # a door left open for hours, two or three days ago (as the fit would leave it out)
+    r['chart']['left_out'] = [[t, v + 6] for t, v in r['chart']['history'][-60:-48]]
+    r = _shift(r, round((time.time() - WNOW) / H) * H)
+    r['series_name'] = 'Shop Temperature'
+    return r, an.REGISTRY['weather'].info()
+
+
+WEATHER = r"""
+check('a temperature chart has the button now', shown(button('T')));
+button('T').click();
+await wait(400);
+check('its answer, with the crossing by weekday and hour', /^Below 32 °F from \w{3},? \d{1,2}\s?[AP]M$/.test(says()), [says()]);
+const stats = Array.from(document.querySelectorAll('.analysis-stat')).map(s => s.textContent);
+check('the stats, the lowest by weekday and hour too', stats.length === 4 && /Lowest, next 7 days.*°F\w{3},? \d{1,2}\s?[AP]M/.test(stats[1]), stats);
+check('its form: how much to learn from, nothing else (no path, no threshold of its own: that’s the alert’s)',
+  !row('via') && !!row('window') && !row('below'));
+const days = row('window').querySelector('input');
+check('…a number of days, showing what automatic came to while it’s blank', !!days && days.value === '' && days.placeholder === WX.placeholders.window
+  && /Learn from the last/.test(row('window').textContent) && /days/.test(row('window').textContent), days && days.placeholder);
+const gd = $('analysis-plot');
+const mark = gd.data.find(t => t.mode === 'markers');
+check('the mark is where it crosses, at 32', mark && mark.y[0] === 32 && Math.abs(mark.x[0] - new Date(WX.chart.marks[0].t * 1000)) < 1000 && WX.chart.marks[0].label === "Below 32 °F", mark && mark.y);
+const left = gd.data.find(t => t.name === 'Left out');
+check('what the fit left out is a dotted line, in the key too', !!left && left.mode === 'lines' && left.line.dash === 'dot'
+  && left.y[0] === WX.chart.left_out[0][1] && /Left out/.test($('analysis-key').textContent), left && left.line);
+const line = gd.layout.annotations.find(a => /^Alert below 32/.test(a.text));
+check('the alert’s line is labelled', !!line && gd.layout.shapes.some(s => s.y0 === 32), gd.layout.annotations.map(a => a.text));
+check('…and the mark is in the alert’s colors', mark.marker.color === getComputedStyle(document.documentElement).getPropertyValue('--' + WX.chart.marks[0].tone).trim(), mark.marker.color);
+const label = gd.layout.annotations.find(a => a.xshift === 7);
+check('the mark says when, by weekday and hour', !!label && /^\w{3},? \d{1,2}\s?[AP]M$/.test(label.text), label && label.text);
+check('the range is drawn, and the forecast', gd.data.some(t => t.fill === 'tonexty') && gd.data.some(t => t.line && t.line.dash === 'dash'));
+$('analysis-save').click();
+await wait(400);
+const dot = $('chart-plot-T').data.find(t => t.mode === 'markers+text');
+check('on the chart: a dot where the forecast reaches the alert, with when', !!dot && dot.y[0] === 32 && /^\w{3},? \d{1,2}\s?[AP]M$/.test(dot.text[0])
+  && dot.meta.readout === false, dot && [dot.y, dot.text]);
+"""
+
+
+@needs_chromium
+def test_predict_from_weather(tmp_path, answers, weather):
+    r, info = weather
+    test = f'const WX = {json.dumps(r)};\n' + WEATHER
+    _assert_all(_run(page(tmp_path, answers, test, types=[info], weather=r), 1280, 1000))
+
+
+LIST = r"""
+// the chart already has one (saved before analyses had ids)
+button('B').click();
+await wait(400);
+check('the button opens the chart’s analyses', isOpen() && listed() && $('analysis-title').textContent === 'Analyses' && cards().length === 1
+  && shown($('analysis-add')) && shown($('analysis-done')) && !shown($('analysis-save')) && !shown($('analysis-cancel')));
+const c0 = cards()[0];
+check('a card: series, kind, the answer, its settings', /Camper Closet Battery Voltage/.test(c0.querySelector('.analysis-card-name').textContent)
+  && c0.querySelector('.chip').textContent === 'Battery life' && /left, empty around/.test(c0.querySelector('.analysis-card-says').textContent)
+  && /^Battery: Automatic/.test(c0.querySelector('.analysis-card-sub').textContent), c0.textContent);
+check('…and an id of its own now', saved()[0].id === 'battery:closet_mv' || !saved()[0].id);
+
+// its line, right there
+c0.querySelector('.switch').click();
+await wait(200);
+check('the forecast line goes off from the list', saved()[0].forecast === false && !forecast().length && listed()
+  && cards()[0].querySelector('.switch').getAttribute('aria-checked') === 'false');
+cards()[0].querySelector('.switch').click();
+await wait(200);
+check('…and on', saved()[0].forecast === undefined && forecast().length === 1);
+
+// Add: a second analysis, of the other series
+$('analysis-add').click();
+await wait(400);
+check('Add: a new one, for a series that has none yet', editing() && $('analysis-title').textContent === 'Trend'
+  && row('series').querySelector('select').value === 'closet_temp' && $('analysis-save').textContent === 'Add to chart' && shown($('analysis-back')));
+$('analysis-save').click();
+await wait(400);
+check('…back to the list with it', listed() && cards().length === 2 && strip().length === 2 && saved().length === 2);
+
+// and a third: the battery again, another curve (any number, of one series too)
+$('analysis-add').click();
+await wait(400);
+pick('series', 'closet_mv');
+await wait(300);
+pick('type', 'battery');
+await wait(400);
+pick('curve', 'liion-power');
+await wait(400);
+$('analysis-save').click();
+await wait(400);
+const ids = saved().map(a => a.id);
+check('two of one series, three in all', cards().length === 3 && saved().filter(a => a.seriesId === 'closet_mv').length === 2
+  && new Set(ids).size === 3, saved());
+const names = strip().map(b => b.querySelector('.chart-analysis-name').textContent);
+check('their lines tell them apart by the setting that differs', names[0] !== names[2] && /^Battery Voltage · /.test(names[0]) && /^Battery Voltage · /.test(names[2])
+  && names[1] === 'Temperature', names);
+check('two forecasts drawn', forecast().length === 2);
+
+// change one: never turns into another
+cards()[2].querySelector('.analysis-card-main').click();
+await wait(400);
+check('a card opens its own settings', editing() && row('curve').querySelector('select').value === 'liion-power' && $('analysis-save').textContent === 'Save');
+pick('series', 'closet_temp');
+await wait(400);
+check('another series is this one’s series (not another analysis’ settings)', $('analysis-title').textContent === 'Trend' && $('analysis-save').textContent === 'Save'
+  && shown($('analysis-remove')));
+pick('over', 'week');
+await wait(400);
+$('analysis-save').click();
+await wait(400);
+const after = saved();
+check('saved in its place, the others as they were', listed() && after.length === 3 && after[2].id === ids[2] && after[2].type === 'trend'
+  && after[2].seriesId === 'closet_temp' && after[2].params.over === 'week' && after[0].id === ids[0] && after[0].type === 'battery'
+  && JSON.stringify(after[0].params) === '{}', after);
+const names2 = strip().map(b => b.querySelector('.chart-analysis-name').textContent);
+check('…its line too', names2[1] === 'Temperature · A day' && names2[2] === 'Temperature · A week' && names2[0] === 'Battery Voltage', names2);
+
+// Cancel and All analyses go back to the list; nothing changes
+cards()[0].querySelector('[data-act="edit"].btn').click();
+await wait(400);
+pick('curve', 'liion-power');
+await wait(300);
+$('analysis-cancel').click();
+await wait(200);
+check('Cancel goes back to the list, unchanged', listed() && JSON.stringify(saved()) === JSON.stringify(after));
+cards()[1].querySelector('.analysis-card-main').click();
+await wait(300);
+$('analysis-back').click();
+await wait(200);
+check('All analyses goes back too', listed());
+
+// remove one from the list (asks first)
+cards()[1].querySelector('[data-act="remove"]').click();
+await wait(150);
+check('Remove asks', $('confirmModal').classList.contains('active') || shown($('confirmModal').querySelector('.modal-content')));
+$('confirm-ok').click();
+await wait(300);
+check('…and it’s gone', listed() && cards().length === 2 && saved().length === 2 && strip().length === 2 && !saved().some(a => a.id === after[1].id));
+$('analysis-done').click();
+await wait(200);
+check('Done closes', !isOpen());
+
+// a line under the header opens that one alone; All analyses is there
+strip()[1].click();
+await wait(400);
+check('its line opens its settings', editing() && $('analysis-title').textContent === 'Trend' && shown($('analysis-back')));
+$('analysis-cancel').click();
+await wait(200);
+check('…and Cancel goes back to the chart', !isOpen());
+"""
+
+
+@needs_chromium
+@pytest.mark.parametrize('width', [1280, 600])
+def test_a_chart_has_any_number_of_analyses(tmp_path, answers, width):
+    _assert_all(_run(page(tmp_path, answers, LIST, saved=[{'type': 'battery', 'seriesId': 'closet_mv', 'params': {}}], types=[TREND]), width, 1000))
+
+
+EARLY_SAVE = r"""
+await wait(500);
+const before = strip()[0].textContent;
+strip()[0].click();
+await wait(400);
+let release;
+__hold = new Promise(r => { release = r; });
+pick('curve', 'liion-power');
+await wait(50);
+$('analysis-save').click();                  // before its answer is in
+await wait(100);
+check('saved at once, with the new setting', !isOpen() && saved()[0].params.curve === 'liion-power');
+check('its line doesn’t show the answer to the old settings', /Working it out/.test(strip()[0].textContent), strip()[0].textContent);
+__hold = null;
+release();
+await wait(500);
+check('…but the new one, once in', strip()[0].textContent !== before && /left/.test(strip()[0].textContent), [before, strip()[0].textContent]);
+"""
+
+
+@needs_chromium
+def test_saving_before_the_answer_lands(tmp_path, answers):
+    _assert_all(_run(page(tmp_path, answers, EARLY_SAVE, saved=[{'type': 'battery', 'seriesId': 'closet_mv', 'params': {}}]), 1280, 1000))
+
+
+LATE_START = r"""
+await wait(600);
+const lines = forecast();
+check('a forecast that starts after the chart’s last fetch is still drawn', lines.length === 1 && lines[0].x[0] > new Date(Date.now() + 60e3), lines.length);
+const dot = $('chart-plot-B').data.find(t => t.mode === 'markers+text');
+check('a dot where it reaches the alert, in its tone, with when', !!dot && dot.y[0] === 45 && /^\w{3},? \d{1,2}\s?[AP]M$/.test(dot.text[0])
+  && dot.marker.color === getComputedStyle(document.documentElement).getPropertyValue('--warn').trim(), dot && [dot.y, dot.text, dot.marker.color]);
+check('…not read out as a series', dot.meta.readout === false);
+// the Ahead reach doesn't cover it: no dot
+$('ahead-group').querySelector('[data-ahead="86400"]').click();
+await wait(300);
+check('a crossing past what’s drawn gets no dot', forecast().length === 1 && !$('chart-plot-B').data.some(t => t.mode === 'markers+text'));
+"""
+
+
+@needs_chromium
+def test_a_forecast_from_a_newer_reading_and_its_alert(tmp_path, answers):
+    _assert_all(_run(page(tmp_path, answers, LATE_START, saved=[{'type': 'drift', 'seriesId': 'closet_temp', 'params': {}}], types=[DRIFT]), 1280, 1000))

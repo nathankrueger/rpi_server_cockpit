@@ -167,7 +167,7 @@
 
     /** A chart's analyses (static/analysis.js): the series each is of, and any its
      *  settings name (a battery's curve recorded from another node). A merge can
-     *  leave two of a kind on one series; the first stays. */
+     *  leave two that ask the same of one series; the first stays. */
     function remapAnalyses(list, map) {
         const seen = new Set();
         const id = (v) => (typeof v === 'string' && Object.prototype.hasOwnProperty.call(map, v) ? map[v] : v);
@@ -177,7 +177,8 @@
             Object.keys(a.params || {}).forEach(k => { params[k] = id(a.params[k]); });
             return Object.assign({}, a, { seriesId: id(a.seriesId), params });
         }).filter(a => {
-            const k = a && `${a.type}:${a.seriesId}`;
+            const p = a && a.params;
+            const k = a && JSON.stringify([a.type, a.seriesId, Object.keys(p).sort().map(n => [n, p[n]])]);
             return k && !seen.has(k) && seen.add(k);
         });
     }
@@ -274,7 +275,7 @@
         'downsampleAlgorithm', 'selectedSensors', 'sensorUpdateInterval', 'sensorMinmaxHours',
         'stockSymbols', 'stockNames', 'stockDateRange', 'stockMaxDataPoints', 'weatherLocation',
         'automationOutputFontSize', 'cockpit.confirmStops', 'cockpit.clock24h', 'cockpit.clockSeconds',
-        'cockpit.charts.range', 'monitor.sensorColors', 'monitor.sensorGradients',
+        'cockpit.charts.range', 'cockpit.charts.ahead', 'monitor.sensorColors', 'monitor.sensorGradients',
     ]);
     const SYNC_PREFIXES = ['cockpit.layout.', 'cockpit.history.'];
 

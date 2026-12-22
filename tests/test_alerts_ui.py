@@ -5,7 +5,7 @@ every request:
 
 - bells: red with a count on a chart whose rule is firing, plain on one with
   none; the header button's badge
-- threshold lines: a dashed Plotly shape at the threshold, red while firing; a
+- threshold lines: a dotted Plotly shape at the threshold, red while firing; a
   threshold far outside the data draws nothing (it would squash the chart)
 - a chart's bell opens a new rule prefilled with its series and latest value;
   the plain-language sentence and the 7-day backtest follow every edit; Save
@@ -202,8 +202,8 @@ check('a chart without rules has a plain bell', !bell2.classList.contains('has-r
 check('the header button counts firing alerts', $('#alerts-firing').textContent === '1' && !$('#alerts-firing').hidden
   && $('#alerts-btn').classList.contains('is-firing'));
 const shapes1 = plot('c1').layout.shapes || [];
-check('the threshold is a dashed line, red while firing', shapes1.length === 1 && shapes1[0].y0 === 34 && shapes1[0].y1 === 34
-  && shapes1[0].line.dash === 'dash' && shapes1[0].line.color === bad, shapes1);
+check('the threshold is a dotted line (dashes are forecasts), red while firing', shapes1.length === 1 && shapes1[0].y0 === 34 && shapes1[0].y1 === 34
+  && shapes1[0].line.dash === 'dot' && shapes1[0].line.color === bad, shapes1);
 check('a threshold far outside the data draws no line', !shapes1.some(s => s.y0 === 120));
 check('the line is labelled with its condition', (plot('c1').layout.annotations || []).some(a => a.text === '&lt; 34'
   && $$('#chart-plot-c1 .annotation-text').some(t => t.textContent === '< 34')),

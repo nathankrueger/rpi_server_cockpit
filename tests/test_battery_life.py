@@ -364,7 +364,8 @@ def test_query_means(timeseries_env):
 def test_routes_answer_in_order(env):
     client, _ = env
     kinds = client.get('/api/timeseries/analyses').get_json()['analyses']
-    assert [k['type'] for k in kinds] == ['battery'] and kinds[0]['units'] == ['mV', 'V']
+    assert [k['type'] for k in kinds] == ['battery', 'weather'] and kinds[0]['units'] == ['mV', 'V']
+    assert kinds[1]['units'] == ['°F', '°C', 'F', 'C']
     r = post(client, {'type': 'battery', 'series_id': 'cell_mv'}, {'type': 'battery', 'series_id': 'gone'},
              {'type': 'battery', 'series_id': 'shed_temp'}, {'type': 'nope', 'series_id': 'cell_mv'},
              {'type': 'battery', 'series_id': 'cell_mv', 'params': {'empty': 9000}}, 'junk',
@@ -375,6 +376,49 @@ def test_routes_answer_in_order(env):
     assert gone['error'] == 'Series not found'
     assert 'needs a voltage' in temp['error'] and nope['error'] == 'No such analysis'
     assert high['field'] == 'empty' and junk['error'] and odd['error'] == 'No such analysis'
+
+
+def test_routes_hand_an_analysis_its_series_alerts(env, notify_env, monkeypatch):
+    """An analysis has no thresholds of its own: the series' enabled above/below
+    alert rules are its lines, and a changed alert is a new question."""
+    import json as _json
+    import os
+    from timeseries import analysis as an
+
+    runs = []
+
+    class Echo(an.Analysis):
+        type = 'echo'
+        label = 'Echo'
+        units = None
+
+        def run(self, ctx, params):
+            runs.append(ctx.alerts)
+            return {'data': {'alerts': ctx.alerts}}
+
+    monkeypatch.setitem(an.REGISTRY, 'echo', Echo)
+    client, _ = env
+    path = notify_env.path / 'notifications.json'
+
+    def rules(*items):
+        path.write_text(_json.dumps({'rules': list(items)}))
+        st = path.stat()
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + len(runs) * 10**9 + 10**9))
+
+    cold = {'id': 'cold', 'name': 'Shed cold', 'series': ['shed_temp', 'cell_mv'], 'condition': {'op': 'below', 'value': 38}}
+    rules(cold,
+          {'id': 'hot', 'name': 'Shed hot', 'series': ['shed_temp'], 'condition': {'op': 'above', 'value': 90}},
+          {'id': 'off', 'name': 'Off', 'enabled': False, 'series': ['shed_temp'], 'condition': {'op': 'below', 'value': 10}},
+          {'id': 'quiet', 'name': 'Quiet', 'series': ['shed_temp'], 'condition': {'op': 'stale', 'after': '30m'}},
+          {'id': 'other', 'name': 'Other', 'series': ['cell_mv'], 'condition': {'op': 'below', 'value': 3300}})
+    got = post(client, {'type': 'echo', 'series_id': 'shed_temp'}).get_json()['results'][0]
+    assert got['data']['alerts'] == [{'op': 'above', 'value': 90.0, 'name': 'Shed hot'},
+                                     {'op': 'below', 'value': 38.0, 'name': 'Shed cold'}]
+    post(client, {'type': 'echo', 'series_id': 'shed_temp'})
+    assert len(runs) == 1                                       # the same question: answered from the cache
+    rules(dict(cold, condition={'op': 'below', 'value': 36}))
+    got = post(client, {'type': 'echo', 'series_id': 'shed_temp'}).get_json()['results'][0]
+    assert len(runs) == 2 and got['data']['alerts'] == [{'op': 'below', 'value': 36.0, 'name': 'Shed cold'}]
 
 
 def test_a_series_kind_is_its_id_without_the_node(env):

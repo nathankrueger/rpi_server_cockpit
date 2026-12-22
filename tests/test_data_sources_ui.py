@@ -20,6 +20,13 @@ picks; adding a second station (a refused one, a quiet one, which can't be
 set up until it reports) and removing it; a half-typed station ID survives
 another source's card arriving; history; changing the key (no station field
 once one is saved); removing the source.
+
+The weather forecast's card: Set up (a station's outdoor temperature first,
+its place offered and chosen; a series of no station gets coordinates to
+type), numbers checked before sending, the server's refusal shown with what
+was typed kept, saving the station's place sends only that it is the
+station's, the card (place, outside, how far ahead, how far off by day),
+pause, Change, Remove.
 """
 import json
 import pathlib
@@ -114,6 +121,46 @@ STUB = """
       per_day: Math.ceil(n * 1440 / minutes), max_per_day: 1450, used_24h: 37};
     return {keys: {api_key: src.keys}, configured, state: on ? 'ok' : 'off', stations: ids, devices,
       account_url: 'https://www.wunderground.com/member/api-keys', max_stations: 4, poll};
+  }
+  // the weather forecast (timeseries/forecast.py): its status, and PUT / DELETE /api/forecast
+  const CANDS = [{id: 'kalispell_pws_outdoor_temperature', name: 'Kalispell PWS Outdoor Temperature', units: '°F', station: true},
+    {id: 'shop_temp', name: 'Shop Temperature', units: '°F', station: false}];
+  const F = window.__fc = {cfg: null, polled: false};
+  function fstatus() {
+    const c = F.cfg;
+    const base = {error: null, config_error: null, candidates: CANDS, now: now(), forecast: null, ensemble: null, verification: null};
+    if (!c) return Object.assign(base, {configured: false, enabled: true, state: 'off', latitude: null, longitude: null, place: 'typed', series: null, series_name: null, units: null});
+    const s = CANDS.find(x => x.id === c.series);
+    const live = c.enabled && F.polled;
+    return Object.assign(base, {configured: true, enabled: c.enabled, state: !c.enabled ? 'off' : live ? 'ok' : 'connecting',
+      latitude: c.latitude, longitude: c.longitude, place: c.place, series: c.series, series_name: s ? s.name : null, units: s ? s.units : null,
+      forecast: live ? {fetched_at: now() - 3600, models: ['ncep_nbm_conus', 'ecmwf_ifs025', 'gfs_seamless'],
+        until: {ncep_nbm_conus: now() + 11 * 86400, ecmwf_ifs025: now() + 15 * 86400}, elevation: 913} : null,
+      ensemble: live ? {fetched_at: now() - 3600, members: 51, until: now() + 15 * 86400} : null,
+      verification: live && s ? {computed_at: now() - 60, days: 60,
+        leads: [0, 1, 2, 3, 4, 5, 6, 7].map(d => ({day: d, n: 1400, bias: 0.5, rmse: 3 + 0.3 * d}))} : null});
+  }
+  function fupdate(body) {
+    const c = Object.assign({enabled: true, place: 'typed'}, F.cfg || {});
+    if ('series' in body) {
+      if (body.series && !CANDS.some(x => x.id === body.series)) return 'No such series.';
+      c.series = body.series || null;
+    }
+    if (body.from_station) {
+      const s = CANDS.find(x => x.id === c.series);
+      if (!s) return 'Pick the station’s outdoor temperature first.';
+      if (!s.station) return 'That station doesn’t say where it is. Enter the location instead.';
+      Object.assign(c, {latitude: 39.7, longitude: -105.2, place: 'station'});
+    } else if ('latitude' in body || 'longitude' in body) {
+      if (typeof body.latitude !== 'number' || Math.abs(body.latitude) > 90) return 'Latitude must be between −90 and 90';
+      if (typeof body.longitude !== 'number' || Math.abs(body.longitude) > 180) return 'Longitude must be between −180 and 180';
+      Object.assign(c, {latitude: body.latitude, longitude: body.longitude, place: 'typed'});
+    }
+    if ('enabled' in body) c.enabled = body.enabled;
+    if (c.latitude == null) return 'Enter the location first.';
+    F.cfg = c;
+    F.polled = false;
+    return null;
   }
   function status(src) {
     const base = {id: src.id, type: src.type, label: LABELS[src.type], name: src.name, enabled: src.enabled,
@@ -219,8 +266,10 @@ STUB = """
           if (b.done >= b.total) Object.assign(b, {running: false, finished_at: now()});
         }
       });
+      const forecast = fstatus();
+      if (F.cfg) F.polled = true;               // fetched by the next look
       return ok({types: [{type: 'ambient', label: LABELS.ambient}, {type: 'wunderground', label: LABELS.wunderground}],
-        sources: S.sources.map(status)});
+        sources: S.sources.map(status), forecast});
     }
     if (path === '/api/sources' && method === 'POST') {
       const src = blank(body.type, newId(body.type));
@@ -232,6 +281,14 @@ STUB = """
       S.sources.push(src);
       S.sources.sort(order);
       return reply(201, status(src), 80);
+    }
+    if (path === '/api/forecast' && method === 'PUT') {
+      const err = fupdate(body);
+      return err ? bad(err, 60) : ok(fstatus(), 80);
+    }
+    if (path === '/api/forecast' && method === 'DELETE') {
+      F.cfg = null;
+      return ok(fstatus());
     }
     const m = path.match(/^\\/api\\/sources\\/([a-z0-9-]+)(\\/[a-z]+)?$/);
     const src = m && S.sources.find(s => s.id === m[1]);
@@ -363,6 +420,15 @@ check('recording: the node and the count', stn().querySelector('.station-node-na
   && /5 of 6 readings recorded/.test(stn().querySelector('.station-node').textContent), stn().querySelector('.station-node').textContent);
 check('…with a toast', /Recording 5 readings as Kalispell/.test(document.body.textContent));
 
+// the checklist folds: collapsed to start with, opened by its toggle
+const fold = () => stn().querySelector('.source-fields-toggle');
+const list = () => stn().querySelector('.source-fields');
+check('a recording station’s readings start folded away', fold().getAttribute('aria-expanded') === 'false'
+  && list().hidden && list().offsetParent === null && !!stn().querySelector('.station-node'));
+fold().click();
+check('…and open with a click', fold().getAttribute('aria-expanded') === 'true' && !list().hidden && list().offsetParent !== null
+  && fold().getAttribute('aria-controls') === list().id);
+
 // pick readings: one save per pause
 const puts0 = req(API, 'PUT').length;
 cb('humidity').click();
@@ -373,6 +439,8 @@ await wait(200);
 check('two quick ticks save once', req(API, 'PUT').length === puts0 + 1, req(API, 'PUT').length - puts0);
 check('the save names the picked readings', lastBody(API)
   === JSON.stringify({devices: {[__MAC__]: {fields: ['tempf', 'tempinf', 'windspeedmph', 'baromrelin', 'battout']}}}), lastBody(API));
+await until(() => !DataSources._state().cards.ambient.busy);
+check('…and the list stays open through the save', fold().getAttribute('aria-expanded') === 'true' && !list().hidden);
 
 // a poll patches values in place
 await until(() => !DataSources._state().cards.ambient.busy);
@@ -381,6 +449,11 @@ window.__values.tempf = 50.5;
 await DataSources.refresh();
 await wait(50);
 check('a new reading updates the value', val('tempf') === '50.5°F', val('tempf'));
+fold().click();
+await DataSources.refresh();
+await wait(50);
+check('folded again, it stays folded through a poll', fold().getAttribute('aria-expanded') === 'false' && list().hidden);
+fold().click();
 check('…without rebuilding the card', station.isConnected && stn() === station);
 
 // a name for the source
@@ -457,7 +530,9 @@ check('…the blank sent as a blank', lastBody(API) === JSON.stringify({name: ''
 const body = document.getElementById('data-body');
 check('nothing overflows sideways', body.scrollWidth <= body.clientWidth + 1, [body.scrollWidth, body.clientWidth]);
 
-// remove it
+// remove it (set up already, it came in folded)
+check('a source added elsewhere, already set up, comes in folded', card('ambient-2').classList.contains('is-collapsed'));
+card('ambient-2').querySelector('.source-collapse').click();
 card('ambient-2').querySelector('.source-forget').click();
 await until(() => Cockpit.isModalOpen('confirmModal'));
 await wait(60);
@@ -525,6 +600,8 @@ check('the node and the readings', st('KMTKALIS335').querySelector('.station-nod
 // pick readings
 await until(() => !DataSources._state().cards.wunderground.busy);
 const puts0 = req(API, 'PUT').length;
+check('its readings start folded away', st('KMTKALIS335').querySelector('.source-fields').hidden);
+st('KMTKALIS335').querySelector('.source-fields-toggle').click();
 st('KMTKALIS335').querySelector('input[data-field="windChill"]').click();
 await until(() => req(API, 'PUT').length > puts0);
 check('a pick saves under the station', lastBody(API)
@@ -655,3 +732,126 @@ def test_sources_tab(tmp_path, width):
 @pytest.mark.parametrize('width', [1280, 600])
 def test_wunderground_source(tmp_path, width):
     _assert_all(_run(_render(tmp_path, TEST_WU), width, 1600))
+
+
+TEST_FC = COMMON + r"""
+const fcard = () => document.querySelector('#data-body .source-forecast .forecast-card');
+const choice = (v) => fcard().querySelector(`input[name="forecast-place"][value="${v}"]`);
+const pickSeries = (id) => { const s = fcard().querySelector('.forecast-series'); s.value = id; s.dispatchEvent(new Event('change', {bubbles: true})); };
+const PUT = () => req('/api/forecast', 'PUT');
+
+DataManager.open('sources');
+await until(() => fcard());
+check('the forecast has a card under the sources, with Set up', !!fcard() && !!fcard().querySelector('.forecast-open')
+  && !fcard().querySelector('input') && fcard().compareDocumentPosition(document.querySelector('#data-body .source-add-types')) === Node.DOCUMENT_POSITION_FOLLOWING);
+fcard().querySelector('.forecast-open').click();
+await until(() => fcard().querySelector('.forecast-series'));
+check('Set up opens the form on the outside, a station’s first', document.activeElement === fcard().querySelector('.forecast-series')
+  && fcard().querySelector('.forecast-series').value === 'kalispell_pws_outdoor_temperature');
+check('…offering where the station is, chosen', !choice('station').closest('label').hidden && choice('station').checked
+  && fcard().querySelector('.forecast-coords').hidden && /tenth of a degree/.test(fcard().textContent));
+pickSeries('shop_temp');
+check('a series of no station: coordinates to type', choice('station').closest('label').hidden && choice('typed').checked
+  && !fcard().querySelector('.forecast-coords').hidden);
+type(fcard().querySelector('.forecast-lat'), 'abc');
+fcard().querySelector('.forecast-save').click();
+await wait(100);
+check('not numbers: said so, nothing sent', /latitude and longitude as numbers/.test(fcard().textContent) && !PUT().length);
+type(fcard().querySelector('.forecast-lat'), '95');
+type(fcard().querySelector('.forecast-lon'), '-105.2');
+enter(fcard().querySelector('.forecast-lon'));
+await until(() => PUT().length && /between/.test(fcard().textContent));
+check('the server’s refusal shows in the form, what was typed kept', /Latitude must be between/.test(fcard().textContent)
+  && fcard().querySelector('.forecast-lat').value === '95' && lastBody('/api/forecast') === JSON.stringify({series: 'shop_temp', latitude: 95, longitude: -105.2}));
+pickSeries('kalispell_pws_outdoor_temperature');
+choice('station').click();
+fcard().querySelector('.forecast-save').click();
+await until(() => fcard().querySelector('.forecast-kv'));
+check('saved from the station: only that it is, never a place', lastBody('/api/forecast') === JSON.stringify({series: 'kalispell_pws_outdoor_temperature', from_station: true}));
+const text = () => fcard().textContent;
+check('the card: the place to a tenth, the outside', /39\.7° N, 105\.2° W \(the station’s/.test(text()) && /Kalispell PWS Outdoor Temperature/.test(text()), text());
+await until(() => fcard().querySelector('.forecast-lead'), 15000);
+const leads = Array.from(fcard().querySelectorAll('.forecast-lead')).map(l => l.textContent);
+check('live: how far ahead, from what, the runs', /Live/.test(fcard().querySelector('.source-state').textContent)
+  && /15 days ahead/.test(text()) && /51 runs of ECMWF’s ensemble/.test(text()) && /National Blend of Models, carried on/.test(text()), text());
+check('…and how far off it has been, a day to a week ahead', leads.length === 7 && leads[0] === '1 day±3.3' && leads[6] === '7 days±5.1', leads);
+fcard().querySelector('.forecast-switch').click();
+await until(() => lastBody('/api/forecast') === '{"enabled":false}' && fcard().querySelector('.forecast-switch').getAttribute('aria-checked') === 'false');
+check('paused with its switch', /Paused/.test(text()) && fcard().querySelector('.forecast-switch').getAttribute('aria-checked') === 'false');
+fcard().querySelector('.forecast-change').click();
+await until(() => fcard().querySelector('.forecast-series'));
+check('Change opens the form as saved', fcard().querySelector('.forecast-series').value === 'kalispell_pws_outdoor_temperature' && choice('station').checked);
+fcard().querySelector('.forecast-cancel').click();
+await until(() => fcard().querySelector('.forecast-kv'));
+const body = document.getElementById('data-body');
+check('nothing overflows sideways', body.scrollWidth <= body.clientWidth + 1, [body.scrollWidth, body.clientWidth]);
+fcard().querySelector('.forecast-remove').click();
+await until(() => Cockpit.isModalOpen('confirmModal'));
+await wait(60);
+check('removing asks first', /Remove the weather forecast/.test(document.getElementById('confirmModal').textContent) && !req('/api/forecast', 'DELETE').length);
+document.getElementById('confirm-ok').click();
+await until(() => fcard() && fcard().querySelector('.forecast-open'));
+check('removed: back to Set up', req('/api/forecast', 'DELETE').length === 1 && !!fcard().querySelector('.forecast-open'));
+Cockpit.closeModal('dataModal');
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+@pytest.mark.parametrize('width', [1280, 600])
+def test_weather_forecast_card(tmp_path, width):
+    _assert_all(_run(_render(tmp_path, TEST_FC), width, 1600))
+
+
+TEST_FOLD = COMMON + r"""
+// a source and the forecast already set up, as on any later visit
+window.__addAmbient();
+window.__fc.cfg = {enabled: true, place: 'station', latitude: 39.7, longitude: -105.2, series: 'kalispell_pws_outdoor_temperature'};
+window.__fc.polled = true;
+const fcard = () => document.querySelector('#data-body .source-forecast .forecast-card');
+const fold = (el) => el.querySelector(':scope > .source-head > .source-collapse');
+const height = (el) => el.getBoundingClientRect().height;
+DataManager.open('sources');
+await until(() => card('ambient') && fcard() && fcard().classList.contains('is-collapsed'));
+const row = adder('ambient');
+check('a set-up source starts folded to one line', card('ambient').classList.contains('is-collapsed') && !card('ambient').querySelector('.station')
+  && fold(card('ambient')).getAttribute('aria-expanded') === 'false');
+check('…as thin as an "Add a source" row', Math.abs(height(card('ambient')) - height(row)) <= 1, [height(card('ambient')), height(row)]);
+check('…with what it records, its state and its switch', card('ambient').querySelector('.source-title .hint').textContent === 'Kalispell PWS · 1 of 6 readings'
+  && /Live/.test(card('ambient').querySelector('.source-state').textContent) && !!card('ambient').querySelector('.source-switch'),
+  card('ambient').querySelector('.source-title .hint').textContent);
+check('the forecast too', fcard().classList.contains('is-collapsed') && !fcard().querySelector('.forecast-kv')
+  && Math.abs(height(fcard()) - height(row)) <= 1
+  && fcard().querySelector('.source-title .hint').textContent === 'Open-Meteo · checked against Kalispell PWS Outdoor Temperature · ±3.3 °F a day ahead',
+  [height(fcard()), fcard().querySelector('.source-title .hint').textContent]);
+const body = document.getElementById('data-body');
+check('nothing overflows sideways', body.scrollWidth <= body.clientWidth + 1, [body.scrollWidth, body.clientWidth]);
+
+fold(card('ambient')).click();
+await wait(50);
+check('the chevron opens it, keeping the focus', !card('ambient').classList.contains('is-collapsed') && !!card('ambient').querySelector('.station')
+  && fold(card('ambient')).getAttribute('aria-expanded') === 'true' && document.activeElement === fold(card('ambient')));
+check('…its readings folded inside it still', card('ambient').querySelector('.source-fields').hidden);
+card('ambient').querySelector('.source-fields-toggle').click();
+check('…and opening them too', !card('ambient').querySelector('.source-fields').hidden);
+await DataSources.refresh();
+await wait(50);
+check('both stay open through a poll', !card('ambient').classList.contains('is-collapsed') && !card('ambient').querySelector('.source-fields').hidden);
+card('ambient').querySelector('.source-head .source-title .hint').click();
+await wait(50);
+check('a click on the head folds it', card('ambient').classList.contains('is-collapsed'));
+card('ambient').querySelector('.source-switch').click();
+await until(() => lastBody('/api/sources/ambient') === '{"enabled":false}' && !DataSources._state().cards.ambient.busy);
+await wait(50);
+check('its switch pauses it without opening it', card('ambient').classList.contains('is-collapsed')
+  && card('ambient').querySelector('.source-title .hint').textContent === 'Paused');
+card('ambient').querySelector('.source-rename').click();
+await wait(50);
+check('the pencil renames it in place', !!card('ambient').querySelector('.source-name-input') && card('ambient').classList.contains('is-collapsed'));
+Cockpit.closeModal('dataModal');
+"""
+
+
+@pytest.mark.skipif(CHROMIUM is None, reason='chromium not installed')
+@pytest.mark.parametrize('width', [1280, 600])
+def test_cards_fold(tmp_path, width):
+    _assert_all(_run(_render(tmp_path, TEST_FOLD), width, 1600))

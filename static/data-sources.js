@@ -18,6 +18,17 @@
  * goes to the Data dialog's rename, which moves them), and "Record N
  * readings" saves the pick. The keys never come back from the server: it
  * only says whether each is set.
+ *
+ * A card that's set up folds to one line, as thin as an "Add a source"
+ * row, its name, state chip and switch, and a summary ("Weather station ·
+ * 1 of 25 readings"); folded to start with. One that wants something
+ * (keys, a station's readings to choose, a form open) opens by itself and
+ * stays open until folded. Inside, a recording station's checklist folds too.
+ *
+ * Under the sources, the weather forecast's card (timeseries/forecast.py,
+ * GET|PUT|DELETE /api/forecast; its status comes with GET /api/sources):
+ * where (the station's place to 0.1°, or typed), which series is the
+ * outside, and how far off the forecast has been at that station.
  */
 (function () {
     'use strict';
@@ -70,6 +81,9 @@
     let adding = null;          // a new source's form: {type, draft, busy, error}
     let addSig = '';
     const cards = new Map();    // source id -> its card's state
+    let forecastEl = null;
+    // the forecast card's own state: its form, a save on its way
+    const fc = { sig: '', editing: false, draft: null, busy: null, error: null, patchers: [], open: null };
 
     const send = (method, url, body) => C.fetchJSON(url, {
         method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -104,10 +118,12 @@
         host = el;
         listEl = h('div.source-list');
         addEl = h('div.source-add-types');
+        forecastEl = h('div.source-forecast');
         addSig = '';
+        fc.sig = '';
         C.clear(el).append(
             h('p.data-intro', { text: 'Readings from weather-station services, recorded as series like any sensor’s: chart them, use them in formulas and alerts. Connect as many as you like; nothing is recorded until you choose which readings.' }),
-            listEl, addEl);
+            listEl, forecastEl, addEl);
         cards.forEach(c => { c.el = null; c.sig = ''; });
         if (list) drawAll();
         else listEl.appendChild(h('div.skeleton', { style: { height: '72px' } }));
@@ -145,7 +161,7 @@
         return {
             id, st: null, el: null, sig: '', patchers: [], editing: false, draft: {}, busy: null, formError: null,
             renaming: false, nameDraft: '', adding: false, addDraft: '', addError: null, days: 30,
-            saveTimer: null, wasRunning: false, setup: {},
+            saveTimer: null, wasRunning: false, setup: {}, fieldsOpen: {}, open: null,
         };
     }
 
@@ -182,7 +198,59 @@
             if (listEl.children[i] !== c.el) listEl.insertBefore(c.el, listEl.children[i] || null);   // never moves one in place (focus)
             draw(c);
         });
+        drawForecast();
         drawAdd();
+    }
+
+    // ------------------------------------------------------------ folding a card
+    // A card that wants something opens by itself, and stays open (until
+    // folded) after it's done: recording a station shouldn't snap it shut.
+    function wants(c) {
+        const st = c.st;
+        return !st.configured || !!st.config_error || c.editing || c.adding
+            || (st.enabled && (st.devices || []).some(d => !d.setup));
+    }
+
+    function isOpen(state, wantsIt) {
+        if (state.open == null && wantsIt) state.open = true;
+        return state.open === true;
+    }
+
+    // the chevron at the end of a card's head, and a click on the head's bare parts
+    function foldButton(label, open, onToggle) {
+        return h('button.btn.btn-ghost.btn-icon.btn-sm.source-collapse', {
+            type: 'button', class: open ? '' : 'collapsed', 'aria-expanded': String(open),
+            'aria-label': `${open ? 'Fold' : 'Show'} ${label}`, title: open ? 'Fold' : 'Show',
+            onclick: (e) => { e.stopPropagation(); onToggle(true); },
+        }, icon('chevron-down', 'collapse-arrow'));
+    }
+
+    function foldOnHead(head, onToggle) {
+        head.classList.add('is-foldable');
+        head.addEventListener('click', (e) => {
+            if (e.target.closest('button, a, input, select, textarea, label')) return;
+            onToggle(false);
+        });
+    }
+
+    function toggleCard(c, fromButton) {
+        c.open = !isOpen(c, wants(c));
+        draw(c, true);
+        if (fromButton && c.el) { const b = c.el.querySelector('.source-collapse'); if (b) b.focus(); }
+    }
+
+    // a folded card's line under its name: what it records, or what's wrong
+    function summary(c) {
+        const st = c.st;
+        const T = TYPES[st.type];
+        const rec = (st.devices || []).filter(d => d.setup);
+        let what;
+        if (!st.enabled) what = 'Paused';
+        else if (st.state === 'error' && st.error) what = st.error.message;
+        else if (rec.length === 1) what = `${rec[0].node} · ${rec[0].recording} of ${plural(rec[0].fields.length, 'reading', 'readings')}`;
+        else if (rec.length) what = `${plural(rec.length, 'station', 'stations')} · ${plural(rec.reduce((n, d) => n + d.recording, 0), 'reading', 'readings')}`;
+        else what = st.state === 'connecting' ? 'Looking for your stations…' : T.sub;
+        return [st.name ? T.label : null, what].filter(Boolean).join(' · ');
     }
 
     // ------------------------------------------------------------ a source's card
@@ -195,6 +263,7 @@
                 d.fields.map(f => f.key + (f.recording ? '+' : '-')), (c.setup[d.id] || {}).error || null]),
             st.backfill ? [st.backfill.running, st.backfill.error, st.backfill.finished_at] : null,
             st.poll ? [st.poll.minutes, st.poll.saved, st.poll.min, st.poll.default] : null, c.pollError || null, c.busy === 'poll',
+            st.configured && isOpen(c, wants(c)),
         ]);
     }
 
@@ -238,7 +307,7 @@
         return chip;
     }
 
-    function titleBlock(c) {
+    function titleBlock(c, sub) {
         const st = c.st;
         const T = TYPES[st.type];
         if (c.renaming) {
@@ -266,7 +335,7 @@
                     type: 'button', 'aria-label': 'Name this source', title: 'Name this source',
                     onclick: () => { c.renaming = true; c.nameDraft = st.name || ''; draw(c, true); },
                 }, icon('pencil'))),
-            h('div.hint', { text: st.name ? T.label : T.sub }));
+            h('div.hint', { text: sub || (st.name ? T.label : T.sub) }));
     }
 
     function card(c) {
@@ -277,10 +346,17 @@
             'aria-label': `Record ${titleOf(st)} readings`, title: st.enabled ? 'Recording' : 'Paused',
             disabled: !!c.busy, onclick: () => setEnabled(c, !st.enabled),
         }) : null;
-        const parts = [h('div.ret-head.source-head',
-            h('span.icon-chip.accent', icon(T.icon)), titleBlock(c),
-            h('span.spacer'), statusChip(c), sw)];
-        const box = (...children) => h('section.ret-section.source-card', { dataset: { source: st.id, type: st.type } }, ...children);
+        const open = !st.configured || isOpen(c, wants(c));
+        const head = h('div.ret-head.source-head',
+            h('span.icon-chip.accent', icon(T.icon)), titleBlock(c, open ? null : summary(c)),
+            h('span.spacer'), statusChip(c), sw,
+            st.configured ? foldButton(titleOf(st), open, (b) => toggleCard(c, b)) : null);
+        if (st.configured) foldOnHead(head, (b) => toggleCard(c, b));
+        const parts = [head];
+        const box = (...children) => h('section.ret-section.source-card', {
+            class: open ? '' : 'is-compact is-collapsed', dataset: { source: st.id, type: st.type },
+        }, ...children);
+        if (!open) return box(head);
         if (st.config_error) parts.push(callout('bad', 'alert-circle', st.config_error));
         if (!st.configured || c.editing) {
             parts.push(keysForm({
@@ -453,6 +529,268 @@
         }
         c.busy = null;
         draw(c, true);
+    }
+
+    // ------------------------------------------------------------ the weather forecast
+    const FORECAST_MODELS = { ncep_nbm_conus: 'NOAA’s National Blend of Models', ecmwf_ifs025: 'ECMWF', gfs_seamless: 'GFS' };
+
+    function drawForecast() {
+        if (!forecastEl || !list || !list.forecast) return;
+        const f = list.forecast;
+        const sig = JSON.stringify([f.configured, f.enabled, f.state, f.error && f.error.message, f.config_error, f.place,
+            f.latitude, f.longitude, f.series, f.series_name, (f.candidates || []).map(x => [x.id, x.name, x.station]),
+            fc.editing, fc.busy, fc.error, !!f.verification, f.forecast && f.forecast.models,
+            f.configured && isOpen(fc, fc.editing || !!f.config_error)]);
+        if (sig === fc.sig) {
+            fc.patchers.forEach(p => p());
+            return;
+        }
+        fc.sig = sig;
+        fc.patchers = [];
+        C.clear(forecastEl).appendChild(forecastCard(f));
+    }
+
+    function forecastStatus(f) {
+        const chip = h('span.chip.source-state');
+        const set = () => {
+            const g = list.forecast;
+            const m = g.state;
+            const label = m === 'ok' ? 'Live' : m === 'connecting' ? 'Fetching…' : m === 'error' ? 'Not working' : 'Paused';
+            const tone = m === 'ok' ? 'ok' : m === 'error' ? 'bad' : m === 'connecting' ? 'info' : '';
+            chip.className = `chip source-state ${tone}`;
+            C.clear(chip).append(h('span', { class: `dot ${tone} ${m === 'ok' || m === 'connecting' ? 'live' : ''}` }), label);
+        };
+        set();
+        fc.patchers.push(set);
+        return chip;
+    }
+
+    function forecastCard(f) {
+        const open = !f.configured || isOpen(fc, fc.editing || !!f.config_error);
+        const toggle = (fromButton) => {
+            fc.open = !open;
+            fc.sig = '';
+            drawForecast();
+            if (fromButton) { const b = forecastEl.querySelector('.source-collapse'); if (b) b.focus(); }
+        };
+        const head = (...extra) => {
+            const el = h('div.ret-head.source-head',
+                h(f.configured ? 'span.icon-chip.accent' : 'span.icon-chip', icon('cloud-sun')),
+                h('div.source-title', h('div.ret-title', { text: 'Weather forecast' }),
+                    h('div.hint', { text: open ? 'Two weeks ahead for your place, from Open-Meteo. Charts use it to predict a temperature: Analyze → Predict from weather.'
+                        : forecastSummary(f) })),
+                h('span.spacer'), ...extra,
+                f.configured && !fc.editing ? foldButton('the weather forecast', open, toggle) : null);
+            if (f.configured && !fc.editing) foldOnHead(el, toggle);
+            return el;
+        };
+        const box = (...children) => h('section.ret-section.source-card.forecast-card', {
+            class: open ? '' : 'is-compact is-collapsed', dataset: { type: 'forecast' },
+        }, ...children.filter(Boolean));
+        if (!f.configured && !fc.editing) {
+            return box(head(h('button.btn.btn-sm.forecast-open', { type: 'button', onclick: () => openForecast(f) }, icon('plus'), 'Set up')),
+                f.config_error ? callout('bad', 'alert-circle', f.config_error) : null);
+        }
+        if (fc.editing) return box(head(), forecastForm(f));
+        const sw = h('button.switch.forecast-switch', {
+            type: 'button', role: 'switch', 'aria-checked': f.enabled ? 'true' : 'false', 'aria-label': 'Fetch the weather forecast',
+            disabled: !!fc.busy, onclick: () => saveForecast({ enabled: !f.enabled }),
+        });
+        if (!open) return box(head(forecastStatus(f), sw));
+        const rows = [];
+        const place = `${fmtCoord(f.latitude, 'N', 'S')}, ${fmtCoord(f.longitude, 'E', 'W')}`;
+        rows.push(kv('Place', place + (f.place === 'station' ? ' (the station’s, to a tenth of a degree)' : '')));
+        rows.push(kv('Outside', f.series_name || 'Not chosen: pick the station’s outdoor temperature'));
+        const ahead = h('span.forecast-ahead');
+        const patchAhead = () => {
+            const g = list.forecast;
+            const parts = [];
+            if (g.forecast) {
+                const until = Object.values(g.forecast.until || {}).filter(Boolean);
+                const end = until.length ? Math.max(...until) : null;
+                parts.push(`${end ? `${Math.round((end - g.now) / 86400)} days ahead` : 'Fetched'}, updated ${ago(g.forecast.fetched_at)}`);
+            }
+            if (g.ensemble) parts.push(`range from ${g.ensemble.members} runs of ECMWF’s ensemble`);
+            const t = parts.length ? parts.join(' · ') : 'Not fetched yet';
+            if (ahead.textContent !== t) ahead.textContent = t;
+        };
+        patchAhead();
+        fc.patchers.push(patchAhead);
+        rows.push(kv('Forecast', ahead));
+        if (f.forecast && f.forecast.models) {
+            rows.push(kv('From', f.forecast.models.map(m => FORECAST_MODELS[m] || m).slice(0, 1).join('')
+                + (f.forecast.models.length > 1 ? ', carried on by ECMWF’s ensemble' : '')));
+        }
+        return box(
+            head(forecastStatus(f), sw),
+            f.config_error ? callout('bad', 'alert-circle', f.config_error) : null,
+            f.state === 'error' && f.error ? callout('bad', 'alert-circle', h('b', { text: f.error.message }), ' ',
+                h('span.subtle', { text: `Tried ${ago(f.error.at)}; trying again shortly.` })) : null,
+            !f.enabled ? h('p.hint', { text: 'Paused: the forecast isn’t fetched and predictions wait.' }) : null,
+            h('dl.kv.forecast-kv', ...rows),
+            f.verification ? forecastAccuracy(f) : (f.series && f.enabled
+                ? h('p.hint.forecast-accuracy-wait', { text: 'How far off it has been at your station shows here once it’s checked (within a minute).' }) : null),
+            h('div.source-foot',
+                h('button.btn.btn-ghost.btn-sm.forecast-change', { type: 'button', onclick: () => openForecast(f) }, icon('pencil'), 'Change'),
+                h('a.btn.btn-ghost.btn-sm', { href: 'https://open-meteo.com/', target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'open-meteo.com'),
+                h('span.spacer'),
+                h('button.btn.btn-ghost.btn-sm.forecast-remove', { type: 'button', disabled: !!fc.busy, onclick: removeForecast }, icon('trash'), 'Remove')));
+    }
+
+    function forecastSummary(f) {
+        if (!f.enabled) return 'Paused';
+        if (f.state === 'error' && f.error) return f.error.message;
+        const day = ((f.verification || {}).leads || []).find(l => l.day === 1);
+        return ['Open-Meteo', f.series_name ? `checked against ${f.series_name}` : null,
+            day ? `±${day.rmse.toFixed(1)} ${f.units || ''} a day ahead`.replace('  ', ' ') : null].filter(Boolean).join(' · ');
+    }
+
+    const kv = (k, v) => [h('dt', { text: k }), typeof v === 'string' ? h('dd', { text: v }) : h('dd', v)];
+
+    function fmtCoord(v, pos, neg) {
+        if (v == null) return '—';
+        return `${Math.abs(v).toLocaleString([], { maximumFractionDigits: 4 })}° ${v >= 0 ? pos : neg}`;
+    }
+
+    function forecastAccuracy(f) {
+        const v = f.verification;
+        const u = f.units || '';
+        const leads = (v.leads || []).filter(l => l.day >= 1);
+        const cells = leads.map(l => h('div.forecast-lead', { title: `${l.n} hours checked; on average ${l.bias >= 0 ? 'warm' : 'cold'} by ${Math.abs(l.bias).toFixed(1)} ${u}` },
+            h('span.forecast-lead-day', { text: l.day === 1 ? '1 day' : `${l.day} days` }),
+            h('span.forecast-lead-err.tnum', { text: `±${l.rmse.toFixed(1)}` })));
+        return h('div.forecast-accuracy',
+            h('div.field-label', { text: `How far off it has been at ${f.series_name || 'your station'} (${u}, the last ${v.days} days)` }),
+            h('div.forecast-leads', ...cells),
+            h('div.hint', { text: 'Typical miss of the hourly temperature, by how far ahead it was forecast. Predictions widen their range to match.' }));
+    }
+
+    function openForecast(f) {
+        const first = (f.candidates || [])[0];
+        const series = f.series || (first ? first.id : '');
+        const station = (f.candidates || []).find(x => x.id === series);
+        fc.draft = {
+            series,
+            from_station: f.configured ? f.place === 'station' : !!(station && station.station),
+            latitude: f.place === 'typed' && f.latitude != null ? String(f.latitude) : '',
+            longitude: f.place === 'typed' && f.longitude != null ? String(f.longitude) : '',
+        };
+        fc.editing = true;
+        fc.error = null;
+        drawForecast();
+        const sel = forecastEl.querySelector('.forecast-series');
+        if (sel) sel.focus();
+    }
+
+    function forecastForm(f) {
+        const d = fc.draft;
+        const cands = f.candidates || [];
+        const sel = h('select.select.forecast-series', { 'aria-label': 'The outdoor temperature' },
+            h('option', { value: '', text: cands.length ? 'None' : 'No temperatures recorded yet' }),
+            cands.map(x => h('option', { value: x.id, text: x.name })));
+        sel.value = d.series;
+        const isStation = () => { const x = cands.find(c => c.id === d.series); return !!(x && x.station); };
+        const lat = h('input.input.mono.forecast-lat', { type: 'text', inputmode: 'decimal', placeholder: 'Latitude, e.g. 39.7', 'aria-label': 'Latitude', spellcheck: 'false' });
+        const lon = h('input.input.mono.forecast-lon', { type: 'text', inputmode: 'decimal', placeholder: 'Longitude, e.g. -105.2', 'aria-label': 'Longitude', spellcheck: 'false' });
+        lat.value = d.latitude;
+        lon.value = d.longitude;
+        const radio = (value, label, hint) => {
+            const input = h('input', { type: 'radio', name: 'forecast-place', value });
+            input.checked = (value === 'station') === !!d.from_station;
+            input.addEventListener('change', () => { d.from_station = value === 'station'; sync(); });
+            return h('label.forecast-place-choice', input, h('span', h('span', { text: label }), hint ? h('span.hint', { text: hint }) : null));
+        };
+        const stationChoice = radio('station', 'Where the station is', 'Its location, to a tenth of a degree (about 10 km): all that’s sent to Open-Meteo.');
+        const typedChoice = radio('typed', 'Somewhere else');
+        const coords = h('div.field-inline.forecast-coords', lat, lon);
+        const sync = () => {
+            const can = isStation();
+            stationChoice.hidden = !can;
+            if (!can) d.from_station = false;
+            stationChoice.querySelector('input').checked = !!d.from_station;
+            typedChoice.querySelector('input').checked = !d.from_station;
+            coords.hidden = !!d.from_station;
+        };
+        sel.addEventListener('change', () => { d.series = sel.value; if (isStation() && !d.latitude) d.from_station = true; sync(); });
+        lat.addEventListener('input', () => { d.latitude = lat.value; });
+        lon.addEventListener('input', () => { d.longitude = lon.value; });
+        [lat, lon].forEach(el => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitForecast(); } }));
+        sync();
+        return h('form.source-keys.forecast-form', { onsubmit: (e) => { e.preventDefault(); submitForecast(); } },
+            h('div.field-row',
+                h('div.field-text', h('span.field-label', { text: 'Outside' }),
+                    h('span.hint', { text: 'The station’s outdoor temperature: what a prediction starts from, and what the forecast is checked against.' })),
+                sel),
+            h('div.field-row.forecast-place',
+                h('div.field-text', h('span.field-label', { text: 'Forecast for' })),
+                h('div.forecast-place-choices', stationChoice, typedChoice, coords)),
+            h('p.hint', { text: 'Open-Meteo is free for non-commercial use, needs no key, and gets nothing but the location.' }),
+            fc.error ? callout('bad', 'alert-circle', fc.error) : null,
+            h('div.field-inline.source-key-actions',
+                h('button.btn.btn-primary.forecast-save', { type: 'submit', disabled: !!fc.busy },
+                    fc.busy === 'save' ? icon('refresh', 'spin') : icon('check'), f.configured ? 'Save' : 'Set up'),
+                h('button.btn.btn-ghost.forecast-cancel', { type: 'button', onclick: () => { fc.editing = false; fc.error = null; drawForecast(); } }, 'Cancel')));
+    }
+
+    async function submitForecast() {
+        const d = fc.draft;
+        const body = { series: d.series || null };
+        if (d.from_station) body.from_station = true;
+        else {
+            const num = (v) => (String(v).trim() === '' ? NaN : Number(String(v).trim().replace(',', '.')));
+            const la = num(d.latitude);
+            const lo = num(d.longitude);
+            if (!Number.isFinite(la) || !Number.isFinite(lo)) {
+                fc.error = 'Enter the latitude and longitude as numbers (south and west are negative).';
+                drawForecast();
+                return;
+            }
+            body.latitude = la;
+            body.longitude = lo;
+        }
+        if (await saveForecast(body)) {
+            fc.editing = false;
+            drawForecast();
+        }
+    }
+
+    async function saveForecast(body) {
+        if (fc.busy) return false;
+        fc.busy = 'save';
+        fc.error = null;
+        drawForecast();
+        let ok = false;
+        try {
+            list.forecast = await send('PUT', '/api/forecast', body);
+            ok = true;
+        } catch (e) {
+            if (fc.editing) fc.error = e.message;
+            else C.toast(e.message, 'error', 6000);
+        }
+        fc.busy = null;
+        drawForecast();
+        if (ok && host) schedule(1500);
+        return ok;
+    }
+
+    async function removeForecast() {
+        if (fc.busy) return;
+        const ok = await C.confirm({
+            title: 'Remove the weather forecast?',
+            body: 'Its settings are deleted from this server, and predictions from the weather stop. Nothing recorded is touched.',
+            confirmLabel: 'Remove', tone: 'bad', icon: 'trash',
+        });
+        if (!ok) return;
+        fc.busy = 'remove';
+        drawForecast();
+        try {
+            list.forecast = await send('DELETE', '/api/forecast');
+            C.toast('Weather forecast removed', 'info', 3500);
+        } catch (e) {
+            C.toast(e.message, 'error', 6000);
+        }
+        fc.busy = null;
+        drawForecast();
     }
 
     // ------------------------------------------------------------ adding a source
@@ -672,10 +1010,26 @@
         };
         patch();
         c.patchers.push(patch);
-        const list = h('div.source-fields');
+        const listId = `source-fields-${c.id}-${d.id}`.replace(/[^A-Za-z0-9_-]/g, '-');
+        const list = h('div.source-fields', { id: listId });
         groupsOf(d.fields).forEach(([g, fields]) => {
             list.appendChild(h('div.source-group', h('div.source-group-title', { text: g }), ...fields.map(f => fieldRow(c, d, f))));
         });
+        // the checklist folds away once a station records (collapsed to start with): it's long, and set up already
+        const hint = h('span.hint', { text: 'Unticking one stops recording it; what’s recorded stays.' });
+        const toggle = h('button.source-fields-toggle', {
+            type: 'button', 'aria-controls': listId,
+            onclick: () => { c.fieldsOpen[d.id] = !c.fieldsOpen[d.id]; fold(); },
+        }, icon('chevron-down', 'collapse-arrow'), h('span.field-label', { text: 'Readings to record' }));
+        const head = h('div.source-fields-head', toggle, hint);
+        const fold = () => {
+            const open = !!c.fieldsOpen[d.id];
+            toggle.setAttribute('aria-expanded', String(open));
+            head.classList.toggle('collapsed', !open);
+            list.hidden = !open;
+            hint.hidden = !open;
+        };
+        fold();
         return h('div.station', { dataset: { id: d.id } },
             stationHead(c, d),
             h('div.station-node',
@@ -688,9 +1042,7 @@
                         title: T.stationField ? 'Stop recording this station and take it off the list (what’s recorded stays)' : 'Stop recording this station (what’s recorded stays)',
                         onclick: () => (T.stationField ? removeStation(c, d.id) : stopStation(c, d.id)),
                     }, icon(T.removeIcon), T.removeLabel))),
-            d.fields.length ? h('div.source-fields-head',
-                h('span.field-label', { text: 'Readings to record' }),
-                h('span.hint', { text: 'Unticking one stops recording it; what’s recorded stays.' })) : null,
+            d.fields.length ? head : null,
             d.fields.length ? list : h('p.hint.station-waiting', { text: d.missing
                 ? 'It hasn’t reported in the last hour. Its readings show here once it does.'
                 : 'Waiting for its first reading…' }));
@@ -937,6 +1289,6 @@
 
     window.DataSources = {
         render, stop, refresh,
-        _state: () => ({ list, adding, cards: Object.fromEntries([...cards].map(([id, c]) => [id, { st: c.st, busy: c.busy, editing: c.editing }])) }),
+        _state: () => ({ list, adding, forecast: { editing: fc.editing, busy: fc.busy, error: fc.error }, cards: Object.fromEntries([...cards].map(([id, c]) => [id, { st: c.st, busy: c.busy, editing: c.editing }])) }),
     };
 })();

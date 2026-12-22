@@ -25,6 +25,7 @@ let downsampleAlgorithm = 'lttb'; // 'lttb' or 'average'
 let chartUpdateInProgress = false; // Guard against concurrent requests
 let chartUpdateQueued = null;      // an update requested mid-flight runs right after (null | {autoUpdate, quiet})
 let activeRangeSeconds = null;     // quick range in effect (null = custom range)
+let aheadSeconds = null;           // how far ahead forecast lines reach (null = Auto: a quarter of the chart)
 let chartLayout = null;            // widget sizes (static/layout.js)
 let alertRules = [];               // alert rules + live state (Alerts.onChange): threshold lines, bells
 let shownRange = null;             // [start, end] (epoch s) of the data on screen
@@ -57,6 +58,13 @@ async function initCharts() {
     document.getElementById('quick-ranges').addEventListener('click', (e) => {
         const b = e.target.closest('[data-seconds]');
         if (b) setQuickRange(parseInt(b.dataset.seconds, 10));
+    });
+    const savedAhead = parseInt(C.store.get('cockpit.charts.ahead'), 10);
+    aheadSeconds = savedAhead > 0 ? savedAhead : null;
+    syncAheadButtons();
+    document.getElementById('ahead-ranges').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-ahead]');
+        if (b) setAhead(b.dataset.ahead === 'auto' ? null : parseInt(b.dataset.ahead, 10));
     });
 
     await loadAvailableTimeseries();
@@ -112,6 +120,7 @@ async function initCharts() {
             card: chartWrapperFor,
             redraw: redrawForecasts,
             save: saveChartConfigs,
+            ahead: () => aheadSeconds,
         });
     }
 
@@ -245,6 +254,29 @@ function setQuickRange(seconds, skipUpdate = false) {
     C.store.set('cockpit.charts.range', String(seconds));
     syncRangeButtons();
     if (!skipUpdate) updateCharts(true);
+}
+
+/** Forecast lines reach `seconds` ahead (null = Auto). Only the lines change: nothing is fetched. */
+function setAhead(seconds) {
+    aheadSeconds = seconds;
+    if (seconds) C.store.set('cockpit.charts.ahead', String(seconds));
+    else C.store.remove('cockpit.charts.ahead');
+    syncAheadButtons();
+    chartConfigs.forEach(redrawForecasts);
+}
+
+function syncAheadButtons() {
+    document.querySelectorAll('#ahead-ranges [data-ahead]').forEach(b => {
+        const v = b.dataset.ahead === 'auto' ? null : parseInt(b.dataset.ahead, 10);
+        b.setAttribute('aria-pressed', v === aheadSeconds ? 'true' : 'false');
+    });
+}
+
+/** The Ahead buttons are there only while some chart has a forecast line to draw. */
+function syncAheadControl() {
+    const group = document.getElementById('ahead-group');
+    const want = !!(window.Analysis && Analysis.hasForecasts());
+    if (group && group.hidden === want) group.hidden = !want;
 }
 
 function syncRangeButtons() {
@@ -661,11 +693,12 @@ function buildChartConfig(chartConfig, seriesDataList) {
 }
 
 function forecastSig(traces) {
-    return traces.map(t => `${t.name}|${t.line.color}|${t.x.length}|${+t.x[0]}|${+t.x[t.x.length - 1]}|${t.y[t.y.length - 1]}`).join('\n');
+    return traces.map(t => `${t.name}|${t.mode}|${t.line.color}|${t.text || ''}|${t.x.length}|${+t.x[0]}|${+t.x[t.x.length - 1]}|${t.y[t.y.length - 1]}`).join('\n');
 }
 
 /** An answer landed or an analysis was edited: redraw the chart if its forecast lines changed. */
 function redrawForecasts(config) {
+    syncAheadControl();
     const plotDiv = chartPlotFor(config.id);
     if (!plotDiv || plotDiv.dataset.plotted !== '1' || config.collapsed || !shownRange) return;
     if (chartSorter && chartSorter.isDragging()) return; // the drop re-renders
@@ -686,8 +719,9 @@ function rulesForChart(config) {
 }
 
 /**
- * Dashed threshold lines for the above/below rules on this chart's series, in
- * the series' color, red while firing. A line far outside the data isn't
+ * Threshold lines for the above/below rules on this chart's series, in the
+ * series' color, red while firing: fine dots, since dashes are a forecast
+ * (the two often run close together in the same color). A line far outside the data isn't
  * drawn: shapes count toward the y autorange, and a freezer chart squashed
  * flat to show a line at 90 reads worse than no line (the bell still shows the
  * rule). `sig` lets a rules refresh skip charts whose lines didn't change.
@@ -724,7 +758,7 @@ function thresholdOverlay(config, seriesDataList) {
         const color = line.firing ? bad : line.color;
         shapes.push({
             type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: line.value, y1: line.value,
-            line: { color, width: line.firing ? 2 : 1.5, dash: 'dash' }, layer: 'below',
+            line: { color, width: line.firing ? 2 : 1.25, dash: 'dot' }, layer: 'below',
         });
         annotations.push({
             xref: 'paper', x: 1, xanchor: 'right', yref: 'y', y: line.value,
@@ -910,7 +944,7 @@ function createChartElement(config) {
         h('span.chart-meta.tnum'),
         window.Alerts ? h('button.btn.btn-ghost.btn-icon.btn-sm.chart-bell', { type: 'button', title: 'Add an alert for this chart', 'aria-label': 'Add an alert for this chart', onclick: () => openChartAlerts(config.id) },
             icon('bell'), h('span.chart-bell-count.tnum', { hidden: true })) : null,
-        window.Analysis ? h('button.btn.btn-ghost.btn-icon.btn-sm.analyze-btn', { type: 'button', title: 'Analyze', 'aria-label': 'Analyze this chart', hidden: true, onclick: () => Analysis.open(config.id) }, icon('trend-up')) : null,
+        window.Analysis ? h('button.btn.btn-ghost.btn-icon.btn-sm.analyze-btn', { type: 'button', title: 'Analyses', 'aria-label': 'Analyses of this chart', hidden: true, onclick: () => Analysis.open(config.id) }, icon('trend-up')) : null,
         h('button.btn.btn-ghost.btn-icon.btn-sm.edit-chart-btn', { type: 'button', title: 'Edit chart: name, series, colors', 'aria-label': 'Edit chart', onclick: () => openManageChartsModal(false, config.id) }, icon('pencil')),
         h('button.btn.btn-ghost.btn-icon.btn-sm', { type: 'button', title: 'Download CSV', 'aria-label': 'Download CSV', onclick: () => downloadChartCsv(config.id) }, icon('download')),
         h('button.btn.btn-ghost.btn-icon.btn-sm.fullscreen-btn', { type: 'button', title: 'Fullscreen', 'aria-label': 'Fullscreen', onclick: () => toggleFullscreen(wrapper) }, icon('maximize')));
@@ -970,6 +1004,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
 
     const banner = document.getElementById('chart-error-banner');
     if (banner) banner.remove();
+    syncAheadControl(); // a chart (and its forecast) may have gone
 
     const shown = new Set(opts.keepShown ? currentChartIds : []);
     const activeConfigs = configs.filter(config => shown.has(config.id) ||
@@ -1517,7 +1552,7 @@ C.registerCommands(() => {
         if (!wrapper) return;
         cmds.push({ group: 'Charts', icon: 'pencil', title: `Edit chart: ${cfg.name}`, keywords: 'color series rename', run: () => openManageChartsModal(false, cfg.id) });
         if (window.Analysis && Analysis.canAnalyze(cfg)) {
-            cmds.push({ group: 'Charts', icon: 'trend-up', title: `Analyze: ${cfg.name}`, keywords: 'battery life forecast depletion', run: () => Analysis.open(cfg.id) });
+            cmds.push({ group: 'Charts', icon: 'trend-up', title: `Analyses: ${cfg.name}`, keywords: 'analyze battery life forecast prediction weather depletion', run: () => Analysis.open(cfg.id) });
         }
         cmds.push({ group: 'Charts', icon: 'maximize', title: `Fullscreen: ${cfg.name}`, run: () => toggleFullscreen(wrapper) });
         cmds.push({ group: 'Charts', icon: 'download', title: `Download CSV: ${cfg.name}`, run: () => downloadChartCsv(cfg.id) });

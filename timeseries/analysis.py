@@ -24,15 +24,22 @@ shape, so a new kind of analysis needs no route and no frontend:
   summary   the same in a few words, for the strip on the chart's card
   stats     [{label, value: parts, sub: parts, tone}]
   notes     [parts]: what it assumed, what makes it unsure
-  chart     {history: [[t, v]], fit: [[t, v]], forecast: [[t, v]],
-             band: [[t, low, high]], levels: [{value, label}], marks: [{t, label}]}
-            in the series' own units; `forecast` is also drawn on the chart itself
+  chart     {history: [[t, v]] (v null: a break in the line), fit: [[t, v]], forecast: [[t, v]],
+             left_out: [[t, v]] (readings the fit left out: a dotted line, v null between stretches),
+             band: [[t, low, high]], levels: [{value, label}], marks: [{t, label, value?, alert?, tone?}]}
+            in the series' own units; `forecast` is also drawn on the chart itself,
+            and so are the marks with `alert: true` (where the forecast reaches one of
+            the series' alerts, in the color of `tone`)
   data      the numbers behind the text, for tests and other programs
   placeholders  {field: text} shown in an empty number field: its automatic value
 
 **Text parts**: a string, or a list of strings and {time: t} / {date: t} /
 {dates: [t1, t2]} / {duration: seconds} / {durations: [s1, s2]}, which the browser writes out in the viewer's own
 time zone and locale (the server never formats a time).
+
+**Alerts**: an analysis has no thresholds of its own. `ctx.alerts` are the
+series' enabled above/below alert rules (Charts → Alerts), and one that
+forecasts says when, and how likely, its series reaches them.
 """
 import math
 import time
@@ -58,7 +65,7 @@ class Field:
     label: str
     kind: str = 'select'                    # select | number
     default: Any = None                     # number: None = automatic
-    options: Optional[List[dict]] = None    # select: [{value, label, group?}]
+    options: Optional[List[dict]] = None    # select: [{value, label, group?, short?}] (short: to tell two analyses apart)
     help: str = ''
     placeholder: str = ''
     unit: str = ''
@@ -73,7 +80,8 @@ class Context:
     """What an analysis may read: one series' readings (and, by id, others')."""
 
     def __init__(self, db, sid: str, meta: dict, now: Optional[float] = None,
-                 all_series: Callable[[], List[dict]] = lambda: [], cache: Optional[dict] = None):
+                 all_series: Callable[[], List[dict]] = lambda: [], cache: Optional[dict] = None,
+                 alerts: Optional[List[dict]] = None):
         self.db = db
         self.sid = sid
         self.name = meta['name']
@@ -83,6 +91,8 @@ class Context:
         # Things worked out from a whole history, for the next analysis too
         # (the routes keep one dict for a while; its keys name series and purpose).
         self.cache = {} if cache is None else cache
+        # The series' enabled threshold alerts: [{op: 'below' | 'above', value, name}]
+        self.alerts = list(alerts or [])
 
     def means(self, width: float, start: float = 0, end: Optional[float] = None,
               sid: Optional[str] = None) -> List[tuple]:
@@ -107,6 +117,12 @@ class Analysis:
     @classmethod
     def accepts(cls, units: str) -> bool:
         return cls.units is None or (units or '').strip().lower() in {u.lower() for u in cls.units}
+
+    @classmethod
+    def version(cls) -> Any:
+        """Changes when something outside the series that answers depend on does
+        (a weather forecast arriving): kept answers from before it aren't used."""
+        return None
 
     def resolve_fields(self, ctx: Context) -> List[Field]:
         """The fields as they apply to this series (a subclass can add options
@@ -179,3 +195,4 @@ def analyze(ctx: Context, type_: Any, raw_params: Any) -> dict:
 
 
 from . import battery  # noqa: E402,F401  (registers BatteryLife)
+from . import weather  # noqa: E402,F401  (registers WeatherForecast)
