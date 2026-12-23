@@ -1020,11 +1020,10 @@
 
         /**
          * Put (or update) the gradient `id` in `svg`'s <defs>, for a line whose
-         * y is yOf(value) in its own coordinates (or xOf for a legend's
-         * sample, drawn along x). userSpaceOnUse: a flat line has an empty
+         * y is yOf(value) in its own coordinates. userSpaceOnUse: a flat line has an empty
          * bounding box, and a bounding-box gradient draws nothing on one.
          */
-        function paint(svg, id, g, lo, hi, yOf, axis) {
+        function paint(svg, id, g, lo, hi, yOf) {
             let defs = svg.querySelector('defs.value-gradients');
             if (!defs) {
                 defs = document.createElementNS(SVG_NS, 'defs');
@@ -1041,14 +1040,11 @@
             const st = stops(g, lo, hi);
             const p0 = yOf(st[0][0]);
             const p1 = yOf(st[st.length - 1][0]);
-            const at = (p) => (axis === 'x' ? { x1: p, x2: p, y1: 0, y2: 0 } : { x1: 0, x2: 0, y1: p, y2: p });
-            const from = at(p0);
-            const to = at(p1 === p0 ? p0 + 1 : p1);
             const set = (node, name, value) => { if (node.getAttribute(name) !== String(value)) node.setAttribute(name, value); };
-            set(el, 'x1', from.x1);
-            set(el, 'y1', from.y1);
-            set(el, 'x2', to.x2);
-            set(el, 'y2', to.y2);
+            set(el, 'x1', 0);
+            set(el, 'y1', p0);
+            set(el, 'x2', 0);
+            set(el, 'y2', p1 === p0 ? p0 + 1 : p1);
             const want = st.map(([v, c]) => ({ offset: st.length > 1 ? (st[0][0] - v) / (st[0][0] - st[st.length - 1][0]) : 0, color: c }));
             while (el.children.length > want.length) el.lastChild.remove();
             want.forEach((w, i) => {

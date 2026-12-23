@@ -37,7 +37,7 @@
     const GLIDE_MS = 220;        // a tap that moves a showing readout slides it there
     const MATCH_PX = 18;         // a series with no point this close to the crosshair shows "—"
     const TAP_TOGGLE_PX = 16;    // a tap this close to the showing crosshair dismisses it
-    const EDGE = 6;              // the card keeps this far inside the chart
+    const EDGE = 2;              // the card keeps this far inside the chart (which has padding of its own)
     const COMPACT_W = 520;       // charts narrower than this get the compact card
 
     const coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;

@@ -6,7 +6,7 @@ it rises, redder the faster it falls). Set per series with the color picker's
 
 Real charts.html / monitor.html in headless Chromium. The colors are checked
 where they're seen: the gradient's pixels against the axis (Plotly's y mapping),
-the legend's sample, the readout's dot, a tile's line and fill.
+the legend's swatch, the readout's dot, a tile's line and fill.
 """
 import json
 import shutil
@@ -95,12 +95,13 @@ check('junk is refused', G.normalize({mid: 'x'}) === null && G.normalize({mid: 1
 const gd = document.getElementById('chart-plot-G');
 const paths = () => ({rate: gd.querySelectorAll('.scatterlayer .trace')[0].querySelector('path.js-line'),
                       temp: gd.querySelectorAll('.scatterlayer .trace')[1].querySelector('path.js-line'),
-                      legend: gd.querySelectorAll('.legend .traces')[0].querySelector('path.js-line')});
+                      });
+const legendSwatch = () => document.querySelector('#chart-G .chart-key[data-key="fx_rate"] .chart-key-swatch').style.background;
 const grad = (path) => { const m = /#([\w-]+)/.exec(path.style.stroke); return m && /^url/.test(path.style.stroke) ? document.getElementById(m[1]) : null; };
 const stops = (el) => Array.from(el.children).map(s => [parseFloat(s.getAttribute('offset')), s.getAttribute('stop-color')]);
 const y = (v) => gd._fullLayout.yaxis.c2p(v);
 const saved = () => (JSON.parse(localStorage.getItem('chartConfigs'))[0].gradients || {});
-check('a line is one color until asked', !grad(paths().rate) && !grad(paths().legend));
+check('a line is one color until asked', !grad(paths().rate) && !/gradient/.test(legendSwatch()), legendSwatch());
 
 // Edit chart -> swatch -> By value
 Array.from(document.querySelectorAll('#chart-G .chart-header button')).find(b => /edit/i.test(b.title)).click();
@@ -122,9 +123,7 @@ check('…a vertical gradient in the chart’s own units', el.getAttribute('grad
   [el.getAttribute('y1'), y(0.3), el.getAttribute('y2'), y(-0.6)]);
 check('…green at the top, neutral at 0, red at the bottom', JSON.stringify(stops(el)) === JSON.stringify([[0, OK], [0.33333, MID], [1, BAD]]), stops(el));
 check('…the other series stays one color', !grad(paths().temp));
-const lg = grad(paths().legend);
-check('…and its legend sample shows it, red to green', !!lg && stops(lg).map(s => s[1]).join() === [OK, MID, BAD].join()
-  && +lg.getAttribute('x1') > +lg.getAttribute('x2'), lg && [stops(lg), lg.getAttribute('x1'), lg.getAttribute('x2')]);
+check('…and its legend swatch shows it', /linear-gradient\(to right/.test(legendSwatch()), legendSwatch());
 check('…saved on the chart, by names that follow the theme', JSON.stringify(saved()) === JSON.stringify({fx_rate: {mid: 0, span: null, up: 'ok', down: 'bad'}}), saved());
 check('…its swatch is the gradient', /linear-gradient/.test(swatch.style.background), swatch.style.background);
 check('the picker stays open to tune it', !!document.querySelector('.color-picker') && tab('By value').getAttribute('aria-pressed') === 'true');

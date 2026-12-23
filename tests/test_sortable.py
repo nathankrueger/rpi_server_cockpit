@@ -308,7 +308,7 @@ wrap('B').querySelector('.chart-collapse-btn').click();
 await frame();
 const short = wrap('B').getBoundingClientRect().height;
 check('collapse shrinks the chart to its header', short < 80 && tall > 300, {tall: tall, short: short});
-check('collapsed plot is hidden', getComputedStyle(wrap('B').querySelector('.chart-plot')).display === 'none');
+check('collapsed plot is hidden', wrap('B').querySelector('.chart-plot').getClientRects().length === 0);
 check('collapse persisted', saved('B').collapsed === true, saved('B'));
 check('aria-expanded reflects state',
   wrap('B').querySelector('.chart-collapse-btn').getAttribute('aria-expanded') === 'false');

@@ -189,22 +189,131 @@
     }
 }
 
-.chart-plot {
+/* Legend + plot. The box has the height, the plot gets what the legend leaves. */
+.chart-body {
+    display: flex;
+    flex-direction: column;
     height: 400px;
     min-height: 0;
     padding: 0 8px 8px;
 }
 
-.chart-wrapper[data-h] .chart-plot {
+.chart-plot {
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+}
+
+.chart-wrapper[data-h] .chart-body {
     height: auto;
     flex: 1 1 auto;
+}
+
+/* A phone-width grid gets its heights from the desktop layout until it has one
+   of its own, and there the header, forecast lines and legend need more rows:
+   the card grows rather than squeeze the plot flat. */
+@container widgets (max-width: 600px) {
+    .chart-wrapper[data-h]:not(.collapsed, .chart-fullscreen) {
+        min-height: min-content;
+    }
+
+    .chart-wrapper[data-h] .chart-body {
+        flex-basis: 280px;
+        min-height: 280px;
+    }
+}
+
+/* Legend (syncLegend() in charts.js): names, latest values, click to hide.
+   Small and tightly packed: the room is the plot's. */
+.chart-legend {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 2px;
+    padding: 0 4px 2px;
+    font-size: 10.5px;
+    line-height: 16px;
+}
+
+.chart-legend[hidden] {
+    display: none;
+}
+
+.chart-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    height: 16px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: none;
+    color: var(--text-2);
+    font: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+}
+
+.chart-key.is-only {
+    cursor: default;
+}
+
+button.chart-key:hover,
+button.chart-key:focus-visible {
+    background: var(--surface-2);
+}
+
+.chart-key-swatch {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 3px;
+    border-radius: 2px;
+}
+
+.chart-key-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.chart-key-value {
+    flex: 0 0 auto;
+    color: var(--text);
+    font-weight: 600;
+}
+
+.chart-key-num {
+    display: inline-block;
+    text-align: right;
+}
+
+.chart-key-unit {
+    margin-left: 1px;
+    color: var(--text-3);
+    font-weight: 500;
+}
+
+.chart-key.is-stale .chart-key-value {
+    color: var(--text-3);
+}
+
+.chart-key.is-off {
+    opacity: 0.45;
+}
+
+.chart-key.is-off .chart-key-name {
+    text-decoration: line-through;
 }
 
 .chart-wrapper.collapsed {
     height: auto !important;
 }
 
-.chart-wrapper.collapsed .chart-plot,
+.chart-wrapper.collapsed .chart-body,
 .chart-wrapper.collapsed .resize-grip,
 .chart-wrapper.collapsed .chart-meta + .btn {
     display: none;
@@ -225,7 +334,7 @@
     animation: modal-pop 220ms var(--ease-out);
 }
 
-.chart-fullscreen .chart-plot {
+.chart-fullscreen .chart-body {
     flex: 1 1 auto;
     height: auto;
 }
@@ -245,8 +354,34 @@ body.chart-fullscreen-active .app-header {
 }
 
 /* Plotly bits that don't take a layout option */
+/* Plotly fades only the buttons in and out (.modebar--hover), never the bar
+   they're on: it gets its background only while they show, or an empty box
+   stays behind. */
 .chart-plot .modebar {
     background: transparent !important;
+    border-radius: var(--radius-xs);
+}
+
+.chart-plot .modebar:not(.modebar--hover),
+.chart-plot .plotly:hover .modebar,
+.chart-plot[data-form="narrow"].is-zoomed .modebar {
+    background: var(--surface-glass) !important;
+}
+
+.chart-plot .modebar-group {
+    background: transparent !important;
+}
+
+/* A narrow chart has no room for the toolbar: it covered the newest data.
+   Fullscreen has it; zoomed in (a drag, a mouse), just the way back stays. */
+.chart-plot[data-form="narrow"]:not(.is-zoomed) .modebar-container,
+.chart-plot[data-form="narrow"] .modebar-group:not(:has([data-val="reset"])),
+.chart-plot[data-form="narrow"] .modebar-btn:not([data-val="reset"]) {
+    display: none;
+}
+
+.chart-plot[data-form="narrow"].is-zoomed .modebar-group {
+    opacity: 1 !important;
 }
 
 .chart-plot .modebar-btn path {
@@ -3115,14 +3250,15 @@ button.series-pill-formula:focus-visible {
 }
 
 .chart-analysis-name {
-    flex: 0 1 auto;
+    flex: 0 1 auto; /* gives way before the answer does */
     min-width: 3em;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
 .chart-analysis-says {
-    flex: 0 1 auto;
+    flex: 0 0 auto;
+    max-width: calc(100% - 3em - 32px); /* the icon, the gaps and a stub of the name */
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text);

@@ -29,6 +29,7 @@ let aheadSeconds = null;           // how far ahead forecast lines reach (null =
 let chartLayout = null;            // widget sizes (static/layout.js)
 let alertRules = [];               // alert rules + live state (Alerts.onChange): threshold lines, bells
 let shownRange = null;             // [start, end] (epoch s) of the data on screen
+const hiddenSeries = new Map();    // chart id -> Set of series ids switched off in its legend (until the page reloads)
 
 const DEFAULT_CHART_HEIGHT = 400;
 
@@ -50,8 +51,7 @@ async function initCharts() {
         minW: 3,
         minH: 180,
         onResize: (el) => {
-            const plot = el.querySelector('.chart-plot');
-            if (plot && plot.dataset.plotted === '1' && !el.classList.contains('collapsed')) Plotly.Plots.resize(plot);
+            fitChart(el.querySelector('.chart-plot'));
         },
     });
 
@@ -570,7 +570,10 @@ function setSeriesGradient(chartId, seriesId, gradient) {
     if (!Object.keys(config.gradients).length) delete config.gradients;
     saveChartConfigs();
     const plotDiv = chartPlotFor(chartId);
-    if (plotDiv && plotDiv.dataset.plotted === '1') paintGradients(plotDiv);
+    if (plotDiv && plotDiv.dataset.plotted === '1') {
+        paintGradients(plotDiv);
+        syncLegend(config, seriesDataFor(config, lastDataBySeriesId));
+    }
 }
 
 /** What a series' swatch shows: its gradient, or its color. */
@@ -599,16 +602,16 @@ function yExtent(ys) {
 
 /**
  * Color a chart's lines by value where the chart says so: a vertical gradient
- * in the plot's y pixels (Cockpit.gradients.paint) as the line's stroke, and
- * the same one along its legend sample. Plotly puts the plain color back on
- * every redraw (zoom, resize, react), so this runs on each plotly_afterplot.
+ * in the plot's y pixels (Cockpit.gradients.paint) as the line's stroke.
+ * Plotly puts the plain color back on every redraw (zoom, resize, react), so
+ * this runs on each plotly_afterplot.
  */
 function paintGradients(gd) {
     const config = chartConfigs.find(c => c.id === gd.__chartId);
     const fl = gd._fullLayout;
     const svg = gd.querySelector('.main-svg');
     if (!config || !fl || !fl.yaxis || !svg) return;
-    const paintAll = (groups, legend) => groups.forEach((g) => {
+    gd.querySelectorAll('.scatterlayer .trace').forEach((g) => {
         const cd = g.__data__;
         const trace = cd && cd[0] && cd[0].trace;
         const id = trace && trace.meta && trace.meta.id;
@@ -620,21 +623,10 @@ function paintGradients(gd) {
                 return;
             }
             const { lo, hi } = yExtent(trace.y);
-            const gid = `value-${config.id}-${id}`.replace(/[^\w-]/g, '_') + (legend ? '-legend' : '');
-            let url;
-            if (legend) {
-                const e = C.gradients.extent(grad, lo, hi);
-                const box = path.getBBox();
-                url = C.gradients.paint(svg, gid, grad, lo, hi,
-                    v => (e.up > e.down ? box.x + ((v - e.down) / (e.up - e.down)) * box.width : box.x), 'x');
-            } else {
-                url = C.gradients.paint(svg, gid, grad, lo, hi, v => fl.yaxis.c2p(v));
-            }
-            path.style.stroke = url;
+            const gid = `value-${config.id}-${id}`.replace(/[^\w-]/g, '_');
+            path.style.stroke = C.gradients.paint(svg, gid, grad, lo, hi, v => fl.yaxis.c2p(v));
         });
     });
-    paintAll(gd.querySelectorAll('.scatterlayer .trace'), false);
-    paintAll(gd.querySelectorAll('.legend .traces'), true);
 }
 
 /** The readout's color for a value (its dot and swatch), or null: the line's own. */
@@ -646,8 +638,160 @@ function readoutColor(gd, y, input) {
     return C.gradients.colorAt(grad, y, lo, hi);
 }
 
-// Build traces and layout for a chart
-function buildChartConfig(chartConfig, seriesDataList) {
+// ------------------------------------------------------------- legend
+// The legend is HTML above the plot, not Plotly's: on a phone Plotly's put one
+// full name per line and took more of the card than the plot did. Names lose
+// the words they all share (the tooltip has the whole name), each has its
+// latest value, and a click switches the series off and on (a double click:
+// only this one / all). What's off stays off through refreshes.
+function isSeriesHidden(config, seriesId) {
+    const off = hiddenSeries.get(config.id);
+    return !!off && off.has(seriesId);
+}
+
+/** The chart without the analyses of switched-off series: their forecasts go too. */
+function shownConfig(config) {
+    if (!hiddenSeries.has(config.id) || !Array.isArray(config.analyses)) return config;
+    return Object.assign({}, config, { analyses: config.analyses.filter(a => !isSeriesHidden(config, a.seriesId)) });
+}
+
+function setHiddenSeries(config, ids) {
+    const drawn = seriesDataFor(config, lastDataBySeriesId).map(ts => ts.id);
+    const off = drawn.filter(id => ids.includes(id));
+    if (off.length && off.length < drawn.length) hiddenSeries.set(config.id, new Set(off));
+    else hiddenSeries.delete(config.id); // none off, or the last one was: an empty chart helps nobody
+    plotChart(config, lastDataBySeriesId);
+}
+
+let legendBefore = []; // what was off before a double click's own two clicks
+
+function onLegendClick(chartId, e) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    const key = e.target.closest('button.chart-key');
+    if (!key || !config) return;
+    const id = key.dataset.key;
+    const off = [...(hiddenSeries.get(config.id) || [])];
+    if (e.detail <= 1) legendBefore = off;
+    setHiddenSeries(config, off.includes(id) ? off.filter(x => x !== id) : off.concat(id));
+}
+
+function onLegendDoubleClick(chartId, e) {
+    const config = chartConfigs.find(c => c.id === chartId);
+    const key = e.target.closest('button.chart-key');
+    if (!key || !config) return;
+    const others = seriesDataFor(config, lastDataBySeriesId).map(ts => ts.id).filter(id => id !== key.dataset.key);
+    const alone = others.every(id => legendBefore.includes(id));
+    setHiddenSeries(config, alone ? [] : others);
+}
+
+function legendSwatch(config, seriesId) {
+    const g = seriesGradient(config, seriesId);
+    return h('span.chart-key-swatch', { style: { background: g ? C.gradients.css(g, 'to right') : seriesColor(config, seriesId) } });
+}
+
+/** A series' latest value for the legend, and the room its values can need, so
+ *  a new reading doesn't rewrap the row. Whole-number series get no decimals. */
+function legendValue(ts) {
+    const values = ts.data.map(p => p.value).filter(v => typeof v === 'number' && isFinite(v));
+    if (!values.length) return { text: '—', chars: 1 };
+    const { lo, hi } = yExtent(values);
+    const big = Math.max(Math.abs(lo), Math.abs(hi));
+    const digits = big >= 1000 || values.every(Number.isInteger) ? 0 : big >= 10 ? 1 : 2;
+    const room = v => v.toFixed(digits).replace(/[.-]/g, '').length + (v < 0 ? 0.7 : 0) + (digits ? 0.5 : 0); // in ch: "." and "-" are thinner than a digit
+    return { text: values[values.length - 1].toFixed(digits), chars: Math.max(room(lo), room(hi)) };
+}
+
+/**
+ * Names for the legend: without the words they all share, and on a narrow
+ * chart without leading words its title already says ("Camper Temps": "Camper
+ * Basement" -> "Basement"), unless that leaves two alike or next to nothing.
+ */
+function legendNames(config, series, narrow) {
+    const names = ChartReadout.shortNames(series.map(ts => ts.name));
+    if (!narrow) return names;
+    const said = new Set(String(config.name || '').toLowerCase().split(/\s+/));
+    const short = names.map(name => {
+        const words = name.split(/\s+/);
+        while (words.length > 1 && said.has(words[0].toLowerCase())) words.shift();
+        const rest = words.join(' ');
+        return rest.length >= 3 ? rest : name;
+    });
+    return new Set(short).size === new Set(names).size ? short : names;
+}
+
+/** Patch a chart's legend in place. A single series is a plain label with its
+ *  whole name: the header has its value, and there's nothing to switch to. */
+function syncLegend(config, series) {
+    const plotDiv = chartPlotFor(config.id);
+    const el = plotDiv && plotDiv.parentNode.querySelector('.chart-legend');
+    if (!el) return;
+    el.hidden = !series.length;
+    if (series.length === 1) {
+        const [ts] = series;
+        C.morph(el, h('span.chart-key.is-only', { title: ts.name }, legendSwatch(config, ts.id), h('span.chart-key-name', { text: ts.name })));
+        return;
+    }
+    const narrow = chartForm(plotDiv) !== 'wide';
+    const names = legendNames(config, series, narrow);
+    const units = new Set(series.map(ts => ts.units || ''));
+    const unitOnce = narrow && units.size === 1 ? [...units][0] : ''; // a shared unit is said once, at the end
+    const end = shownRange ? shownRange[1] : 0;
+    const old = shownRange ? Math.max(3600, (shownRange[1] - shownRange[0]) * 0.03) : Infinity;
+    C.morph(el, series.map((ts, i) => {
+        const off = isSeriesHidden(config, ts.id);
+        const last = ts.data[ts.data.length - 1];
+        const value = legendValue(ts);
+        const stale = !last || end - last.timestamp > old; // not "now": muted, the tooltip says when
+        return h('button', {
+            type: 'button', class: `chart-key${off ? ' is-off' : ''}${stale ? ' is-stale' : ''}`, dataset: { key: ts.id },
+            'aria-pressed': off ? 'false' : 'true',
+            title: `${ts.name}${last ? ` · latest ${C.formatAgo(last.timestamp * 1000)}` : ''}\nClick to ${off ? 'show' : 'hide'}, double-click for only this one`,
+        },
+        legendSwatch(config, ts.id),
+        h('span.chart-key-name', { text: names[i] }),
+        h('span.chart-key-value.tnum', h('span.chart-key-num', { text: value.text, style: { minWidth: `${value.chars}ch` } }),
+            ts.units && !unitOnce ? h('span.chart-key-unit', { text: ts.units }) : null));
+    }).concat(unitOnce ? h('span.chart-key-unit', { text: unitOnce }) : []));
+}
+
+// ------------------------------------------------------------- drawing
+const NARROW_CHART_W = 520; // as chart-readout.js's compact card
+
+/** How a chart is drawn at its current size: a change means a redraw, not just a resize. */
+function chartForm(plotDiv) {
+    const wrapper = plotDiv.closest('.chart-wrapper');
+    if (plotDiv.clientWidth >= NARROW_CHART_W) return 'wide';
+    return wrapper && wrapper.classList.contains('chart-fullscreen') ? 'narrow-full' : 'narrow';
+}
+
+/** The chart's box changed (grip, window, fullscreen, a legend that wrapped): fit the plot to it. */
+function fitChart(plotDiv) {
+    if (!plotDiv || !plotDiv.isConnected || plotDiv.dataset.plotted !== '1' || !plotDiv.clientWidth) return;
+    const config = chartConfigs.find(c => c.id === plotDiv.__chartId);
+    if (config && plotDiv.dataset.form !== chartForm(plotDiv)) {
+        plotChart(config, lastDataBySeriesId);
+        return;
+    }
+    const fl = plotDiv._fullLayout;
+    if (fl && (Math.abs(fl.width - plotDiv.clientWidth) > 1 || Math.abs(fl.height - plotDiv.clientHeight) > 1)) Plotly.Plots.resize(plotDiv);
+}
+
+const plotSizes = window.ResizeObserver ? new ResizeObserver(entries => entries.forEach(e => fitChart(e.target))) : null;
+
+// Plotly puts the year under the first label of any date axis, a line of its
+// own; days don't need it. Hours get their date, months their year.
+const X_TICKS = [
+    { dtickrange: [null, 999], value: '%H:%M:%S.%L\n%b %-d' },
+    { dtickrange: [1000, 59999], value: '%H:%M:%S\n%b %-d' },
+    { dtickrange: [60000, 86399999], value: '%H:%M\n%b %-d' },
+    { dtickrange: [86400000, 'M1'], value: '%b %-d' },
+    { dtickrange: ['M1', null], value: '%b\n%Y' },
+];
+
+// Build traces and layout for a chart. `form`: chartForm()
+function buildChartConfig(chartConfig, allSeries, form) {
+    const narrow = form !== 'wide';
+    const seriesDataList = allSeries.filter(ts => !isSeriesHidden(chartConfig, ts.id));
     const traces = seriesDataList.map((ts, traceIndex) => ({
         x: ts.data.map(point => new Date(point.timestamp * 1000)),
         y: ts.data.map(point => point.value),
@@ -655,7 +799,7 @@ function buildChartConfig(chartConfig, seriesDataList) {
         name: ts.name,
         meta: { units: ts.units || '', id: ts.id }, // for the readout (chart-readout.js) and paintGradients()
         line: {
-            width: 2,
+            width: narrow && allSeries.length > 1 ? 1.5 : 2,
             // Color follows the series' slot in this chart's config, not its rank in the response
             color: seriesColor(chartConfig, ts.id),
             shape: smoothingEnabled ? 'spline' : 'linear'
@@ -663,19 +807,21 @@ function buildChartConfig(chartConfig, seriesDataList) {
     }));
 
     // Dashed continuations of the series with an analysis that forecasts
-    const forecasts = window.Analysis && shownRange ? Analysis.forecastTraces(chartConfig, ...shownRange) : [];
+    const forecasts = window.Analysis && shownRange ? Analysis.forecastTraces(shownConfig(chartConfig), ...shownRange) : [];
 
     // y-axis label: common units if all series share them
+    // (not on a narrow chart, where it costs width: the header or legend has them)
     const unitSet = new Set(seriesDataList.map(ts => ts.units));
-    const yAxisTitle = unitSet.size === 1 ? [...unitSet][0] : '';
-    const multi = seriesDataList.length > 1;
+    const yAxisTitle = unitSet.size === 1 && !narrow ? [...unitSet][0] : '';
 
     // The chart name lives in the HTML header (.chart-header), not in Plotly,
     // so it stays visible when the chart is collapsed.
     const theme = C.plotlyTheme();
     const layout = Object.assign(theme, {
-        margin: { l: 56, r: 18, t: 10, b: multi ? 70 : 36 },
-        showlegend: multi,
+        // The least each side gets: automargin widens it for the labels.
+        // Fullscreen on a phone has the height to keep the toolbar off the data.
+        margin: narrow ? { l: 30, r: 8, t: form === 'narrow-full' ? 36 : 8, b: 26 } : { l: 56, r: 10, t: 10, b: 28 },
+        showlegend: false, // syncLegend()
         // Plotly's hover label is off: ChartReadout draws the crosshair and
         // values. On a touch-first device Plotly gets no drag mode at all, so
         // a swipe over a chart scrolls the page (zoom mode cancels touchstart).
@@ -683,9 +829,8 @@ function buildChartConfig(chartConfig, seriesDataList) {
         dragmode: ChartReadout.touchFirst ? false : 'zoom',
         autosize: true,
     });
-    layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false });
+    layout.xaxis = Object.assign(theme.xaxis, { fixedrange: false, showgrid: false, tickformatstops: X_TICKS });
     layout.yaxis = Object.assign(theme.yaxis, { title: { text: yAxisTitle, font: theme.yaxis.title.font }, fixedrange: false });
-    layout.legend = Object.assign(theme.legend, { orientation: 'h', x: 0, y: -0.14, xanchor: 'left', yanchor: 'top' });
     const overlay = thresholdOverlay(chartConfig, seriesDataList);
     layout.shapes = overlay.shapes;
     layout.annotations = overlay.annotations;
@@ -702,7 +847,7 @@ function redrawForecasts(config) {
     const plotDiv = chartPlotFor(config.id);
     if (!plotDiv || plotDiv.dataset.plotted !== '1' || config.collapsed || !shownRange) return;
     if (chartSorter && chartSorter.isDragging()) return; // the drop re-renders
-    if (forecastSig(Analysis.forecastTraces(config, ...shownRange)) !== (plotDiv.dataset.forecastSig || '')) {
+    if (forecastSig(Analysis.forecastTraces(shownConfig(config), ...shownRange)) !== (plotDiv.dataset.forecastSig || '')) {
         plotChart(config, lastDataBySeriesId);
     }
 }
@@ -809,7 +954,7 @@ function onAlertsSummary(summary) {
         const plotDiv = chartPlotFor(config.id);
         if (!plotDiv || plotDiv.dataset.plotted !== '1' || config.collapsed) return;
         if (chartSorter && chartSorter.isDragging()) return; // the drop re-renders
-        const sig = thresholdOverlay(config, seriesDataFor(config, lastDataBySeriesId)).sig;
+        const sig = thresholdOverlay(config, seriesDataFor(config, lastDataBySeriesId).filter(ts => !isSeriesHidden(config, ts.id))).sig;
         if (sig !== (plotDiv.dataset.alertSig || '')) plotChart(config, lastDataBySeriesId);
     });
 }
@@ -835,7 +980,7 @@ let chartSorter = null;
 let pendingRender = null;
 
 const PLOTLY_OPTIONS = {
-    responsive: true,
+    responsive: !window.ResizeObserver, // plotSizes watches each plot's own box
     displayModeBar: 'hover',
     // Touch-first: no box zoom / pan tools (a finger drag scrubs, a swipe
     // scrolls); the +/- zoom, autoscale and reset buttons stay.
@@ -867,7 +1012,12 @@ function plotChart(config, dataBySeriesId) {
         return;
     }
     const series = seriesDataFor(config, dataBySeriesId);
-    const { traces, layout, alertSig, forecastSig: fsig } = buildChartConfig(config, series);
+    // the series still shown were taken off the chart: don't leave it blank
+    if (series.length && series.every(ts => isSeriesHidden(config, ts.id))) hiddenSeries.delete(config.id);
+    syncLegend(config, series); // first: the plot gets the height it leaves
+    const form = chartForm(plotDiv);
+    plotDiv.dataset.form = form;
+    const { traces, layout, alertSig, forecastSig: fsig } = buildChartConfig(config, series, form);
     plotDiv.dataset.alertSig = alertSig;
     plotDiv.dataset.forecastSig = fsig;
     if (plotDiv.dataset.plotted === '1') {
@@ -879,12 +1029,20 @@ function plotChart(config, dataBySeriesId) {
     plotDiv.__chartId = config.id;
     if (plotDiv._ev && plotDiv.__gradientEv !== plotDiv._ev) {   // Plotly.purge drops the emitter
         plotDiv.__gradientEv = plotDiv._ev;
-        plotDiv.on('plotly_afterplot', () => paintGradients(plotDiv));
+        plotDiv.on('plotly_afterplot', () => { paintGradients(plotDiv); markZoomed(plotDiv); });
     }
     paintGradients(plotDiv);
+    markZoomed(plotDiv);
+    if (plotSizes) plotSizes.observe(plotDiv);
     ChartReadout.attach(plotDiv, { colorOf: (y, input) => readoutColor(plotDiv, y, input) });
     delete plotDiv.dataset.stale;
     updateChartMeta(config, series);
+}
+
+/** Zoomed in: a narrow chart, which has no toolbar over its data, then shows the reset button (charts.css). */
+function markZoomed(plotDiv) {
+    const fl = plotDiv._fullLayout;
+    plotDiv.classList.toggle('is-zoomed', !!(fl && fl.xaxis && (fl.xaxis.autorange === false || fl.yaxis.autorange === false)));
 }
 
 /** Header meta: latest value of a single series, or the series count. */
@@ -923,7 +1081,7 @@ function toggleChartCollapsed(chartId) {
         const plotDiv = chartPlotFor(chartId);
         if (plotDiv.dataset.plotted !== '1' || plotDiv.dataset.stale === '1') plotChart(config, lastDataBySeriesId);
         // The plot was display:none; size it to its now-visible box.
-        requestAnimationFrame(() => Plotly.Plots.resize(plotDiv));
+        requestAnimationFrame(() => fitChart(plotDiv));
     }
 }
 
@@ -953,7 +1111,11 @@ function createChartElement(config) {
     const plotDiv = h('div.chart-plot', { id: `chart-plot-${config.id}` });
 
     // The handle sits in the wrapper's corner, not on the title row
-    wrapper.append(handle, header, plotDiv);
+    const legend = h('div.chart-legend', { hidden: true, role: 'group', 'aria-label': 'Series' });
+    legend.addEventListener('click', e => onLegendClick(config.id, e));
+    legend.addEventListener('dblclick', e => onLegendDoubleClick(config.id, e));
+    // One box for legend + plot: a legend that wraps takes height from the plot, never from the page
+    wrapper.append(handle, header, h('div.chart-body', legend, plotDiv));
     if (window.Analysis) Analysis.syncStrip(config, wrapper);
     setCollapsedClass(wrapper, config.collapsed);
     return wrapper;
@@ -1066,7 +1228,7 @@ function renderCharts(configs, dataBySeriesId, opts = {}) {
             if (chartToRestore && !chartToRestore.classList.contains('collapsed')) {
                 chartToRestore.classList.add('chart-fullscreen');
                 document.body.classList.add('chart-fullscreen-active');
-                requestAnimationFrame(() => Plotly.Plots.resize(chartToRestore.querySelector('.chart-plot')));
+                requestAnimationFrame(() => fitChart(chartToRestore.querySelector('.chart-plot')));
             }
         }
     }
@@ -1479,8 +1641,8 @@ function toggleFullscreen(chartDiv) {
         btn.title = on ? 'Exit fullscreen' : 'Fullscreen';
     }
     if (on && chartDiv.classList.contains('collapsed')) toggleChartCollapsed(chartDiv.dataset.sortId);
-    Plotly.Plots.resize(plotDiv);
-    setTimeout(() => Plotly.Plots.resize(plotDiv), 350);
+    fitChart(plotDiv);
+    setTimeout(() => fitChart(plotDiv), 350);
     checkResolution(); // fullscreen is usually wider than the grid
 }
 
