@@ -120,6 +120,7 @@ class Analysis:
     description = ''
     units: Optional[tuple] = None           # the units it understands (None = any)
     units_help = ''                         # "a voltage (V or mV)", for the refusal
+    help_url = ''                           # a page that explains how it works, linked from the dialog
     suggests: tuple = ()                    # the settings whose default takes after the others of its kind (Context.others)
     fields: List[Field] = []
 
@@ -127,7 +128,7 @@ class Analysis:
     def info(cls) -> dict:
         return {'type': cls.type, 'label': cls.label, 'icon': cls.icon, 'description': cls.description,
                 'units': list(cls.units) if cls.units else None, 'units_help': cls.units_help,
-                'suggests': list(cls.suggests)}
+                'suggests': list(cls.suggests), 'help_url': cls.help_url}
 
     @classmethod
     def accepts(cls, units: str) -> bool:

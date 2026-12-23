@@ -458,6 +458,7 @@
         $('analysis-back').hidden = listing || !analysesOf(config).length;
         if (listing) {
             $('analysis-title').textContent = 'Analyses';
+            $('analysis-help').hidden = true;
             C.clear($('analysis-chip')).appendChild(icon('trend-up'));
             renderList();
         } else {
@@ -660,6 +661,8 @@
         const info = infoOf(e.type);
         $('analysis-title').textContent = info.label;
         C.clear($('analysis-chip')).appendChild(icon(info.icon));
+        $('analysis-help').hidden = !info.help_url;
+        if (info.help_url) $('analysis-help').href = info.help_url;
         fields.filter(f => f.kind === 'number').forEach(f => {
             const input = form.querySelector(`[data-field="${f.name}"] input`);
             const auto = ((e.result || {}).placeholders || {})[f.name];

@@ -1,0 +1,37 @@
+{# Building blocks for the help page's block diagrams. Each diagram comes in a
+   wide and a narrow drawing (.d-wide / .d-narrow in help.css shows one), since
+   a wide one scaled down to a phone has 5 px text. Colors come from help.css. #}
+{% macro box(x, y, w, h, title, sub='', cls='', sub2='') -%}
+<g class="d-box {{ cls }}"><rect x="{{ x }}" y="{{ y }}" width="{{ w }}" height="{{ h }}" rx="9"/>
+{%- set mid = y + h / 2 %}
+{%- set top = mid + 4.5 if not sub else mid - 4 if not sub2 else mid - 12 %}
+<text class="d-title" x="{{ x + w / 2 }}" y="{{ top }}">{{ title }}</text>
+{%- if sub %}<text class="d-sub" x="{{ x + w / 2 }}" y="{{ top + 17 }}">{{ sub }}</text>{% endif %}
+{%- if sub2 %}<text class="d-sub" x="{{ x + w / 2 }}" y="{{ top + 33 }}">{{ sub2 }}</text>{% endif %}</g>
+{%- endmacro %}
+
+{% macro arrow(d, cls='') -%}
+<path class="d-arrow {{ cls }}" d="{{ d }}" marker-end="url(#help-arrow)"/>
+{%- endmacro %}
+
+{% macro note(x, y, text, anchor='start') -%}
+<text class="d-note" x="{{ x }}" y="{{ y }}" text-anchor="{{ anchor }}">{{ text }}</text>
+{%- endmacro %}
+
+{# The forecast used, day by day: x0..x0+w is 0-15 days #}
+{% macro weather_rows(x0, w, c) -%}
+{%- set d = w / 15 %}
+{%- for day in (0, 5, 10, 15) %}
+<line class="d-grid" x1="{{ x0 + day * d }}" x2="{{ x0 + day * d }}" y1="12" y2="226"/>
+<text class="d-note" x="{{ x0 + day * d }}" y="243" text-anchor="{{ 'start' if day == 0 else 'end' if day == 15 else 'middle' }}">{{ 'now' if day == 0 else 'day ' ~ day }}</text>
+{%- endfor %}
+<text class="d-title" x="{{ x0 }}" y="24" text-anchor="start">NOAA’s blend, corrected to weather stations</text>
+<rect class="d-bar one" x="{{ x0 }}" y="33" width="{{ 11 * d }}" height="20" rx="5"/>
+<text class="d-title" x="{{ x0 + w }}" y="114" text-anchor="end">ECMWF’s average carries it on</text>
+<rect class="d-bar two" x="{{ x0 + 9 * d }}" y="67" width="{{ 6 * d }}" height="20" rx="5"/>
+<rect class="d-match" x="{{ x0 + 9 * d }}" y="28" width="{{ 2 * d }}" height="64" rx="5"/>
+<text class="d-note" x="{{ x0 + 9 * d - 7 }}" y="81" text-anchor="end">matched over {{ c.join_h }} h</text>
+<text class="d-title" x="{{ x0 }}" y="146" text-anchor="start">What’s used: one line, and 51 runs around it</text>
+<path class="d-wedge" d="M{{ x0 }} 188 C{{ x0 + 5 * d }} 184 {{ x0 + 9 * d }} 172 {{ x0 + w }} 158 L{{ x0 + w }} 218 C{{ x0 + 9 * d }} 204 {{ x0 + 5 * d }} 192 {{ x0 }} 188 Z"/>
+<path class="d-line" d="M{{ x0 }} 188 H{{ x0 + w }}"/>
+{%- endmacro %}

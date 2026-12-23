@@ -1,0 +1,647 @@
+/* The help pages (/help/...): a long read with block diagrams and small charts.
+   Colors are tokens throughout, so every theme and accent applies. */
+
+/* nothing here is live or arrangeable */
+.conn-pill,
+#customize-btn {
+    display: none !important;
+}
+
+.help {
+    --c-room: var(--series-2);
+    --c-outside: var(--series-1);
+    max-width: 1040px;
+    margin: 0 auto;
+}
+
+.help-defs {
+    position: absolute;
+}
+
+.help-defs path {
+    fill: var(--text-3);
+}
+
+/* ---- the list of sections ---- */
+.help-toc {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-size: 13px;
+}
+
+.help-toc a {
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    color: var(--text-2);
+    text-decoration: none;
+    line-height: 1.35;
+}
+
+.help-toc a:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+}
+
+.help-toc a[aria-current] {
+    color: var(--text);
+    background: var(--surface-2);
+}
+
+@media (min-width: 1000px) {
+    .help {
+        display: grid;
+        grid-template: 'toc head' auto 'toc body' 1fr / 210px minmax(0, 1fr);
+        column-gap: 48px;
+        align-items: start;
+    }
+
+    .help-head {
+        grid-area: head;
+    }
+
+    article.help-article {
+        grid-area: body;
+    }
+
+    .help-toc {
+        grid-area: toc;
+        position: sticky;
+        top: calc(var(--header-h) + var(--safe-top) + 24px);
+    }
+}
+
+@media (max-width: 999px) {
+    .help {
+        max-width: 760px;
+    }
+
+    .help-toc {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+        gap: 2px 8px;
+        margin: 20px -10px 0;
+        font-size: 13.5px;
+    }
+
+    .help-toc a {
+        padding: 9px 10px;
+    }
+
+    .help-toc a[aria-current] {
+        background: none;
+        color: var(--text-2);
+    }
+}
+
+/* ---- text ---- */
+.help-article {
+    min-width: 0;
+    font-size: 15.5px;
+    line-height: 1.62;
+    color: var(--text);
+}
+
+.help-article h1 {
+    font-size: clamp(27px, 5vw, 36px);
+    line-height: 1.12;
+    font-weight: 700;
+    letter-spacing: -0.028em;
+    text-wrap: balance;
+}
+
+.help-article .lead {
+    margin-top: 12px;
+    font-size: 17px;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+.help-article section {
+    margin-top: 52px;
+    scroll-margin-top: calc(var(--header-h) + var(--safe-top) + 20px);
+}
+
+.help-article section:first-of-type {
+    margin-top: 34px;
+}
+
+.help-article h2 {
+    margin-bottom: 10px;
+    font-size: 22px;
+    line-height: 1.2;
+    font-weight: 680;
+    letter-spacing: -0.02em;
+}
+
+.help-article h3 {
+    margin: 26px 0 8px;
+    font-size: 15.5px;
+    font-weight: 650;
+}
+
+.help-article h4 {
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.help-article p + p,
+.help-article figure + p,
+.help-article .table-scroll + p {
+    margin-top: 14px;
+}
+
+.help-article ul,
+.help-article ol {
+    margin: 12px 0;
+    padding-left: 22px;
+    display: grid;
+    gap: 9px;
+}
+
+.help-article li::marker {
+    color: var(--text-3);
+}
+
+.help-article b {
+    font-weight: 640;
+}
+
+.help-article a {
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: rgba(var(--accent-rgb), 0.7);
+    text-underline-offset: 3px;
+}
+
+.help-article sub,
+.help-article sup {
+    font-size: 0.72em;
+    line-height: 0;
+}
+
+.help-article code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+}
+
+.help-article .icon.inline {
+    width: 1.05em;
+    height: 1.05em;
+    vertical-align: -0.16em;
+}
+
+.help-article .fine {
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.eq {
+    margin: 12px 0;
+    padding: 11px 16px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-sunken);
+    font-size: 16px;
+    line-height: 1.7;
+    font-variant-numeric: tabular-nums;
+}
+
+.eq span {
+    color: var(--text-2);
+    font-size: 13px;
+}
+
+/* ---- what it needs ---- */
+.needs {
+    margin: 14px 0 18px;
+    border-top: 1px solid var(--divider);
+}
+
+.needs > div {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 4px 24px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--divider);
+}
+
+.needs dt {
+    font-weight: 620;
+    line-height: 1.4;
+}
+
+.needs dt .chip {
+    display: flex;
+    width: fit-content;
+    margin-top: 6px;
+}
+
+.needs dd {
+    margin: 0;
+    color: var(--text-2);
+    font-size: 14.5px;
+    line-height: 1.55;
+}
+
+/* ---- the three cases ---- */
+.cases {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 26px;
+    margin-top: 18px;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.cases > div {
+    padding-top: 12px;
+    border-top: 1px solid var(--border-strong);
+}
+
+.cases p {
+    margin-top: 4px !important;
+    color: var(--text-2);
+}
+
+.cases .what,
+.cases .what b {
+    color: var(--text);
+}
+
+@media (max-width: 640px) {
+    .needs > div,
+    .cases {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .needs dt .chip {
+        display: inline-flex;
+        margin: 0 0 0 6px;
+    }
+
+    .cases {
+        gap: 16px;
+    }
+}
+
+/* ---- figures ---- */
+.help-article figure {
+    margin: 20px 0;
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+}
+
+.help-article figcaption {
+    margin-top: 12px;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+@media (max-width: 640px) {
+    .help-article figure {
+        padding: 14px 12px;
+    }
+
+    .help-readout {
+        min-height: 60px;
+    }
+}
+
+/* block diagrams: a wide drawing and a narrow one, see _help_diagrams.html */
+.d-wide,
+.d-narrow {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.d-narrow {
+    display: none;
+    max-width: 380px;
+    margin: 0 auto;
+}
+
+@media (max-width: 700px) {
+    .d-wide {
+        display: none;
+    }
+
+    .d-narrow {
+        display: block;
+    }
+}
+
+.d-box rect,
+.d-box path,
+.d-box circle {
+    fill: var(--surface-2);
+    stroke: var(--border-strong);
+}
+
+.d-box.dashed rect {
+    fill: none;
+    stroke: var(--text-3);
+    stroke-dasharray: 4 4;
+}
+
+.d-box.accent rect {
+    fill: rgba(var(--accent-rgb), 0.1);
+    stroke: rgba(var(--accent-rgb), 0.75);
+}
+
+.d-title,
+.d-sub,
+.d-note {
+    font-family: var(--font-sans);
+    fill: var(--text);
+}
+
+.d-box text {
+    text-anchor: middle;
+}
+
+.d-title {
+    font-size: 13.5px;
+    font-weight: 620;
+}
+
+.d-sub,
+.d-note {
+    font-size: 12px;
+    fill: var(--text-2);
+}
+
+.d-arrow {
+    fill: none;
+    stroke: var(--text-3);
+    stroke-width: 1.5;
+}
+
+.d-arrow.dashed {
+    stroke-dasharray: 4 4;
+}
+
+.d-grid {
+    stroke: var(--divider);
+}
+
+.d-bar.one {
+    fill: var(--series-1);
+}
+
+.d-bar.two {
+    fill: var(--series-3);
+}
+
+.d-match {
+    fill: none;
+    stroke: var(--text-3);
+    stroke-dasharray: 3 3;
+}
+
+.d-wedge {
+    fill: var(--series-1);
+    opacity: 0.2;
+}
+
+.d-line {
+    fill: none;
+    stroke: var(--series-1);
+    stroke-width: 2;
+}
+
+/* charts (help.js) */
+.help-chart {
+    height: var(--h);
+    touch-action: pan-y pinch-zoom;
+    cursor: crosshair;
+}
+
+.help-chart svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+.help-chart text {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    fill: var(--chart-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.help-chart .tag {
+    fill: var(--text);
+    font-weight: 560;
+}
+
+.help-chart .grid {
+    stroke: var(--chart-grid);
+}
+
+.help-chart .shade {
+    fill: var(--text);
+    opacity: 0.07;
+}
+
+.help-chart .l {
+    fill: none;
+    stroke-width: 1.75;
+    stroke-linejoin: round;
+}
+
+.l.room, .l.ahead { stroke: var(--c-room); }
+.l.ahead { stroke-dasharray: 6 4; stroke-width: 2.25 !important; }
+.l.outside { stroke: var(--c-outside); stroke-width: 1.25 !important; }
+.l.model { stroke: var(--text-2); stroke-width: 1.25 !important; }
+.l.miss { stroke: var(--text-2); stroke-width: 1.25 !important; }
+.l.runs { stroke: var(--text-3); stroke-width: 0.75 !important; opacity: 0.5; }
+.help-chart .band { fill: var(--c-room); opacity: 0.16; }
+.help-chart .limit { fill: var(--c-outside); opacity: 0.13; }
+.help-chart .dot { fill: var(--c-room); }
+.help-chart .mark { stroke: var(--text-3); stroke-dasharray: 3 3; }
+.help-chart .alert { stroke: var(--bad); stroke-dasharray: 2 3; stroke-width: 1.5; }
+.help-chart .cross { stroke: var(--text-2); visibility: hidden; }
+
+.chart-label {
+    margin-top: 10px;
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.help-readout {
+    min-height: 20px;
+    margin-top: 8px !important;
+    font-size: 13px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+
+.help-readout.is-hint {
+    color: var(--text-3);
+}
+
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.legend .k::before {
+    content: '';
+    display: inline-block;
+    width: 16px;
+    margin-right: 6px;
+    vertical-align: 3px;
+    border-top: 2px solid var(--c-room);
+}
+
+.legend .k.outside::before { border-color: var(--c-outside); }
+.legend .k.model::before { border-color: var(--text-2); }
+.legend .k.out::before { width: 6px; height: 6px; border: 0; border-radius: 50%; vertical-align: 1px; background: var(--c-room); }
+.legend .k.ahead::before { border-top-style: dashed; }
+.legend .k.runs::before { border-top: 1px solid var(--text-3); }
+
+.legend .k.band::before,
+.legend .k.bar-this::before,
+.legend .k.bar-stays::before {
+    height: 10px;
+    border: 0;
+    border-radius: 3px;
+    vertical-align: -1px;
+    background: var(--c-room);
+}
+
+.legend .k.band::before { opacity: 0.3; }
+.legend .k.bar-this::before { background: var(--accent); }
+.legend .k.bar-stays::before { background: var(--idle); }
+
+/* the sliders */
+.try-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px 24px;
+    margin-bottom: 14px;
+}
+
+.try-controls .segmented {
+    grid-column: 1 / -1;
+    justify-self: start;
+}
+
+.try-controls label {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 8px;
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.try-controls output {
+    color: var(--text);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+    .try-controls {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+}
+
+/* accuracy */
+.bars {
+    display: grid;
+    gap: 14px;
+}
+
+.bar-row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 3px 12px;
+    align-items: center;
+    font-size: 13.5px;
+}
+
+.bar-row > [role="rowheader"] {
+    grid-row: span 2;
+    color: var(--text-2);
+}
+
+.bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 17px;
+    font-variant-numeric: tabular-nums;
+}
+
+.bar i {
+    width: var(--w);
+    height: 14px;
+    border-radius: 0 4px 4px 0;
+    background: var(--accent);
+}
+
+.bar.stays {
+    color: var(--text-2);
+}
+
+.bar.stays i {
+    background: var(--idle);
+}
+
+.table-scroll {
+    margin: 14px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.help-article table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+}
+
+.help-article th,
+.help-article td {
+    padding: 8px 14px 8px 0;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--divider);
+}
+
+.help-article thead th {
+    color: var(--text-2);
+    font-weight: 560;
+    font-size: 13px;
+}
+
+.help-article tbody th {
+    font-weight: 520;
+}
+
+.help-article .is-base > * {
+    font-weight: 660;
+}
+
+.numbers th:first-child {
+    width: 30%;
+}
+
+.numbers td:last-child {
+    color: var(--text-2);
+}

@@ -2631,6 +2631,7 @@
             { group: 'Go to', title: 'Dashboard', icon: 'grid', run: go('/') },
             { group: 'Go to', title: 'Monitor', icon: 'monitor', run: go('/monitor') },
             { group: 'Go to', title: 'Charts', icon: 'chart', run: go('/charts') },
+            { group: 'Go to', title: 'How temperature predictions work', icon: 'info', keywords: 'help weather forecast outliers accuracy model', run: go('/help/predictions') },
             { group: 'Layout', title: isEditing() ? 'Finish customizing' : 'Customize layout', icon: 'layout', run: () => setEditing(!isEditing()) },
             { group: 'Layout', title: 'Reset this page’s layout', icon: 'rotate-ccw', run: resetLayout },
             { group: 'Appearance', title: 'Theme: Graphite (dark)', icon: 'moon', run: theme('graphite') },

@@ -293,6 +293,7 @@ class WeatherForecast(Analysis):
     description = 'Where a temperature is headed, from the weather forecast and how it has followed the outside.'
     units = ('°F', '°C', 'F', 'C')
     units_help = 'a temperature (°F or °C)'
+    help_url = '/help/predictions'
     suggests = ('place',)
     fields = [
         Field('window', 'Learn from the last', 'number', placeholder='Automatic', unit='days',

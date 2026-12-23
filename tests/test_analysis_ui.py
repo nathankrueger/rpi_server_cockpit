@@ -468,6 +468,9 @@ check('a temperature chart has the button now', shown(button('T')));
 button('T').click();
 await wait(400);
 check('its answer, with the crossing by weekday and hour', /^Below 32 °F from \w{3},? \d{1,2}\s?[AP]M$/.test(says()), [says()]);
+const how = $('analysis-help');
+check('how it works is a click away, in a tab of its own', shown(how) && how.getAttribute('href') === '/help/predictions' && how.target === '_blank'
+  && how.getBoundingClientRect().right <= document.querySelector('#analysis-modal .modal-close').getBoundingClientRect().left);
 const stats = Array.from(document.querySelectorAll('.analysis-stat')).map(s => s.textContent);
 check('the stats, the lowest by weekday and hour too', stats.length === 4 && /Lowest, next 7 days.*°F\w{3},? \d{1,2}\s?[AP]M/.test(stats[1]), stats);
 check('its form: how much to learn from, nothing else (no path, no threshold of its own: that’s the alert’s)',

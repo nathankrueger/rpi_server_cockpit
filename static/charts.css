@@ -3304,6 +3304,13 @@ button.series-pill-formula:focus-visible {
     gap: 18px;
 }
 
+/* "How it works" in the dialog's head: on a phone just the icon, or the title is cut off */
+@media (max-width: 520px) {
+    #analysis-help span {
+        display: none;
+    }
+}
+
 .analysis-back {
     order: -1;
     align-self: flex-start;

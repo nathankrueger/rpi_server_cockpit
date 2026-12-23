@@ -10,7 +10,7 @@ import time
 from flask import jsonify, request
 
 from utils.subprocess_helper import call_blocking
-from timeseries import analysis
+from timeseries import analysis, predict_help
 from timeseries import routes as _ts
 from timeseries.config import get_timeseries_info
 from timeseries.maintenance import slug
@@ -109,6 +109,15 @@ def _run(item, listing):
         return {'error': str(e), 'field': e.field, 'fields': e.fields}
     results[key] = (time.time(), result)
     return result
+
+
+@timeseries_bp.route('/help/predictions')
+def help_predictions_page():
+    """How "Predict from weather" works: the words are in the template, its
+    numbers and charts come from the code itself (predict_help.py)."""
+    from routes.boot import render_page         # here, as in routes.charts_page()
+    return render_page('help_predictions.html', c=predict_help.constants(),
+                       ex=call_blocking(predict_help.examples))
 
 
 @timeseries_bp.route('/api/timeseries/analyses')

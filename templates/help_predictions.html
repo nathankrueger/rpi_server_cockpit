@@ -1,0 +1,366 @@
+{# How temperature predictions work: the short version, then each step in plain
+   words and in detail. `c` is every number the code uses (predict_help.constants());
+   `ex` the charts' data, worked out by the real code from made-up readings
+   (predict_help.examples()), drawn by static/help.js. #}
+{% extends 'base.html' %}
+{% set active_page = 'charts' %}
+{% import '_help_diagrams.html' as d %}
+{% block title %}How predictions work{% endblock %}
+
+{% block styles %}
+    <link rel="stylesheet" href="{{ versioned_static('help.css') }}">
+{% endblock %}
+
+{% macro num(v) %}{{ '%g' % v }}{% endmacro %}
+
+{% block content %}
+<svg class="help-defs" aria-hidden="true" width="0" height="0"><defs><marker id="help-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0.8 L9 5 L0 9.2 Z"/></marker></defs></svg>
+
+<div class="help">
+<header class="help-head help-article">
+    <h1>How temperature predictions work</h1>
+    <p class="lead">How the dashboard works out the next two weeks of a room, a closet or a garage: what it needs, what it leaves out, and how far to trust it. The short version comes first, then each step in plain words, then the math.</p>
+</header>
+
+<nav class="help-toc" aria-label="On this page">
+    <a href="#short">The short version</a>
+    <a href="#needs">What it needs</a>
+    <a href="#follow">How a room follows the weather</a>
+    <a href="#learn">How it learns a room</a>
+    <a href="#outliers">What it leaves out, and keeps</a>
+    <a href="#change">When something changes for good</a>
+    <a href="#start">Where a prediction starts</a>
+    <a href="#weather">The weather forecast</a>
+    <a href="#sure">How sure it is</a>
+    <a href="#accuracy">How accurate it has been</a>
+    <a href="#limits">What it can’t know</a>
+    <a href="#numbers">The numbers it uses</a>
+</nav>
+<article class="help-article">
+
+<section id="short">
+    <h2>The short version</h2>
+    <p>Every room follows the weather in its own way. A shed gets there within hours. A closet inside a heated shop takes a day, and only goes part of the way. The dashboard learns that way from the room’s own history, then runs the weather forecast through it.</p>
+    <ol class="steps">
+        <li><b>Learn.</b> It compares the room’s last few weeks with the temperature outside, and finds how fast and how far the room follows.</li>
+        <li><b>Leave out what isn’t weather.</b> Hours the weather can’t explain, like a door left open, don’t count. Real changes do, however big they are.</li>
+        <li><b>Predict.</b> It runs the weather forecast through what it learned, starting from the room’s latest reading.</li>
+        <li><b>Say how sure it is.</b> It does the same with 51 other ways the weather could go, and adds how far off it usually is itself. That gives the likely range, and the chance of reaching an alert.</li>
+    </ol>
+    <figure>
+        <svg class="d-wide" viewBox="0 0 760 288" role="img" aria-label="Outside and room readings so far go into learning the room; the weather forecast goes through the learned room and gives the prediction">
+            {{ d.note(0, 14, 'LEARN, from the last weeks') }}
+            {{ d.box(0, 26, 206, 54, 'Outside, so far', 'outdoor thermometer') }}
+            {{ d.box(0, 94, 206, 54, 'The room, so far', 'its own readings') }}
+            {{ d.box(278, 60, 220, 54, 'Learn the room', 'how fast, how far it follows') }}
+            {{ d.box(570, 60, 190, 54, 'Left out', 'hours weather can’t explain', 'dashed') }}
+            {{ d.arrow('M206 53 H242 V79 H274') }}{{ d.arrow('M206 121 H242 V95 H274') }}
+            {{ d.arrow('M498 87 H566', 'dashed') }}
+            {{ d.note(0, 206, 'PREDICT, the next two weeks') }}
+            {{ d.box(0, 218, 206, 58, 'Weather forecast', '15 days, and 51 what-ifs') }}
+            {{ d.box(278, 218, 220, 58, 'Run it through the room', 'from its latest reading on') }}
+            {{ d.box(570, 218, 190, 58, 'The prediction', 'line, likely range, chance', 'accent') }}
+            {{ d.arrow('M206 247 H274') }}{{ d.arrow('M498 247 H566') }}{{ d.arrow('M388 114 V214') }}
+            {{ d.note(400, 168, 'the learned room: five numbers at most') }}
+        </svg>
+        <svg class="d-narrow" viewBox="0 0 340 436" role="img" aria-label="Outside and room readings so far go into learning the room; the weather forecast goes through the learned room and gives the prediction">
+            {{ d.box(0, 1, 163, 56, 'Outside, so far', 'outdoor thermometer') }}
+            {{ d.box(177, 1, 162, 56, 'The room, so far', 'its own readings') }}
+            {{ d.box(0, 93, 339, 56, 'Learn the room', 'leaving out what weather can’t explain') }}
+            {{ d.box(0, 185, 163, 56, 'Weather forecast', '15 days, 51 what-ifs') }}
+            {{ d.box(177, 185, 162, 56, 'The learned room', 'five numbers at most') }}
+            {{ d.box(0, 277, 339, 56, 'Run it through the room', 'from its latest reading on') }}
+            {{ d.box(0, 369, 339, 60, 'The prediction', 'line, likely range, chance of an alert', 'accent') }}
+            {{ d.arrow('M81 57 V89') }}{{ d.arrow('M258 57 V89') }}{{ d.arrow('M258 149 V181') }}
+            {{ d.arrow('M81 241 V273') }}{{ d.arrow('M258 241 V273') }}{{ d.arrow('M170 333 V365') }}
+        </svg>
+        <figcaption>Learning looks back; predicting looks ahead. All that passes between them is what was learned about the room: two speeds, two amounts, and the heat it gets anyway.</figcaption>
+    </figure>
+    <p>On the room it was built for, it has been off by about <b>0.6&nbsp;°F a day ahead and 1.1&nbsp;°F a week ahead</b>. Assuming the room stays as it is was off by 1.3 and 2.0. <a href="#accuracy">How that was measured</a>.</p>
+</section>
+
+<section id="needs">
+    <h2>What it needs</h2>
+    <dl class="needs">
+        <div><dt>A sensor in the room <span class="chip accent">Required</span></dt>
+            <dd>Any series in °F or °C, with at least {{ c.min_days }} days of readings ({{ c.asked_min_days }} if you say how many days to learn from).</dd></div>
+        <div><dt>A place with a weather forecast <span class="chip accent">Required</span></dt>
+            <dd>Add it once under Charts → Data → Sources. It’s free and needs no account. The location is rounded to 0.1° (about 10&nbsp;km) before it’s saved or sent.</dd></div>
+        <div><dt>An outdoor thermometer there <span class="chip">Better with</span></dt>
+            <dd>What the room is compared with, and what the forecast is checked against. Without one, the weather model’s own temperatures for the past days stand in, which is a little rougher.</dd></div>
+        <div><dt>An alert on the room <span class="chip">Optional</span></dt>
+            <dd>The prediction then says when the alert’s line is reached, or how likely that is.</dd></div>
+    </dl>
+    <p>It doesn’t need the room’s size, its insulation or the heater’s power. All of that is already in how the room has behaved. To add a prediction, open a chart that has the room on it, press <svg class="icon inline"><use href="#i-trend-up"/></svg> in its header, and pick <b>Predict from weather</b>.</p>
+</section>
+
+<section id="follow">
+    <h2>How a room follows the weather</h2>
+    <p>A cup of coffee cools fast while it’s much hotter than the kitchen, and slower as it gets close. That’s Newton’s law of cooling: the bigger the difference, the faster the change. A room does the same with the outside, and two things describe it: <b>how fast</b> it follows, and <b>how much</b> of a change gets through.</p>
+    <figure class="try" id="try">
+        <div class="try-controls">
+            <div class="segmented segmented-sm" role="group" aria-label="Example rooms" id="try-presets">
+                <button type="button" data-tau="3" data-gain="95" data-heat="2">Shed</button>
+                <button type="button" data-tau="14" data-gain="45" data-heat="28">Insulated room</button>
+                <button type="button" data-tau="90" data-gain="30" data-heat="36">Cellar</button>
+            </div>
+            <label>How fast it follows <output id="try-tau-out"></output><input type="range" class="range" id="try-tau" min="0" max="100" step="1"></label>
+            <label>How much gets through <output id="try-gain-out"></output><input type="range" class="range" id="try-gain" min="5" max="100" step="1"></label>
+            <label>Heat it gets anyway <output id="try-heat-out"></output><input type="range" class="range" id="try-heat" min="0" max="50" step="1"></label>
+        </div>
+        <div class="legend"><span class="k room">The room</span><span class="k outside">Outside</span></div>
+        <div class="help-chart" data-chart="try" style="--h: 230px"></div>
+        <p class="help-readout" id="try-says" aria-live="polite"></p>
+        <figcaption>Try it: made-up weather with a cold snap, and a room that follows it by the equations below.</figcaption>
+    </figure>
+
+    <h3>In detail</h3>
+    <p>For one store of heat that only trades with the outside, the rate of change is proportional to the difference:</p>
+    <div class="eq">τ · d<i>T</i>/d<i>t</i> = <i>T</i><sub>out</sub> − <i>T</i>, &nbsp; with τ = <i>R</i> · <i>C</i></div>
+    <p>τ (tau, the time constant) is the thermal resistance to the outside times the heat capacity. After a step outside, the room has gone 63% of the way after one τ and 95% after three. For readings an hour apart this is solved exactly, not approximated:</p>
+    <div class="eq"><i>s</i><sub>k</sub> = <i>a</i> · <i>s</i><sub>k−1</sub> + (1 − <i>a</i>) · <i>x</i><sub>k</sub>, &nbsp; <i>a</i> = e<sup>−1/τ</sup> &nbsp;<span>(x: outside, τ in hours)</span></div>
+    <p>A real building has more than one store of heat. The air and the walls answer in hours; the slab and the ground under it take weeks. So the model has a fast part, a slow part, and a constant:</p>
+    <div class="eq"><i>y</i>(<i>t</i>) = <i>w</i><sub>1</sub> · <i>s</i><sub>1</sub>(<i>t</i>) + <i>w</i><sub>2</sub> · <i>s</i><sub>2</sub>(<i>t</i>) + <i>c</i></div>
+    <figure>
+        <svg class="d-wide" viewBox="0 0 760 236" role="img" aria-label="The outside temperature goes through a fast part and a slow part, each scaled by a weight, and is added to a constant to give the room's temperature">
+            {{ d.box(0, 62, 136, 58, 'Outside', 'x(t), hourly') }}
+            {{ d.box(208, 10, 236, 62, 'Fast part', 'τ₁: hours (air, walls)') }}
+            {{ d.box(208, 100, 236, 62, 'Slow part, if needed', 'τ₂: weeks (slab, ground)') }}
+            {{ d.box(208, 180, 236, 46, 'Heat it gets anyway', 'c: a heater, the ground') }}
+            {{ d.arrow('M136 91 H172 V41 H204') }}{{ d.arrow('M136 91 H172 V131 H204') }}
+            <g class="d-box"><circle cx="560" cy="91" r="22"/><text class="d-title" x="560" y="97" style="font-size:18px">+</text></g>
+            {{ d.arrow('M444 41 H560 V65') }}{{ d.arrow('M444 131 H494 V91 H534') }}{{ d.arrow('M444 203 H560 V117') }}
+            {{ d.note(456, 33, '× w₁') }}{{ d.note(452, 123, '× w₂') }}
+            {{ d.box(630, 62, 130, 58, 'The room', 'y(t)', 'accent') }}{{ d.arrow('M582 91 H626') }}
+        </svg>
+        <svg class="d-narrow" viewBox="0 0 340 344" role="img" aria-label="The outside temperature goes through a fast part and a slow part, each scaled by a weight, and is added to a constant to give the room's temperature">
+            {{ d.box(80, 1, 180, 52, 'Outside', 'x(t), hourly') }}
+            {{ d.box(0, 93, 160, 58, 'Fast part', 'τ₁: hours (air, walls)') }}
+            {{ d.box(180, 93, 159, 58, 'Slow part, if needed', 'τ₂: weeks (ground)') }}
+            {{ d.arrow('M130 53 V73 H80 V89') }}{{ d.arrow('M210 53 V73 H260 V89') }}
+            <g class="d-box"><circle cx="170" cy="215" r="20"/><text class="d-title" x="170" y="221" style="font-size:18px">+</text></g>
+            {{ d.arrow('M80 151 V215 H146') }}{{ d.arrow('M260 151 V215 H194') }}
+            {{ d.note(88, 178, '× w₁') }}{{ d.note(268, 178, '× w₂') }}
+            {{ d.box(180, 280, 159, 58, 'The room', 'y(t)', 'accent') }}
+            {{ d.box(0, 280, 160, 58, 'Heat it gets anyway', 'c (a heater)') }}
+            {{ d.arrow('M130 280 V256 H160 V239') }}{{ d.arrow('M180 235 V256 H212 V276') }}
+        </svg>
+        <figcaption>Each part is a low-pass filter, <i>w</i> / (1 + τ<i>s</i>): it lets slow changes through and flattens quick ones. Building engineers call this a grey-box RC model: the physics gives the shape, the readings give the numbers.</figcaption>
+    </figure>
+    <p>Layers in between, like a closet in a camper in a shop, aren’t modelled one by one; the fast and slow parts take up what they do together. Going through a recorded layer (outside → shop → closet) was built and tested, and was no better: 1.05 instead of 1.10&nbsp;°F a week ahead, and the same up to five days.</p>
+</section>
+
+<section id="learn">
+    <h2>How it learns a room</h2>
+    <p>It tries many speeds. For each one it works out the amounts that bring the model closest to the room’s readings, and it keeps the speed that comes closest of all. No settings, and no training on other people’s rooms: only this room’s readings and the temperature outside.</p>
+    <h3>In detail</h3>
+    <ul>
+        <li><b>Hourly means.</b> Both series are averaged by the hour, which evens out sensors that report at different times.</li>
+        <li><b>A run-up.</b> The outside readings start {{ c.warmup_days }} days before the first hour learned from, so the slow part has settled by then.</li>
+        <li><b>The amounts</b> (<i>w</i><sub>1</sub>, <i>w</i><sub>2</sub>, <i>c</i>) are linear once the speeds are set, so ordinary least squares gives the best ones exactly. A weight can’t be negative, and together they can’t pass {{ num(c.max_gain) }}: a room doesn’t swing much more than the weather does.</li>
+        <li><b>The fast speed</b> (τ<sub>1</sub>) is found between {{ num(c.fast[0]) }} and {{ num(c.fast[1]) }} hours by golden-section search on log τ.</li>
+        <li><b>The slow speed</b> (τ<sub>2</sub>) is {{ c.slow_days[:-1] | join(', ') }} or {{ c.slow_days[-1] }} days, or there is none. More parts always fit a little better, so the slow one has to earn its place: the lowest Bayesian information criterion wins, with <i>n</i> hours and <i>k</i> amounts.
+            <div class="eq">BIC = <i>n</i> · ln(SSE / <i>n</i>) + <i>k</i> · ln <i>n</i></div></li>
+        <li><b>A check.</b> The made-up room in the next chart was built with speeds of 14 hours and 14 days and weights of 0.30 and 0.32. From three weeks of its readings the fit found {{ '%.0f' % ex.filter.taus[0] }} hours{% if ex.filter.taus | length > 1 %} and {{ '%.0f' % (ex.filter.taus[1] / 24) }} days, {{ '%.2f' % ex.filter.weights[0] }} and {{ '%.2f' % ex.filter.weights[1] }}{% endif %}.</li>
+    </ul>
+</section>
+
+<section id="outliers">
+    <h2>What it leaves out, and what it keeps</h2>
+    <p>The test isn’t how big a change is, or how sudden. It’s <b>whether the weather explains it</b>. A cold snap moves the room a long way, but the model moves with it, so the two still agree. An open door moves the room while the weather does nothing, so they don’t.</p>
+    <figure>
+        <div class="legend"><span class="k room">The room</span><span class="k out">Left out</span><span class="k model">What the weather explains</span><span class="k outside">Outside</span></div>
+        <div class="help-chart" data-chart="filter" style="--h: 270px"></div>
+        <div class="chart-label">How far off the weather’s explanation is, °F</div>
+        <div class="help-chart" data-chart="filter-miss" style="--h: 130px"></div>
+        <p class="help-readout" id="filter-says"></p>
+        <figcaption>Made-up readings, judged by the dashboard’s real filter. The cold snap swings the room {{ ex.filter.snap_swing }}&nbsp;°F and is never more than {{ ex.filter.snap_miss }}&nbsp;°F from the model: every hour is kept. The open door is a smaller change, but {{ ex.filter.door_miss }}&nbsp;°F from the model: those {{ ex.filter.left_out | length }} hours are left out, and only those.</figcaption>
+    </figure>
+    <div class="cases">
+        <div><h4>Weather</h4><p>A cold snap, a warm front, a mild afternoon.</p><p class="what">The model moves too, so the miss stays small. <b>Kept, at any size.</b></p></div>
+        <div><h4>A passing disturbance</h4><p>A door left open, a sensor carried indoors, the hours after an outage.</p><p class="what">The model stays put, so the miss is large, then gone. <b>Those hours are left out.</b></p></div>
+        <div><h4>A lasting change</h4><p>A heater turned up, a sensor moved.</p><p class="what">The miss is large and stays. <b>It learns afresh from there</b> (<a href="#change">next section</a>).</p></div>
+    </div>
+
+    <h3>In detail</h3>
+    <figure>
+        <svg class="d-wide" viewBox="0 0 760 252" role="img" aria-label="Fit to every hour, measure each miss, leave out hours more than four times the usual miss off, and fit once more on the kept hours">
+            {{ d.box(0, 76, 150, 60, 'Fit to every hour', 'the whole window') }}
+            {{ d.box(186, 76, 156, 60, 'Measure each miss', 'reading − model') }}
+            <g class="d-box"><path d="M378 106 L468 46 L558 106 L468 166 Z"/><text class="d-title" x="468" y="103">Over {{ num(c.sigmas) }}× the</text><text class="d-title" x="468" y="119">usual miss?</text></g>
+            {{ d.box(590, 8, 170, 60, 'Left out', 'dotted in the dialog', 'dashed') }}
+            {{ d.box(590, 144, 170, 60, 'Kept', 'however big the change') }}
+            {{ d.arrow('M150 106 H182') }}{{ d.arrow('M342 106 H374') }}
+            {{ d.arrow('M468 46 V38 H586') }}{{ d.arrow('M468 166 V174 H586') }}
+            {{ d.note(478, 30, 'yes') }}{{ d.note(478, 190, 'no') }}
+            {{ d.arrow('M675 204 V234 H75 V140') }}{{ d.note(90, 226, 'fit once more, on the kept hours only') }}
+        </svg>
+        <svg class="d-narrow" viewBox="0 0 340 368" role="img" aria-label="Fit to every hour, measure each miss, leave out hours more than four times the usual miss off, and fit once more on the kept hours">
+            {{ d.box(50, 1, 240, 52, 'Fit to every hour', 'the whole window') }}
+            {{ d.box(50, 87, 240, 52, 'Measure each miss', 'reading − model') }}
+            <g class="d-box"><path d="M60 224 L170 172 L280 224 L170 276 Z"/><text class="d-title" x="170" y="221">Over {{ num(c.sigmas) }}× the</text><text class="d-title" x="170" y="237">usual miss?</text></g>
+            {{ d.box(0, 306, 160, 58, 'Kept', 'fit once more, on these') }}
+            {{ d.box(180, 306, 159, 58, 'Left out', 'dotted in the dialog', 'dashed') }}
+            {{ d.arrow('M170 53 V83') }}{{ d.arrow('M170 139 V168') }}
+            {{ d.arrow('M120 252 V302') }}{{ d.arrow('M220 252 V302') }}
+            {{ d.note(112, 292, 'no', 'end') }}{{ d.note(228, 292, 'yes') }}
+            {{ d.arrow('M22 306 V27 H46') }}
+        </svg>
+        <figcaption>One pass, on purpose. Repeating it until the fit stops improving would keep trimming the hours the model is worst at, and make it look better than it is.</figcaption>
+    </figure>
+    <div class="eq"><i>r</i><sub>i</sub> = <i>y</i><sub>i</sub> − <i>ŷ</i><sub>i</sub>, &nbsp; σ = 1.4826 · median |<i>r</i>|, &nbsp; left out if |<i>r</i><sub>i</sub>| &gt; max({{ num(c.sigmas) }}σ, {{ num(c.outlier_min) }}°)</div>
+    <ul>
+        <li><b>Why the median.</b> A few wild hours inflate an ordinary standard deviation, and can hide themselves behind it. The median hardly moves until half the hours are bad. The factor 1.4826 makes it equal the standard deviation when misses are normally distributed.</li>
+        <li><b>Why {{ num(c.sigmas) }}σ.</b> By chance alone, a normal miss lands beyond 4σ about once in 16,000 hours, so good readings are very rarely lost. In the chart above, σ was {{ ex.filter.sigma }}&nbsp;°F and the limit {{ ex.filter.limit }}&nbsp;°F. The {{ num(c.outlier_min) }}° floor keeps a very steady room from losing hours to the 0.1° steps of its sensor.</li>
+        <li><b>Nothing is deleted.</b> Every reading stays in the database and on the chart. An hour that’s left out only stops counting towards what’s learned, and the prediction’s notes say how many there were.</li>
+        <li><b>A real case.</b> In December 2026 a sensor came back from an outage reading 12.8&nbsp;°F warmer than the model, and took 14 hours to settle. The filter left out exactly the 15 hourly means that covered it.</li>
+        <li><b>What gets through.</b> A disturbance smaller than the limit stays in, as noise. Something that happens every day, like a heater cycling, isn’t an outlier: it becomes part of the usual miss. And something that comes and goes with the outside temperature, like heating set by the weather, is learned as if it were the building.</li>
+    </ul>
+</section>
+
+<section id="change">
+    <h2>When something changes for good</h2>
+    <p>Turn a heater up, and from then on every hour reads warmer than expected. That isn’t a disturbance to leave out; it’s how the room behaves now. So before it learns, the dashboard looks for how far back the room has behaved the way it does today, and learns only from there.</p>
+    <figure>
+        <div class="legend"><span class="k room">The room</span><span class="k model">The room as learned after the change</span></div>
+        <div class="help-chart" data-chart="change" style="--h: 230px"></div>
+        <p class="help-readout" id="change-says"></p>
+        <figcaption>Made-up readings, the dashboard’s real search. The heater was turned up on day {{ ex.change.turned // 24 + 1 }}. Before that, the room was several degrees below what it would be now, more than the {{ ex.change.limit }}&nbsp;°F allowed, so learning starts {{ ex.change.cut - ex.change.turned }} hours after the change.</figcaption>
+    </figure>
+    <h3>In detail</h3>
+    <ol>
+        <li>Fit the last {{ c.recent_days }} days of readings. If the last {{ c.min_days }} days alone tell a different story (the {{ c.recent_days }}-day fit misses them by more than {{ num(c.longer_worse) }} times their own fit’s miss, and by at least {{ num(c.changed_min.F / 3) }}&nbsp;°F more), use those {{ c.min_days }} instead.</li>
+        <li>Walk back a day at a time, up to {{ c.auto_days }} days. Stop at the first day whose <b>average</b> miss is over {{ c.changed_rmses }} times the usual one, and at least {{ num(c.changed_min.F) }}&nbsp;°F ({{ c.changed_min.C }}&nbsp;°C).</li>
+        <li>Fit everything since then. If that comes out more than {{ num(c.longer_worse) }} times worse than the recent days alone, two setups were mixed without any one day showing it: go back to the recent days.</li>
+    </ol>
+    <p>The day’s average is what tells the two apart. An open door is over in hours and barely moves it; a heater moves it every day. The cost is time: after a change it takes up to about a week until the new behavior is learned. To skip the wait, set <b>Learn from the last … days</b> to the days since the change.</p>
+</section>
+
+<section id="start">
+    <h2>Where a prediction starts</h2>
+    <p>It starts from what the room reads now, not from what the model thinks it should read. If the room is 2° warmer than expected, the prediction starts 2° warmer, and lets go of that difference as fast as this room usually does.</p>
+    <h3>In detail</h3>
+    <div class="eq"><i>ŷ</i>(now + <i>h</i>) = model(now + <i>h</i>) + <i>m</i> · φ<sup><i>h</i></sup></div>
+    <ul>
+        <li><i>m</i> is the average miss over the last three hourly readings.</li>
+        <li>φ (phi) is how much of a miss is left an hour later, measured from this room’s own misses (their lag-1 autocorrelation), and held between {{ c.phi[0] }} and {{ c.phi[1] }}. At 0.97, half of a miss is gone after 23 hours.</li>
+        <li>The outside forecast is eased the same way: it starts at the outdoor thermometer’s latest reading, and that correction fades as e<sup>−<i>h</i>/{{ num(c.nowcast_h) }}</sup>.</li>
+        <li><b>No reading for {{ c.away_h }} hours, no prediction.</b> There’s nothing to start from, and a sensor in a camper may be somewhere else by now.</li>
+        <li><b>Back after a silence.</b> For the first {{ c.just_back_h }} hours the difference fades at the room’s own pace, e<sup>−1/τ<sub>1</sub></sup> per hour, since that’s how a room that was somewhere else, or without heat, settles.</li>
+        <li>If a door is open right now, the prediction starts from that odd reading too, and lets go of it over the hours that follow.</li>
+    </ul>
+</section>
+
+<section id="weather">
+    <h2>The weather forecast behind it</h2>
+    <p>The forecast comes from Open-Meteo, a free service that republishes the weather agencies’ models. Where it’s available, the first eleven days are NOAA’s National Blend of Models, the blend the US National Weather Service starts from. The European model, ECMWF, carries it on to fifteen.</p>
+    <figure>
+        <svg class="d-wide" viewBox="0 0 760 250" role="img" aria-label="NOAA's blend covers days 0 to 11, ECMWF's ensemble average carries on to day 15, and 51 runs spread around the joined line">{{ d.weather_rows(4, 752, c) }}</svg>
+        <svg class="d-narrow" viewBox="0 0 340 250" role="img" aria-label="NOAA's blend covers days 0 to 11, ECMWF's ensemble average carries on to day 15, and 51 runs spread around the joined line">{{ d.weather_rows(2, 336, c) }}</svg>
+        <figcaption>ECMWF’s average is moved up or down to meet the blend where they overlap, so there’s no step at the join.</figcaption>
+    </figure>
+    <h3>In detail</h3>
+    <ul>
+        <li><b>Fresh.</b> The forecast is fetched every {{ num(c.forecast_h) }} hours and the 51 runs every {{ num(c.ensemble_h) }}.</li>
+        <li><b>Elsewhere.</b> NOAA’s blend covers the lower 48 states and southern Canada. Outside that, ECMWF leads from the first day.</li>
+        <li><b>Checked every day.</b> What was forecast one to seven days ahead over the last {{ c.verify_days }} days is compared with your outdoor thermometer. The result is on the place’s card under Data → Sources, and sets how wide the range is.</li>
+        <li><b>The room is steadier than the forecast.</b> Over the last two months of 2026, at the first station it was checked on, the outside forecast was off by 3.5&nbsp;°F a day ahead and 4.9&nbsp;°F a week ahead, several times more than the room’s prediction. The room smooths out the forecast’s mistakes just as it smooths the weather.</li>
+        <li><b>No home-made correction.</b> Learning the forecast’s bias from recent weeks was tested and made it worse past a few days, because the error moves with the weather.</li>
+    </ul>
+</section>
+
+<section id="sure">
+    <h2>How sure it is</h2>
+    <p>ECMWF runs its model 51 times, each from a slightly different start. Where the runs agree, the weather is predictable; where they fan out, it isn’t. The dashboard sends all 51 through the room. The likely range covers the middle 80% of them, with the room model’s own miss on top.</p>
+    <figure>
+        <div class="legend"><span class="k room">The room</span><span class="k ahead">Prediction</span><span class="k runs">The 51 runs</span><span class="k band">Likely range</span></div>
+        <div class="help-chart" data-chart="sure" style="--h: 250px"></div>
+        <p class="help-readout" id="sure-says"></p>
+        <figcaption>Made-up weather, the dashboard’s real answer. The prediction itself never goes below {{ ex.sure.low }}&nbsp;°F, but {{ ex.sure.runs_below }} of the 51 runs cross the alert at {{ num(ex.sure.alert) }}&nbsp;°F. With the model’s own miss counted in, that’s a chance of {{ ex.sure.chance }}%.</figcaption>
+    </figure>
+    <h3>In detail</h3>
+    <ol>
+        <li><b>Widen the runs.</b> Ensembles are too sure of themselves near the ground. For each day ahead, the runs’ distance from their average is stretched until it matches the forecast’s measured miss for that day. They’re never narrowed, and stretched at most {{ num(c.max_widen) }} times.</li>
+        <li><b>Send each through the room</b>, from the same starting point.</li>
+        <li><b>Add the model’s own miss</b>, which grows from nothing at the latest reading to its usual size:
+            <div class="eq">σ<sub>m</sub>(<i>h</i>) = RMSE · √(1 − φ<sup>2<i>h</i></sup>)</div></li>
+        <li><b>The range</b> runs from the 10th to the 90th percentile, and the two sources add as independent errors do:
+            <div class="eq">half-width = √((runs’ percentile − line)² + (1.28 · σ<sub>m</sub>)²)</div></li>
+        <li><b>The chance</b> of going below <i>L</i> takes each run’s lowest point, asks how likely the model’s miss is to carry it across, and averages over the runs:
+            <div class="eq">P = mean over runs of Φ((<i>L</i> − lowest<sub>run</sub>) / σ<sub>m</sub>)</div></li>
+    </ol>
+    <p>So 20% means that about one in five ways the weather could go takes the room past the line at some point in the forecast, not that it will be past it 20% of the time. It counts the model’s miss only at each run’s lowest hour, so it leans slightly low. How often the real temperature lands inside the range hasn’t been measured yet: past ensemble runs aren’t available to check against.</p>
+</section>
+
+<section id="accuracy">
+    <h2>How accurate it has been</h2>
+    <p>Tested the way it’s used: a prediction every 12 hours from November 26 to December 21, 2026, each learned only from what was known at that moment, with the weather forecasts that were really issued then.</p>
+    <figure>
+        <div class="legend"><span class="k bar-this">This prediction</span><span class="k bar-stays">“It stays as it is”</span></div>
+        <div class="bars" role="table" aria-label="Typical miss in °F by days ahead">
+            {% for day, ours, stays in ((1, 0.56, 1.27), (3, 0.65, 1.92), (5, 0.74, 1.86), (7, 1.10, 1.95)) %}
+            <div class="bar-row" role="row"><span role="rowheader">{{ day }} day{{ 's' if day > 1 }} ahead</span>
+                <span class="bar this" role="cell" style="--w: {{ (ours / 2.2 * 100) | round(1) }}%"><i></i><b>{{ '%.2f' % ours }}</b></span>
+                <span class="bar stays" role="cell" style="--w: {{ (stays / 2.2 * 100) | round(1) }}%"><i></i><b>{{ '%.2f' % stays }}</b></span></div>
+            {% endfor %}
+        </div>
+        <figcaption>Typical miss (root mean square) in °F; shorter is better. The room: a plumbing closet in a camper, parked in a heated shop.</figcaption>
+    </figure>
+    <h3>In detail</h3>
+    <p>The same test with something changed, in °F:</p>
+    <div class="table-scroll"><table>
+        <thead><tr><th>Days ahead</th><th>1</th><th>3</th><th>5</th><th>7</th></tr></thead>
+        <tbody>
+            <tr class="is-base"><th>The closet, as above</th><td>0.56</td><td>0.65</td><td>0.74</td><td>1.10</td></tr>
+            <tr><th>No outdoor thermometer</th><td>0.70</td><td>0.77</td><td>1.08</td><td>1.23</td></tr>
+            <tr><th>ECMWF in place of NOAA’s blend</th><td>0.74</td><td>0.99</td><td>1.12</td><td>1.76</td></tr>
+            <tr><th>Another town’s weather, no thermometer</th><td>0.76</td><td>0.97</td><td>1.16</td><td>1.36</td></tr>
+            <tr><th>A city’s two states away, no thermometer</th><td>1.38</td><td>2.04</td><td>2.42</td><td>2.76</td></tr>
+            <tr><th>A garage, with the thermometer</th><td>1.67</td><td>1.98</td><td>2.11</td><td>2.86</td></tr>
+        </tbody>
+    </table></div>
+    <p>A garage follows the weather more closely than a closet deep inside a building, so more of the forecast’s own miss gets through. And this is two rooms in one month of one winter: evidence that it works, not a promise for every room. The <b>Model fit</b> figure in the prediction’s dialog tells you how closely the model follows <i>your</i> room.</p>
+</section>
+
+<section id="limits">
+    <h2>What it can’t know</h2>
+    <ul>
+        <li><b>That you’ll touch the heating.</b> The heater isn’t modelled. The prediction assumes things stay as they were while it learned: a heater that was on stays on, at the same setting.</li>
+        <li><b>A heater reaching its limit.</b> A thermostat that holds the room steady looks like a room that hardly follows the weather. If it gets so cold that the heater can’t keep up, the room will drop faster than predicted.</li>
+        <li><b>Cold it has never seen.</b> If the forecast goes colder than anything it learned from, it’s extending a line past the data. The notes say so when it happens.</li>
+        <li><b>Sun and wind.</b> Only the outside temperature goes in. A window that catches the sun shows up as part of the usual miss.</li>
+        <li><b>That you picked the wrong place.</b> The fit to another town’s weather looks just as good, but the predictions are worse (see the table). Check <b>Weather at</b> when a sensor is somewhere else than the others.</li>
+        <li><b>That the sensor moved.</b> After moving one, pick its new place, and set the days to learn from to the days since.</li>
+    </ul>
+</section>
+
+<section id="numbers">
+    <h2>The numbers it uses</h2>
+    <p>Read from the running code, so this table is what your dashboard does today.</p>
+    <div class="table-scroll"><table class="numbers">
+        <thead><tr><th>What</th><th>Value</th><th>Why</th></tr></thead>
+        <tbody>
+            <tr><th>Learns from</th><td>up to {{ c.auto_days }} days</td><td>Long enough to see different weather, short enough to be how things are now. You can ask for {{ c.learn_days[0] }}–{{ c.learn_days[1] }}.</td></tr>
+            <tr><th>Readings needed</th><td>{{ c.min_days }} days</td><td>{{ c.asked_min_days }} days if you set the days yourself.</td></tr>
+            <tr><th>Run-up outside</th><td>{{ c.warmup_days }} days</td><td>Lets the slow part settle before the first hour that counts.</td></tr>
+            <tr><th>Fast time constant</th><td>{{ num(c.fast[0]) }}–{{ num(c.fast[1]) }} h</td><td>From a thin shed to a heavy building.</td></tr>
+            <tr><th>Slow time constant</th><td>none, {{ c.slow_days | join(', ') }} days</td><td>Slabs and ground. A few weeks of readings can’t tell finer steps apart.</td></tr>
+            <tr><th>Most it can follow</th><td>{{ '%.0f' % (c.max_gain * 100) }}%</td><td>More than all of a change means two setups got mixed.</td></tr>
+            <tr><th>Left out beyond</th><td>{{ num(c.sigmas) }}σ, at least {{ num(c.outlier_min) }}°</td><td>σ from the median miss, once.</td></tr>
+            <tr><th>A lasting change</th><td>{{ c.changed_rmses }}× the usual miss, at least {{ num(c.changed_min.F) }}&nbsp;°F / {{ c.changed_min.C }}&nbsp;°C</td><td>Judged on a whole day’s average.</td></tr>
+            <tr><th>Not learned from</th><td>outdoor gaps over {{ c.outside_gap_h }} h</td><td>There’s nothing to compare the room with.</td></tr>
+            <tr><th>No prediction after</th><td>{{ c.away_h }} h of silence</td><td>Nothing to start from.</td></tr>
+            <tr><th>Outside eased to now</th><td>over {{ num(c.nowcast_h) }} h</td><td>A forecast’s miss at the start says little about tomorrow.</td></tr>
+            <tr><th>Runs stretched</th><td>1–{{ num(c.max_widen) }}×</td><td>To the forecast’s measured miss, day by day.</td></tr>
+        </tbody>
+    </table></div>
+    <p class="fine">In the code: the room model and the filter are in <code>timeseries/thermal.py</code>, the search for changes, the starting point and the chance in <code>timeseries/weather.py</code>, the weather in <code>timeseries/forecast.py</code>. Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</p>
+</section>
+</article>
+</div>
+<script type="application/json" id="help-data">{{ ex | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
+    <script defer src="{{ versioned_static('help.js') }}"></script>
+{% endblock %}

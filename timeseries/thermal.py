@@ -39,6 +39,7 @@ FAST_RANGE = (1.0, 96.0)                  # hours
 SLOW_CHOICES = (None, 168.0, 336.0, 720.0)
 GOLDEN = (math.sqrt(5) - 1) / 2
 OUTLIER_SIGMAS = 4.0
+OUTLIER_MIN = 0.2                         # degrees: never dropped for being less off than this
 PHI_RANGE = (0.8, 0.995)                  # how fast a model's miss fades, per hour
 
 
@@ -185,7 +186,7 @@ def fit(x: Sequence[float], y: Sequence[Optional[float]], start: int = 0,
     pred, _ = model.run(x)
     res = sorted(abs(y[i] - pred[i]) for i in rows)
     sigma = 1.4826 * res[len(res) // 2] if res else 0
-    limit = max(OUTLIER_SIGMAS * sigma, 0.2)
+    limit = max(OUTLIER_SIGMAS * sigma, OUTLIER_MIN)
     kept = [i for i in rows if abs(y[i] - pred[i]) <= limit]
     if len(kept) < len(rows):
         again = _fit_once(x, y, kept, slow_choices, max_gain)
