@@ -247,16 +247,16 @@ async function initializeWeatherLocation() {
     }
 }
 
-/** wttr.in / WWO weather code -> icon name */
+/** WMO weather code (what Open-Meteo sends) -> icon name */
 function weatherIconFor(code, isDay) {
-    const c = Number(code);
-    if (c === 113) return isDay === false ? 'moon' : 'sun';
-    if (c === 116) return isDay === false ? 'cloud-moon' : 'cloud-sun';
-    if ([119, 122].includes(c)) return 'cloud';
-    if ([143, 248, 260].includes(c)) return 'cloud-fog';
-    if ([200, 386, 389, 392, 395].includes(c)) return 'cloud-lightning';
-    if ([179, 182, 185, 227, 230, 281, 284, 311, 314, 317, 320, 323, 326, 329, 332, 335, 338, 350, 362, 365, 368, 371, 374, 377].includes(c)) return 'cloud-snow';
-    if (c >= 176) return 'cloud-rain';
+    if (code === null || code === undefined) return 'cloud';
+    if (code === 0) return isDay === false ? 'moon' : 'sun';
+    if (code <= 2) return isDay === false ? 'cloud-moon' : 'cloud-sun';
+    if (code === 45 || code === 48) return 'cloud-fog';
+    if (code >= 95) return 'cloud-lightning';
+    // freezing drizzle and rain (56, 57, 66, 67) too: ice on the ground, not rain
+    if ([56, 57, 66, 67, 71, 73, 75, 77, 85, 86].includes(code)) return 'cloud-snow';
+    if (code >= 51) return 'cloud-rain';
     return 'cloud';
 }
 
@@ -291,11 +291,12 @@ async function updateWeather(manual = false) {
                 return;
             } catch (error) {
                 console.warn(`Weather fetch attempt ${attempt}/${maxRetries} failed:`, error.message);
-                if (attempt < maxRetries && error.name !== 'TypeError') {
+                const noSuchPlace = error.status === 404;
+                if (attempt < maxRetries && error.name !== 'TypeError' && !noSuchPlace) {
                     await new Promise(r => setTimeout(r, 5000 * attempt));
                 } else {
                     tempEl.textContent = '--°';
-                    condEl.textContent = 'Weather unavailable';
+                    condEl.textContent = noSuchPlace ? error.message : 'Weather unavailable';
                     locEl.textContent = weatherLocation;
                     return;
                 }
@@ -308,8 +309,15 @@ async function updateWeather(manual = false) {
 
 function renderWeather(data) {
     document.querySelector('.weather-temp').textContent = `${Math.round(data.temperature)}°`;
-    document.querySelector('.weather-condition').textContent = data.condition;
-    document.getElementById('weather-location-text').textContent = data.location;
+    document.querySelector('.weather-condition').textContent = data.condition || '';
+    // A place of yours near the town (Charts → Data → Sources) stands in for it
+    const where = document.getElementById('weather-location-text');
+    where.textContent = data.place ? `${data.place} · ${data.location}` : data.location;
+    const read = data.thermometer;
+    where.parentNode.title = [
+        read && `Temperature: ${read.name}, ${new Date(read.at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`,
+        `Forecast: ${data.forecast_by}${data.forecast_by === 'Open-Meteo' ? '' : ' (Open-Meteo)'}`,
+    ].filter(Boolean).join('\n');
     setWeatherIcon(weatherIconFor(data.weather_code, data.is_day));
 
     // Refreshed in place (Cockpit.morph): emptying these, even for a moment,

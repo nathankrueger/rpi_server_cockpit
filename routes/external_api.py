@@ -1,6 +1,5 @@
 """External API routes (stocks, weather)."""
 import json
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -8,7 +7,8 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 
-from utils import lttb_downsample
+from utils import local_weather, lttb_downsample
+from utils.open_meteo import OpenMeteoError
 
 external_bp = Blueprint('external', __name__)
 
@@ -186,143 +186,21 @@ def get_stock_daily_change():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-def _num(value, cast=float):
-    """Parse a wttr.in numeric string (they're all strings), None if absent/bad."""
-    if value is None or value == '':
-        return None
-    try:
-        return cast(float(value)) if cast is int else cast(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _desc(entry):
-    """First weatherDesc value of a current/hourly entry, or None."""
-    try:
-        return entry['weatherDesc'][0]['value']
-    except (KeyError, IndexError, TypeError):
-        return None
-
-
-def _clock(value):
-    """Parse a wttr.in '07:41 AM' clock string to a time, or None."""
-    try:
-        return datetime.strptime(value.strip(), '%I:%M %p').time()
-    except (AttributeError, ValueError):
-        return None
-
-
-def _is_day(current, today):
-    """True/False if local observation time is between sunrise and sunset, else None.
-
-    Only derivable when wttr.in includes `localObsDateTime`: `observation_time`
-    is UTC while sunrise/sunset are local, so comparing those would be wrong.
-    """
-    local_obs = current.get('localObsDateTime')
-    if not local_obs:
-        return None
-    try:
-        obs = datetime.strptime(local_obs.strip(), '%Y-%m-%d %I:%M %p').time()
-        astronomy = today['astronomy'][0]
-    except (AttributeError, ValueError, KeyError, IndexError, TypeError):
-        return None
-    sunrise, sunset = _clock(astronomy.get('sunrise')), _clock(astronomy.get('sunset'))
-    if sunrise is None or sunset is None:
-        return None  # e.g. 'No sunrise' during polar night/day
-    return sunrise <= obs < sunset
-
-
-def _weather_details(weather_data):
-    """Extra fields for /api/weather from a wttr.in j1 payload. Every key is
-    always present; a value is None when upstream didn't supply it."""
-    current = (weather_data.get('current_condition') or [{}])[0]
-    days = weather_data.get('weather') or []
-    today = days[0] if days else {}
-
-    forecast = []
-    for day in days[:3]:
-        hourly = day.get('hourly') or []
-        # Index 4 is the 12:00 slot in wttr.in's 3-hourly list; it best
-        # represents the day. Fall back to the middle entry if the list is short.
-        midday = hourly[4] if len(hourly) > 4 else (hourly[len(hourly) // 2] if hourly else {})
-        forecast.append({
-            'date': day.get('date'),
-            'high': _num(day.get('maxtempF')),
-            'low': _num(day.get('mintempF')),
-            'condition': _desc(midday),
-            'weather_code': _num(midday.get('weatherCode'), int),
-        })
-
-    return {
-        'feels_like': _num(current.get('FeelsLikeF')),
-        'humidity': _num(current.get('humidity'), int),
-        'wind_mph': _num(current.get('windspeedMiles')),
-        'wind_dir': current.get('winddir16Point') or None,
-        'weather_code': _num(current.get('weatherCode'), int),
-        'is_day': _is_day(current, today),
-        'high': _num(today.get('maxtempF')),
-        'low': _num(today.get('mintempF')),
-        'forecast': forecast,
-    }
-
-
 @external_bp.route('/api/weather', methods=['POST'])
 def get_weather():
-    """Get weather data for a given location using wttr.in service."""
+    """The weather tile, for {location: a town, "town, state" or postal code}
+    (utils/local_weather.py). 404 if there's no such place, 502 if the forecast
+    can't be fetched."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Invalid JSON body'}), 400
+    location = data.get('location')
+    if not isinstance(location, str) or not location.strip():
+        return jsonify({'success': False, 'error': 'No location provided'}), 400
     try:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            return jsonify({'success': False, 'error': 'Invalid JSON body'}), 400
-        location = data.get('location', '')
-
-        if not location:
-            return jsonify({'success': False, 'error': 'No location provided'}), 400
-
-        # Use wttr.in API (free, no API key required)
-        # Format: wttr.in/Location?format=j1 for JSON
-        encoded_location = urllib.parse.quote(location)
-        url = f"https://wttr.in/{encoded_location}?format=j1"
-
-        max_retries = 3
-        last_error = None
-        for attempt in range(max_retries):
-            try:
-                req = urllib.request.Request(url, headers={'User-Agent': 'curl/7.68.0'})
-                with urllib.request.urlopen(req, timeout=15) as response:
-                    weather_data = json.loads(response.read().decode())
-                break
-            except Exception as e:
-                last_error = e
-                print(f"Weather fetch attempt {attempt + 1}/{max_retries} failed: {e}")
-                if attempt < max_retries - 1:
-                    time.sleep(2 * (attempt + 1))
-        else:
-            raise last_error
-
-        # Extract current weather
-        current = weather_data['current_condition'][0]
-        temp_f = current['temp_F']
-        condition = current['weatherDesc'][0]['value']
-
-        # Get location name from nearest area
-        location_name = weather_data['nearest_area'][0]['areaName'][0]['value']
-        region = weather_data['nearest_area'][0].get('region', [{}])[0].get('value', '')
-        country = weather_data['nearest_area'][0].get('country', [{}])[0].get('value', '')
-
-        full_location = f"{location_name}"
-        if region:
-            full_location += f", {region}"
-        if country and country != "United States of America":
-            full_location += f", {country}"
-
-        return jsonify({
-            'success': True,
-            'temperature': float(temp_f),
-            'condition': condition,
-            'location': full_location,
-            **_weather_details(weather_data),
-        })
-
-    except Exception as e:
-        print(f"Error fetching weather: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify(dict(local_weather.weather(location.strip()[:200]), success=True))
+    except local_weather.UnknownPlace as e:
+        return jsonify({'success': False, 'error': str(e)}), 404
+    except OpenMeteoError as e:
+        print(f'Error fetching weather: {e.message}')
+        return jsonify({'success': False, 'error': e.message}), 502

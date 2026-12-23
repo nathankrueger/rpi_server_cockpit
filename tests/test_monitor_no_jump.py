@@ -68,7 +68,7 @@ STUB = r"""
       if (path === '/api/timeseries/minmax/batch') return http500(d);
       if (path === '/api/timeseries/data/batch' && body.limit !== 1) return http500(d);
       if (path === '/api/stocks/daily-change') return reply({success: false, error: 'Too Many Requests. Rate limited.'}, d);
-      if (path === '/api/weather') return reply({success: false, error: 'wttr.in timed out'}, d);
+      if (path === '/api/weather') return reply({success: false, error: 'Open-Meteo timed out'}, d);
     }
     if (path === '/api/timeseries/list') return reply(F.list, d);
     if (path === '/api/timeseries/data/batch') return reply(body.limit === 1 ? F.latest : F.sparks, d);
