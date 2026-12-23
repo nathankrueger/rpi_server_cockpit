@@ -32,7 +32,7 @@ OVERVIEW = {
         {'name': 'ab01-4', 'slug': 'ab01_4', 'series': OLD, 'count': 1400000, 'first': NOW - 200 * 86400, 'last': NOW - 86400,
          'radios': ['ab01-4'], 'radio_ids': [], 'gateway': 'gw'},
         {'name': 'Shop', 'slug': 'shop', 'series': NEW, 'count': 10000, 'first': NOW - 86400, 'last': NOW,
-         'radios': ['ab01-4'], 'radio_ids': ['ab01-4'], 'gateway': 'gw'},
+         'radios': ['ab01-4'], 'radio_ids': ['ab01-4'], 'gateway': 'gw', 'gateways': ['cabin-pi', 'home-pi']},
         {'name': 'Garage', 'slug': 'garage', 'series': [], 'count': 0, 'first': None, 'last': None,
          'radios': ['ab01-9'], 'radio_ids': ['ab01-9'], 'gateway': 'gw'},
     ],
@@ -116,6 +116,9 @@ const cards = Array.from(document.querySelectorAll('.node-card'));
 check('one card per node', cards.length === 3 && cards[0].dataset.node === 'ab01-4');
 check('radio id chip comes from the gateway identity', !cards[0].querySelector('.node-radio')
   && document.querySelector('.node-card[data-node="Shop"] .node-radio').textContent === 'ab01-4');
+const twice = document.querySelectorAll('.node-gateways');
+check('a node two gateways push says so, no other does', twice.length === 1 && !!twice[0].closest('.node-card[data-node="Shop"]')
+  && /Comes from 2 gateways: cabin-pi, home-pi/.test(twice[0].textContent) && twice[0].scrollWidth <= twice[0].clientWidth, twice.length);
 check('summary shows totals', /1\.4M/.test(document.getElementById('data-summary').textContent), document.getElementById('data-summary').textContent);
 
 // --- rename ab01-4: autocomplete, preview, confirm, job, remap

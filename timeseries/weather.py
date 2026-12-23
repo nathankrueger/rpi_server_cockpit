@@ -3,7 +3,20 @@
 weeks, from the weather forecast (forecast.py) and how this temperature has
 followed the outside (thermal.py). Made for a space that must not freeze
 (a camper's plumbing closet in an unheated shop), it works for any
-temperature series once the forecast is set up in Charts → Data → Sources.
+temperature series once there's a place with a forecast (Charts → Data →
+Sources).
+
+* **At a place** (the `place` setting, "Weather at"): where the sensor is, one
+  of forecast.py's places. The space is fitted to the outside there and the
+  forecast is that place's. A new one starts at the place last picked for a
+  sensor of the same site (`_site()`: a radio gateway's sensors, one weather
+  station's readings), else where that site's outdoor temperature is a
+  place's outside, else the first place; it's saved with the analysis
+  (`Field.keep`), and a place that was removed is refused, never swapped for
+  another. With more than one place, the line on the chart names it.
+* **A place without a station** (no outdoor series): fitted to the weather
+  model's own past there instead (`outlook['past']`), a little rougher
+  (numbers in forecast.py).
 
 * **Learned, not configured**: the space's response to the outside (its
   time constants and how much of a change it follows) is fitted to the last
@@ -45,16 +58,19 @@ temperature series once the forecast is set up in Charts → Data → Sources.
   not as an everyday miss fades (phi, days). "The last two weeks" counts
   hours it read (`_back`): on the closet (two returns) 0.56 / 0.65 / 0.74 /
   1.10 °F at 1 / 3 / 5 / 7 days (was 0.62 / 0.72 / 0.72 / 1.20).
-* The station's outdoor series itself gets the forecast as it is.
+* A place's outdoor series itself gets its forecast as it is.
 
 Limits, and the pitfall:
-* **One place.** There is one forecast per install, for the weather
-  station's place, and the dashboard doesn't know where any sensor is. A
-  space somewhere else (a shop in another town) is still fitted to this
-  station's outside and forecast from this place's weather, with no error:
-  nearby it's only somewhat worse (fronts arrive at other times), far away
-  it's wrong, and "Model fit" (how well it follows that outside) may not
-  show it. Every space asked about must be where the weather station is.
+* **The wrong place doesn't show.** The dashboard doesn't know where a sensor
+  is, and a fit to another place's weather looks fine: on the closet
+  (2026-11-26 to 12-22, RMS °F at 1 / 3 / 5 / 7 days), with another town's weather
+  0.76 / 0.97 / 1.16 / 1.36 and the same "Model fit" as the right place
+  without its station; with a city's two states away 1.38 / 2.04 / 2.42 / 2.76. So it's
+  picked by a person, and the answer names it.
+* **A sensor that moves** (a camper reporting from a campground through a
+  gateway of its own) has a history from two places in one series. Pick the
+  new place, and set the days to learn from to those since it got there;
+  Automatic only notices a move that changes how it reads.
 * **Layers in between are learned, not modelled.** A closet in a camper in a
   shop is fitted to the outside directly: its fast and slow time constants
   take up the layers around it. Going **through** a recorded space around
@@ -68,7 +84,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from timeseries import thermal
 from timeseries.analysis import DAY, HOUR, Analysis, AnalysisError, Context, Field, register
-from timeseries.forecast import get_forecast, temp_unit
+from timeseries.forecast import get_places, temp_unit
 
 AUTO_DAYS = 30              # how far back Automatic looks (steady_fit may stop sooner)
 LEARN_DAYS = (3, 90)        # what can be asked for instead
@@ -100,8 +116,8 @@ def _phi(z: float) -> float:
 def _hour_means(times: Sequence[float], values: Sequence[Optional[float]]) -> Dict[int, float]:
     """Instantaneous hourly values → the mean of each hour (its two ends)."""
     out = {}
-    for (t0, a), b in zip(zip(times, values), values[1:]):
-        if a is not None and b is not None:
+    for t0, t1, a, b in zip(times, times[1:], values, values[1:]):
+        if a is not None and b is not None and t1 - t0 <= HOUR:
             out[int(t0 // HOUR)] = (a + b) / 2
     return out
 
@@ -237,6 +253,38 @@ def _level(v: float, units: str) -> str:
     return f'{round(v, 1) + 0.0:g} {units}'.rstrip()
 
 
+def _located() -> List[dict]:
+    """The places a forecast can be for."""
+    return [c for c in get_places().configs() if c['latitude'] is not None]
+
+
+def _site(meta: Optional[dict]):
+    """What a series shares with others in the same spot: its radio gateway
+    (whose sensors are within a few km), or for a weather-station source, whose
+    stations can be anywhere, the station. None if it says neither."""
+    from timeseries.sources import TYPES
+    gateway = (meta or {}).get('gateway')
+    if not gateway:
+        return None
+    return gateway, meta.get('node_id') if gateway in {cls.GATEWAY for cls in TYPES.values()} else None
+
+
+def _likely_place(ctx: Context, places: List[dict]) -> str:
+    """Where a series probably is: where another of its site was said to be,
+    else where its site's outdoor temperature is the outside, else the first."""
+    series = {m['id']: m for m in ctx.all_series()}
+    here = _site(series.get(ctx.sid))
+    if here:
+        ids = {c['id'] for c in places}
+        for o in reversed(ctx.others):
+            if o['params'].get('place') in ids and _site(series.get(o['series_id'])) == here:
+                return o['params']['place']
+        for c in places:
+            if c['series'] and _site(series.get(c['series'])) == here:
+                return c['id']
+    return places[0]['id']
+
+
 @register
 class WeatherForecast(Analysis):
     type = 'weather'
@@ -245,6 +293,7 @@ class WeatherForecast(Analysis):
     description = 'Where a temperature is headed, from the weather forecast and how it has followed the outside.'
     units = ('°F', '°C', 'F', 'C')
     units_help = 'a temperature (°F or °C)'
+    suggests = ('place',)
     fields = [
         Field('window', 'Learn from the last', 'number', placeholder='Automatic', unit='days',
               min=LEARN_DAYS[0], max=LEARN_DAYS[1],
@@ -254,34 +303,51 @@ class WeatherForecast(Analysis):
 
     @classmethod
     def version(cls):
-        return getattr(get_forecast(), 'version', None)
+        return get_places().version()
 
     # ------------------------------------------------------------ settings
     def resolve_fields(self, ctx: Context) -> List[Field]:
-        if ctx.sid == get_forecast().config()['series']:
-            return []                                       # the outside: the forecast as it is
-        return super().resolve_fields(ctx)
+        places = _located()
+        if any(c['series'] == ctx.sid for c in places):
+            return []                                       # a place's outside: its forecast as it is
+        fields = super().resolve_fields(ctx)
+        if not places:
+            return fields
+        return [Field('place', 'Weather at', default=_likely_place(ctx, places), keep=True,
+                      options=[{'value': c['id'], 'label': c['name']} for c in places],
+                      gone='The place this was for has been removed. Pick where the sensor is.',
+                      help='Where this sensor is: that place’s forecast and outside temperature are used. '
+                           'It can’t tell if it’s the wrong place. Add places in Charts → Data → Sources.'),
+                *fields]
 
     # ------------------------------------------------------------ the answer
     def run(self, ctx: Context, params: dict) -> dict:
-        svc = get_forecast()
-        cfg = svc.config()
-        if cfg['latitude'] is None:
-            raise AnalysisError('Set up the weather forecast first: Charts → Data → Sources.')
-        if not cfg['series']:
-            raise AnalysisError('Pick the station’s outdoor temperature in the weather forecast’s settings '
-                                '(Charts → Data → Sources).')
-        series = {s['id']: s for s in ctx.all_series()}
-        outside = series.get(cfg['series'])
-        if not outside:
-            raise AnalysisError('The weather forecast’s outdoor temperature series is gone. Pick another in its settings.')
-        outlook = svc.outlook(outside['units'], now=ctx.now)
+        places = get_places()
+        err = places.config_error()
+        if err:
+            raise AnalysisError(f'The weather forecast’s settings can’t be read: {err}')
+        located = _located()
+        if not located:
+            raise AnalysisError('Add a place for the weather forecast first: Charts → Data → Sources.')
+        where = next((c for c in located if c['series'] == ctx.sid), None) or \
+            next(c for c in located if c['id'] == params['place'])
+        where = dict(where, one_of=len(located))
+        outside = None
+        if where['series']:
+            outside = next((m for m in ctx.all_series() if m['id'] == where['series']), None)
+            if not outside:
+                raise AnalysisError(f'The outdoor temperature at {where["name"]} is gone. Pick another for it, or none, '
+                                    'in Charts → Data → Sources.')
+        # without one, the outside is worked out in this series' own units
+        outside = outside or {'id': None, 'name': where['name'], 'units': ctx.units}
+        outlook = places.get(where['id']).outlook(outside['units'], now=ctx.now)
         if not outlook:
-            msg = ['Waiting for the first weather forecast']
+            msg = ['Waiting for the first weather forecast'] if where['enabled'] else \
+                [f'The forecast for {where["name"]} is paused']
             return {'state': 'waiting', 'tone': 'idle', 'headline': msg, 'summary': msg}
         if ctx.sid == outside['id']:
-            return self._outside(ctx, outlook)
-        return self._space(ctx, params, outlook, outside)
+            return self._outside(ctx, outlook, where)
+        return self._space(ctx, params, outlook, outside, where)
 
     # The forecast's future, by hour, eased at the start to the latest reading
     def _ahead(self, outlook: dict, now_h: int, seen: Optional[tuple]):
@@ -302,7 +368,7 @@ class WeatherForecast(Analysis):
             members.append([mm.get(h, centre[h]) + e for h, e in zip(hours, ease)])
         return hours, xc, members
 
-    def _outside(self, ctx: Context, outlook: dict) -> dict:
+    def _outside(self, ctx: Context, outlook: dict, where: dict) -> dict:
         now_h = int(ctx.now // HOUR)
         start_h = now_h - HISTORY_DAYS * 24
         seen = thermal.hourly(ctx.means(HOUR, start_h * HOUR, ctx.now), start_h, now_h - start_h + 1)
@@ -313,20 +379,24 @@ class WeatherForecast(Analysis):
             msg = ['The forecast has nothing ahead yet']
             return {'state': 'waiting', 'tone': 'idle', 'headline': msg, 'summary': msg}
         sigma = lambda k: 0.0                                       # noqa: E731 (the members carry it)
-        return self._answer(ctx, outlook, now_h, start_h, seen, None, hours, xc, members, sigma,
-                            last, notes=[self._source_note(outlook, ctx.units, ctx.name)], data={})
+        return self._answer(ctx, outlook, where, now_h, start_h, seen, None, hours, xc, members, sigma,
+                            last, notes=[self._source_note(outlook, ctx.units, where, ctx.name)], data={})
 
-    def _space(self, ctx: Context, params: dict, outlook: dict, outside: dict) -> dict:
+    def _space(self, ctx: Context, params: dict, outlook: dict, outside: dict, where: dict) -> dict:
         asked = params.get('window')                # exactly these days, else as far back as steady_fit finds
         days = int(math.ceil(asked or AUTO_DAYS))
         now_h = int(ctx.now // HOUR)
         fit_h = now_h - days * 24
         start_h = fit_h - WARMUP_DAYS * 24
         n = now_h - start_h + 1
-        out_raw = thermal.hourly(ctx.means(HOUR, start_h * HOUR, ctx.now, outside['id']), start_h, n)
+        if outside['id']:
+            out_raw = thermal.hourly(ctx.means(HOUR, start_h * HOUR, ctx.now, outside['id']), start_h, n)
+        else:
+            past = _hour_means(*zip(*outlook['past'])) if outlook['past'] else {}
+            out_raw = [past.get(start_h + i) for i in range(n)]
         x_out = thermal.filled(out_raw)
         if x_out is None:
-            msg = [f'No readings of {outside["name"]} yet']
+            msg = [f'No {"readings of" if outside["id"] else "past temperatures for"} {outside["name"]} yet']
             return {'state': 'waiting', 'tone': 'idle', 'headline': msg, 'summary': msg}
         gap = [False] * n                       # inside a long outside gap: not fitted to
         run_start = None
@@ -346,7 +416,7 @@ class WeatherForecast(Analysis):
             msg = ['No readings since ', {'time': (start_h + latest) * HOUR + HOUR / 2}]
             return {'state': 'waiting', 'tone': 'idle', 'headline': msg, 'summary': msg,
                     'notes': [['Its forecast picks up with its next reading. While it isn’t reporting it may be '
-                               'somewhere else, and the forecast is for where the weather station is.']]}
+                               f'somewhere else, and the forecast is for {where["name"]}.']]}
         returns = returns_in(y)                     # silences of its own, not the outside's
         read = y
         y = [None if g else v for v, g in zip(y, gap)]
@@ -356,7 +426,8 @@ class WeatherForecast(Analysis):
                     'headline': [f'Learning how it follows the outside: it takes {"two days" if asked else "a week"} of readings, ',
                                  {'duration': have * HOUR}, ' so far.'],
                     'summary': ['Learning']}
-        cache_key = ('weather-fit', ctx.sid, outside['id'], asked, now_h // 6)
+        source = outside['id'] or (where['id'], where['latitude'], where['longitude'])
+        cache_key = ('weather-fit', ctx.sid, source, asked, now_h // 6)
         fits = ctx.cache.get(cache_key)
         if fits is None:
             first = fit_h - start_h
@@ -401,7 +472,7 @@ class WeatherForecast(Analysis):
         last = next((v for v in reversed(read) if v is not None), None)
         fitted_out = [v for v in out_raw[cut:] if v is not None]
         learned = max(1, round((n - 1 - cut) / 24))
-        notes = [self._source_note(outlook, outside['units'], outside['name'])]
+        notes = [self._source_note(outlook, outside['units'], where, outside['name'] if outside['id'] else None)]
         if fitted_out and min(xc) < min(fitted_out) - (2 if temp_unit(outside['units']) == 'F' else 1):
             notes.append(['The forecast goes colder outside (', _fmt(min(xc), outside['units']),
                           f') than anything in the {learned} days it learned from (', _fmt(min(fitted_out), outside['units']),
@@ -426,7 +497,7 @@ class WeatherForecast(Analysis):
         if model.dropped:
             notes.append([f'Left out {model.dropped} hours of readings that didn’t fit, dotted above (e.g. a door left open).'])
         data = {'model': self._describe(model), 'since': (start_h + cut) * HOUR, 'outside_series': outside['id']}
-        out = self._answer(ctx, outlook, now_h, start_h, read, pred, hours, yc, ym, sigma, last, notes, data, cut,
+        out = self._answer(ctx, outlook, where, now_h, start_h, read, pred, hours, yc, ym, sigma, last, notes, data, cut,
                            model.dropped_at + unmatched)
         if not asked:
             out['placeholders'] = {'window': str(learned)}
@@ -453,7 +524,7 @@ class WeatherForecast(Analysis):
         return {'op': alert['op'], 'value': v, 'name': alert.get('name') or '', 'crossing': crossing,
                 'chance': chance, 'now': now, 'back': back}
 
-    def _answer(self, ctx, outlook, now_h, start_h, seen, pred, hours, centre, members, sigma, last,
+    def _answer(self, ctx, outlook, where, now_h, start_h, seen, pred, hours, centre, members, sigma, last,
                 notes, data, cut=None, dropped=()) -> dict:
         """cut: the index in `seen` the model learned from (all of it is shown);
         dropped: those in it that the fit left out."""
@@ -514,6 +585,9 @@ class WeatherForecast(Analysis):
                         *([f', with a {likely:.0%} chance of going below {b}'] if likely >= 0.05 else [])]
             summary = ['Low ', _fmt(low_v, units), ' ', {'time': low_t}]
 
+        if where['one_of'] > 1:                      # which weather it is, on the chart too
+            summary = [*summary, f' · {where["name"]}']
+
         stats = [{'label': 'Now', 'value': [_fmt(last, units) if last is not None else '—'],
                   'sub': ['forecast issued ', {'date': outlook['issued']}]}]
         lows_alert = [r for r in reach if r['op'] == 'below']
@@ -569,7 +643,7 @@ class WeatherForecast(Analysis):
         if not marks:
             marks = [{'t': high_t, 'label': 'Highest', 'value': round(high_v, 2)} if lead and lead['op'] == 'above'
                      else {'t': low_t, 'label': 'Lowest', 'value': round(low_v, 2)}]
-        data.update(lowest=[low_t, low_v], highest=[high_t, high_v], issued=outlook['issued'], models=outlook['models'],
+        data.update(place=where['id'], lowest=[low_t, low_v], highest=[high_t, high_v], issued=outlook['issued'], models=outlook['models'],
                     alerts=[{'op': r['op'], 'value': r['value'], 'now': r['now'], 'chance': r['chance'] if sure else None,
                              'crossing': t_of(hours[r['crossing']]) if r['crossing'] is not None else None}
                             for r in reach])
@@ -587,14 +661,20 @@ class WeatherForecast(Analysis):
                 'hours': m.n, 'dropped': m.dropped, 'gain': round(m.gain, 3)}
 
     @staticmethod
-    def _source_note(outlook: dict, units: str, station: str) -> list:
+    def _source_note(outlook: dict, units: str, where: dict, station: Optional[str]) -> list:
+        """station: the name of the outdoor series the forecast is checked against, if any."""
         names = [MODEL_NAMES.get(m, m) for m in outlook['models']]
         text = ['Outside: ', names[0] + (f', then {" and ".join(names[1:2])}' if len(names) > 1 else ''),
-                ' (Open-Meteo), issued ', {'date': outlook['issued']}, '.']
-        leads = {l['day']: l for l in ((outlook.get('verification') or {}).get('leads') or [])}
+                f' (Open-Meteo) for {where["name"]}, issued ', {'date': outlook['issued']}, '.']
+        checked = outlook.get('verification') or {}
+        leads = {l['day']: l for l in checked.get('leads') or []}
+        if not station:
+            text.append(' There’s no thermometer outdoors there, so its own temperatures for the days gone by stand in for one.')
         if 1 in leads and 7 in leads:
-            text.append(f' At {station} it has been off by ±{leads[1]["rmse"]:.1f} {units} a day ahead and '
-                        f'±{leads[7]["rmse"]:.1f} {units} a week ahead (the last {outlook["verification"]["days"]} days).')
+            off = f'±{leads[1]["rmse"]:.1f} {units} a day ahead and ±{leads[7]["rmse"]:.1f} {units} a week ahead'
+            text.append((f' At {station} it has been off by {off}' if station else
+                         f' It has been off by {off}, against what it said on the day itself')
+                        + f' (the last {checked["days"]} days).')
         return text
 
     @staticmethod

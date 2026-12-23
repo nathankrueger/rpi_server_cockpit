@@ -17,6 +17,7 @@ from timeseries.maintenance import slug
 from timeseries.routes import timeseries_bp
 
 MAX_ITEMS = 32
+MAX_OTHERS = 200
 # An answer changes over hours, and each one reads a series' whole history:
 # every open tab and Live tick within this time gets the same one.
 RESULT_TTL_S = 300
@@ -56,7 +57,8 @@ def _kind(meta):
 
 
 def _stored_series():
-    return [{'id': m['id'], 'name': m['name'], 'units': m.get('units') or '', 'kind': _kind(m)}
+    return [{'id': m['id'], 'name': m['name'], 'units': m.get('units') or '', 'kind': _kind(m),
+             'gateway': m.get('gateway'), 'node_id': m.get('node_id')}
             for m in get_timeseries_info() + _ts.timeseries_db.list_external_timeseries()]
 
 
@@ -76,6 +78,14 @@ def _alerts(sid):
     return sorted(out, key=lambda a: (a['op'], a['value'], a['name']))
 
 
+def _others(item):
+    """The item's `others` (the kind's analyses on the charts), as far as they make sense."""
+    others = item.get('others')
+    return [{'series_id': o['series_id'], 'params': o['params']}
+            for o in (others if isinstance(others, list) else [])[:MAX_OTHERS]
+            if isinstance(o, dict) and isinstance(o.get('series_id'), str) and isinstance(o.get('params'), dict)]
+
+
 def _run(item, listing):
     if not isinstance(item, dict):
         return {'error': 'Expected {type, series_id, params}'}
@@ -85,16 +95,18 @@ def _run(item, listing):
         return {'error': 'Series not found'}
     results, shared = _caches()
     alerts = _alerts(sid)
+    others = _others(item) if kind in analysis.REGISTRY and analysis.REGISTRY[kind].suggests else []
     # an alert added, moved or turned off is another question, and so is newer outside data
     key = (kind, sid, repr(sorted(params.items(), key=str)) if isinstance(params, dict) else repr(params), repr(alerts),
-           analysis.REGISTRY[kind].version() if kind in analysis.REGISTRY else None)
+           analysis.REGISTRY[kind].version() if kind in analysis.REGISTRY else None, repr(others))
     try:
         if key in results:
             return results[key][1]
-        ctx = analysis.Context(_ts.timeseries_db, sid, meta, all_series=lambda: listing, cache=shared, alerts=alerts)
+        ctx = analysis.Context(_ts.timeseries_db, sid, meta, all_series=lambda: listing, cache=shared, alerts=alerts,
+                               others=others)
         result = call_blocking(analysis.analyze, ctx, kind, params)
     except analysis.AnalysisError as e:
-        return {'error': str(e), 'field': e.field}
+        return {'error': str(e), 'field': e.field, 'fields': e.fields}
     results[key] = (time.time(), result)
     return result
 
@@ -106,8 +118,10 @@ def analysis_types():
 
 @timeseries_bp.route('/api/timeseries/analyze', methods=['POST'])
 def analyze_series():
-    """{items: [{type, series_id, params}]} -> {results: [...]}, in order; one
-    that can't be answered is {error, field} and doesn't hold up the others."""
+    """{items: [{type, series_id, params, others?}]} -> {results: [...]}, in
+    order; one that can't be answered is {error, field, fields} and doesn't hold
+    up the rest. `others`, for a kind that `suggests`: its analyses on the
+    charts, [{series_id, params}], which a new one's defaults take after."""
     body = request.get_json(silent=True)
     items = body.get('items') if isinstance(body, dict) else None
     if not isinstance(items, list) or not items:

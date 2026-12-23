@@ -14,6 +14,7 @@ from utils.subprocess_helper import call_blocking
 from .config import get_all_timeseries, get_timeseries, get_timeseries_info
 from .db import TimeseriesDB
 from . import derived
+from . import gateways
 
 
 # Create a Blueprint for timeseries routes
@@ -338,6 +339,7 @@ def ingest_timeseries_data():
                 node=dp.get('node'),
                 node_id=dp.get('node_id'),
             )
+            gateways.note(dp['id'], gateway)
 
         # Insert batch (remap 'id' to 'timeseries_id' for the DB method)
         db_datapoints = [
@@ -389,6 +391,7 @@ def ingest_timeseries_data():
         node=data.get('node'),
         node_id=data.get('node_id'),
     )
+    gateways.note(timeseries_id, gateway)
 
     timeseries_db.insert_datapoint(timeseries_id, value, timestamp)
     return jsonify({'success': True, 'count': 1})

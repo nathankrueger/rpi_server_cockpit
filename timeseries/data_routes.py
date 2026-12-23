@@ -10,6 +10,7 @@ from flask import jsonify, request
 from timeseries.config import get_timeseries
 from timeseries.data_jobs import JobRunner, next_prune_time
 from timeseries.maintenance import DataError, Maintenance
+from timeseries import gateways
 from timeseries import routes as _ts_routes
 from timeseries.routes import timeseries_bp
 from utils.subprocess_helper import call_blocking
@@ -93,7 +94,8 @@ def data_overview():
     return jsonify({
         'stats': stats,
         'stats_at': _stats_cache['at'],
-        'nodes': m.nodes(stats),
+        # `gateways`: two or more pushing the same series (gateways.py), normally []
+        'nodes': [dict(n, gateways=gateways.shared(n['series'])) for n in m.nodes(stats)],
         'external': m.external_series(),
         'policies': m.get_policies(),
         'disk': m.disk_status(),

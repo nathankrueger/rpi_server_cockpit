@@ -2,16 +2,20 @@
 The weather forecast and "Predict from weather":
 
 * utils/open_meteo.py against a fake Open-Meteo on loopback (the forecast,
-  ensemble and previous-runs APIs, their errors; never the place in a message);
-* timeseries/forecast.py (config, the poll schedule, the outlook: NBM carried
-  on by the ensemble, the ensemble widened to the measured misses, the check
-  against the station);
+  ensemble, previous-runs and place search APIs, their errors; never the place
+  in a message);
+* timeseries/forecast.py: the places (their file, ids never used again, the
+  first version's file, names, a change by hand), and each one's forecast (the
+  poll schedule, the outlook: the leading model carried on by the ensemble,
+  the ensemble widened to the measured misses, the check against the station,
+  or without one against itself and its own past as the outside);
 * timeseries/thermal.py (Newton's law of cooling fitted: known time
   constants recovered, disturbances dropped, the gain cap) and steady_fit
   (a setup change, long ago or within the last days);
 * timeseries/weather.py on a made-up building whose true future is known (a
   space following the outside, one inside another, a cold snap, already
-  below, the outside itself, a camper away and back, waiting states);
+  below, the outside itself, a camper away and back, waiting states), and at
+  which place: with and without a station, the one suggested, one removed;
 * the routes.
 """
 import re
@@ -56,7 +60,7 @@ def wx(timeseries_pkg):
 def fmod(timeseries_pkg):
     from timeseries import forecast
     yield forecast
-    forecast.set_forecast(None)
+    forecast.set_places(None)
 
 
 class Series:
@@ -84,11 +88,12 @@ def truth_c(t):
 
 
 class FakeOpenMeteo:
-    """api.open-meteo.com/v1/forecast, ensemble-api…/v1/ensemble and
-    previous-runs-api…/v1/forecast, on one loopback server under /api, /ens
-    and /prev. NBM runs 11 days, ECMWF and GFS are 3 °C warm; the ensemble's
-    mean is 2 °C warm, its runs ±1 and ±0.5 around it; a forecast made N days
-    ahead was LEAD_OFF × N °C warm."""
+    """api.open-meteo.com/v1/forecast, ensemble-api…/v1/ensemble,
+    previous-runs-api…/v1/forecast and geocoding-api…/v1/search, on one
+    loopback server under /api, /ens, /prev and /geo. NBM runs 11 days (and
+    only west of 0°), ECMWF and GFS are 3 °C warm; the ensemble's mean is 2 °C
+    warm, its runs ±1 and ±0.5 around it; a forecast made N days ahead was
+    LEAD_OFF × N °C warm."""
     LEAD_OFF = 0.5
     SPREAD = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
@@ -132,6 +137,11 @@ class FakeOpenMeteo:
                 fake.requests.append((u.path, q, dict(self.headers)))
                 if fake.fail:
                     return self._send(*fake.fail.pop(0))
+                if u.path == '/geo/v1/search':
+                    return self._send(200, {'generationtime_ms': 1, **({'results': [
+                        {'name': 'Golden', 'admin1': 'Colorado', 'country': 'United States', 'latitude': 39.75554, 'longitude': -105.2211},
+                        {'name': 'Golden', 'country': 'Canada', 'latitude': 51.29808, 'longitude': -116.96311},
+                        {'name': 'Nowhere', 'latitude': None}]} if q['name'] == 'golden' else {})})
                 if q.get('timeformat') != 'unixtime' or q.get('timezone') != 'GMT':
                     return self._send(400, {'error': True, 'reason': 'expected unixtime GMT'})
                 if u.path == '/api/v1/forecast':
@@ -139,6 +149,8 @@ class FakeOpenMeteo:
                     models = q['models'].split(',')
                     hourly = {'time': times}
                     for m in models:
+                        if m == 'ncep_nbm_conus' and float(q['longitude']) > 0:
+                            continue                                    # it doesn't cover the place
                         if m == 'ncep_nbm_conus':
                             vals = [truth_c(t) if t < fake.now + 11 * DAY else None for t in times]
                         else:
@@ -152,6 +164,8 @@ class FakeOpenMeteo:
                         key = 'temperature_2m' if i == 0 else f'temperature_2m_member{i:02d}'
                         hourly[key] = [truth_c(t) + 2 + d for t in times]
                     return self._send(200, {'latitude': 39.7, 'longitude': -105.2, 'hourly': hourly})
+                if u.path == '/prev/v1/forecast' and q['models'] == 'ncep_nbm_conus' and float(q['longitude']) > 0:
+                    return self._send(400, {'error': True, 'reason': 'No data is available for this location'})
                 if u.path == '/prev/v1/forecast':
                     import calendar
                     import time as _t
@@ -174,6 +188,7 @@ def meteo(timeseries_pkg, monkeypatch):
     monkeypatch.setattr(om, 'API', fake.base + '/api/v1')
     monkeypatch.setattr(om, 'ENSEMBLE_API', fake.base + '/ens/v1')
     monkeypatch.setattr(om, 'PREVIOUS_API', fake.base + '/prev/v1')
+    monkeypatch.setattr(om, 'GEOCODING_API', fake.base + '/geo/v1')
     yield fake
     fake.close()
 
@@ -191,13 +206,17 @@ def station_readings(days=70):
 STATION = {'id': 'out', 'name': 'Outdoor Temperature', 'units': '°F'}
 
 
-def service(fmod, tmp_path, clock=None, data=None, locate=None, candidates=None, metas=None):
+def places(fmod, tmp_path, clock=None, data=None, locate=None, candidates=None, metas=None):
     metas = metas or {'out': STATION, 'hum': {'id': 'hum', 'name': 'Humidity', 'units': '%'}}
     clock = clock or (lambda: NOW)
     db = Series(data if data is not None else {'out': station_readings()})
-    return fmod.ForecastService(lambda: db, config_path=str(tmp_path / 'forecast.json'), clock=clock,
-                                meta=metas.get, locate=locate or (lambda sid: None),
-                                candidates=candidates or (lambda: [dict(STATION, station=True)]))
+    return fmod.Places(lambda: db, config_path=str(tmp_path / 'forecast.json'), clock=clock,
+                       meta=metas.get, locate=locate or (lambda sid: None),
+                       candidates=candidates or (lambda: [dict(STATION, station=True)]))
+
+
+HOME = {'name': 'Home', 'series': 'out', 'latitude': LAT, 'longitude': LON}
+CABIN = {'name': 'Cabin', 'latitude': 44.1, 'longitude': -121.3}
 
 
 # ------------------------------------------------------------------ Open-Meteo client
@@ -257,68 +276,171 @@ def test_check_location(timeseries_pkg):
             om.check_location(lat, lon)
 
 
-# ------------------------------------------------------------------ the service
-def test_unconfigured_is_off_and_asks_nothing(fmod, tmp_path, meteo):
-    svc = service(fmod, tmp_path)
+def test_client_searches_places(meteo, timeseries_pkg):
+    from utils import open_meteo as om
+    got = om.search('golden')
+    assert got == [{'name': 'Golden', 'region': 'Colorado', 'country': 'United States', 'latitude': 39.8, 'longitude': -105.2},
+                   {'name': 'Golden', 'region': '', 'country': 'Canada', 'latitude': 51.3, 'longitude': -117.0}]
+    assert om.search('zzzz') == []
+    meteo.fail.append((200, b'[1]', {}))
+    with pytest.raises(om.OpenMeteoError):
+        om.search('golden')
+
+
+# ------------------------------------------------------------------ the places
+def test_no_places_is_off_and_asks_nothing(fmod, tmp_path, meteo):
+    svc = places(fmod, tmp_path)
     st = svc.status()
-    assert not st['configured'] and st['state'] == 'off' and st['candidates'][0]['id'] == 'out'
-    assert svc.poll_once() is None and not meteo.requests
-    assert svc.outlook('°F') is None
-
-
-def test_update_checks_and_keeps_it_private(fmod, tmp_path):
-    from timeseries.station_source import SourceError
-    svc = service(fmod, tmp_path, locate=lambda sid: (39.73456, -105.22345) if sid == 'out' else None)
-    with pytest.raises(SourceError, match='Enter the location'):
-        svc.update({'series': 'out'})
-    with pytest.raises(SourceError, match='No such series'):
-        svc.update({'series': 'gone', 'latitude': 1, 'longitude': 2})
-    with pytest.raises(SourceError, match='isn’t a temperature'):
-        svc.update({'series': 'hum', 'latitude': 1, 'longitude': 2})
-    with pytest.raises(SourceError, match='outdoor temperature first'):
-        svc.update({'from_station': True})
-    with pytest.raises(SourceError, match='between'):
-        svc.update({'latitude': 95, 'longitude': 2})
-    with pytest.raises(SourceError, match='true or false'):
-        svc.update({'latitude': 1, 'longitude': 2, 'enabled': 'yes'})
+    assert st['places'] == [] and st['candidates'][0]['id'] == 'out' and st['config_error'] is None
+    assert svc.list() == [] and svc.get('first') is None and not meteo.requests
     assert not os.path.exists(svc.config_path)
-    st = svc.update({'series': 'out', 'from_station': True})
+
+
+def test_create_checks_and_keeps_it_private(fmod, tmp_path):
+    from timeseries.station_source import SourceError
+    svc = places(fmod, tmp_path, locate=lambda sid: (39.73456, -105.22345) if sid == 'out' else None)
+    for body, why in (({'name': 'Home', 'series': 'out'}, 'Enter the location'),
+                      (dict(HOME, name='  '), 'Give the place a name'),
+                      (dict(HOME, name='x' * 41), 'up to 40'),
+                      (dict(HOME, series='gone'), 'No such series'),
+                      (dict(HOME, series='hum'), 'isn’t a temperature'),
+                      ({'name': 'Home', 'from_station': True}, 'outdoor temperature first'),
+                      (dict(HOME, latitude=95), 'between'),
+                      (dict(HOME, enabled='yes'), 'true or false'),
+                      ('nope', 'JSON object')):
+        with pytest.raises(SourceError, match=why):
+            svc.create(body)
+    assert not os.path.exists(svc.config_path)
+    home = svc.create({'name': ' Home ', 'series': 'out', 'from_station': True})
+    st = home.status()
     # the station's place to a tenth of a degree, nothing finer, on disk or in the status
-    assert (st['latitude'], st['longitude'], st['place']) == (39.7, -105.2, 'station')
+    assert (st['name'], st['latitude'], st['longitude'], st['place']) == ('Home', 39.7, -105.2, 'station')
     raw = open(svc.config_path).read()
     assert '39.73' not in raw and '105.22' not in raw
     assert stat.S_IMODE(os.stat(svc.config_path).st_mode) == 0o600
-    st = svc.update({'latitude': 47.123456, 'longitude': '-113.5'})
-    assert (st['latitude'], st['longitude'], st['place']) == (47.1235, -113.5, 'typed')
+    # one that's typed no finer either
+    st = svc.update(home.id, {'latitude': 47.123456, 'longitude': '-113.5678'}).status()
+    assert (st['latitude'], st['longitude'], st['place']) == (47.1, -113.6, 'typed')
+    assert '47.12' not in open(svc.config_path).read()
     assert st['series'] == 'out' and st['series_name'] == 'Outdoor Temperature' and st['units'] == '°F'
-    st = svc.update({'enabled': False})
-    assert st['state'] == 'off' and not st['enabled']
-    svc.remove()
-    assert not svc.status()['configured'] and not os.path.exists(svc.config_path)
+    st = svc.update(home.id, {'enabled': False}).status()
+    assert st['state'] == 'off' and not st['enabled'] and st['name'] == 'Home'
+    assert svc.update('nope', {'enabled': True}) is None and svc.remove('nope') is False
+
+
+def test_several_places(fmod, tmp_path):
+    from timeseries.station_source import SourceError
+    svc = places(fmod, tmp_path)
+    home, cabin = svc.create(HOME), svc.create(CABIN)
+    assert [p['name'] for p in svc.status()['places']] == ['Home', 'Cabin'] and home.id != cabin.id
+    assert svc.get(home.id) is home and svc.get(cabin.id) is cabin                  # the same ones, not new each time
+    with pytest.raises(SourceError, match='already a place called home'):
+        svc.create(dict(CABIN, name='home'))
+    with pytest.raises(SourceError, match='already the outside at Home'):
+        svc.update(cabin.id, {'series': 'out'})
+    assert svc.update(cabin.id, {'name': 'Cabin'}) is cabin                         # its own name isn't taken
+    before = svc.version()
+    st = svc.update(cabin.id, {'name': 'Lake'}).status()
+    assert st['name'] == 'Lake' and st['latitude'] == 44.1 and svc.version() != before
+    # a place without a series: in the units the temperatures here are recorded in
+    assert st['series'] is None and st['units'] == '°F'
+    # removed: gone and stopped, and its id isn't used again
+    ids = {home.id, cabin.id}
+    assert svc.remove(home.id) and home._stopped.is_set() and [p.id for p in svc.list()] == [cabin.id]
+    for _ in range(5):
+        p = svc.create(HOME)
+        assert p.id not in ids
+        ids.add(p.id)
+        svc.remove(p.id)
+    svc.remove(cabin.id)
+    assert not os.path.exists(svc.config_path) and svc.list() == []
+
+
+def test_most_places(fmod, tmp_path, monkeypatch):
+    from timeseries.station_source import SourceError
+    monkeypatch.setattr(fmod, 'MAX_PLACES', 2)
+    svc = places(fmod, tmp_path)
+    svc.create(HOME)
+    svc.create(CABIN)
+    with pytest.raises(SourceError, match='At most 2'):
+        svc.create(dict(CABIN, name='Third'))
+
+
+def test_the_first_versions_file_is_a_place(fmod, tmp_path):
+    """One place, its settings at the top level: read as one, with an id that
+    stays, and written the new way by its first change."""
+    svc = places(fmod, tmp_path)
+    with open(svc.config_path, 'w') as f:
+        json.dump({'series': 'out', 'latitude': 39.7123, 'longitude': -105.2, 'place': 'station'}, f)
+    [st] = svc.status()['places']
+    assert (st['id'], st['name'], st['latitude'], st['place'], st['series']) == ('first', 'Home', 39.7, 'station', 'out')
+    assert 'places' not in json.load(open(svc.config_path))
+    cabin = svc.create(CABIN)
+    assert [p.id for p in svc.list()] == ['first', cabin.id]
+    raw = json.load(open(svc.config_path))
+    assert [e['id'] for e in raw['places']] == ['first', cabin.id] and raw['places'][0]['latitude'] == 39.7123
+    svc.update('first', {'name': 'Farm'})
+    assert svc.config('first')['name'] == 'Farm' and svc.config('first')['series'] == 'out'
+
+
+def test_changed_by_hand(fmod, tmp_path):
+    svc = places(fmod, tmp_path)
+    home = svc.create(HOME)
+    with open(svc.config_path, 'w') as f:
+        json.dump({'places': [{'name': 'Barn', 'latitude': 1, 'longitude': 2}, 'junk', {'id': home.id, 'latitude': 'x'}]}, f)
+    barn, again = svc.list()
+    assert barn.id == 'place-1' and barn.config()['name'] == 'Barn' and again is home
+    assert not again.status()['configured'] and again.status()['state'] == 'off'
+    assert again.poll_once() is None
 
 
 def test_station_without_a_place(fmod, tmp_path):
     from timeseries.station_source import SourceError
-    svc = service(fmod, tmp_path)
+    svc = places(fmod, tmp_path)
     with pytest.raises(SourceError, match='doesn’t say where'):
-        svc.update({'series': 'out', 'from_station': True})
+        svc.create({'name': 'Home', 'series': 'out', 'from_station': True})
 
 
 def test_broken_config_is_kept(fmod, tmp_path):
     from timeseries.station_source import SourceError
-    svc = service(fmod, tmp_path)
+    svc = places(fmod, tmp_path)
+    home = svc.create(HOME)
     with open(svc.config_path, 'w') as f:
         f.write('{nope')
     assert 'isn’t valid JSON' in svc.status()['config_error']
-    with pytest.raises(SourceError) as e:
-        svc.update({'latitude': 1, 'longitude': 2})
-    assert e.value.status == 409 and open(svc.config_path).read() == '{nope'
+    assert svc.list() == [home] and not home._stopped.is_set()           # what's running goes on
+    for change in (lambda: svc.create(CABIN), lambda: svc.update(home.id, {'enabled': False}), lambda: svc.remove(home.id)):
+        with pytest.raises(SourceError) as e:
+            change()
+        assert e.value.status == 409
+    assert open(svc.config_path).read() == '{nope'
+
+
+def test_started_places_poll_and_stop(fmod, tmp_path, meteo):
+    """Started: one that's there, one added later, each on its own thread."""
+    import time
+    svc = places(fmod, tmp_path)
+    home = svc.create(HOME)
+    svc.start()
+    cabin = svc.create(CABIN)
+    until = time.time() + 10
+    while time.time() < until and not all(p.status()['state'] == 'ok' for p in (home, cabin)):
+        time.sleep(0.02)
+    assert home.status()['state'] == cabin.status()['state'] == 'ok'
+    assert {q['latitude'] for path, q, _ in meteo.requests if path == '/api/v1/forecast'} == {'39.7', '44.1'}
+    thread = cabin._thread
+    svc.remove(cabin.id)
+    thread.join(5)
+    assert not thread.is_alive() and home._thread.is_alive()
+    svc.stop()
+    home._thread.join(5)
+    assert not home._thread.is_alive()
 
 
 def test_poll_schedule(fmod, tmp_path, meteo):
     now = [NOW]
-    svc = service(fmod, tmp_path, clock=lambda: now[0])
-    svc.update({'series': 'out', 'latitude': LAT, 'longitude': LON})
+    all_ = places(fmod, tmp_path, clock=lambda: now[0])
+    svc = all_.create(HOME)
     paths = lambda: [p for p, _, _ in meteo.requests]          # noqa: E731
     delay = svc.poll_once()
     assert sorted(paths()) == ['/api/v1/forecast', '/ens/v1/ensemble', '/prev/v1/forecast']
@@ -344,15 +466,14 @@ def test_poll_schedule(fmod, tmp_path, meteo):
     svc.poll_once()
     assert sorted(paths()) == ['/api/v1/forecast', '/ens/v1/ensemble']
     meteo.requests.clear()
-    svc.update({'latitude': 47.0, 'longitude': -113.0})  # somewhere else: everything again
+    all_.update(svc.id, {'latitude': 47.0, 'longitude': -113.0})  # somewhere else: everything again
     svc.poll_once()
     assert sorted(paths()) == ['/api/v1/forecast', '/ens/v1/ensemble', '/prev/v1/forecast']
     assert meteo.requests[0][1]['latitude'] == '47.0'
 
 
 def test_poll_errors_wait_and_recover(fmod, tmp_path, meteo):
-    svc = service(fmod, tmp_path)
-    svc.update({'series': 'out', 'latitude': LAT, 'longitude': LON})
+    svc = places(fmod, tmp_path).create(HOME)
     meteo.fail.append((429, {'error': True, 'reason': 'slow down'}, {'Retry-After': '90'}))
     assert svc.poll_once() == 90
     st = svc.status()
@@ -368,8 +489,7 @@ def test_poll_errors_wait_and_recover(fmod, tmp_path, meteo):
 def test_no_outlook_until_it_knows_how_sure_it_is(fmod, tmp_path, meteo, monkeypatch):
     """The forecast lands before the ensemble and the check against the station:
     an answer in between would be sure of itself (and was kept for 5 minutes)."""
-    svc = service(fmod, tmp_path)
-    svc.update({'series': 'out', 'latitude': LAT, 'longitude': LON})
+    svc = places(fmod, tmp_path).create(HOME)
     seen = []
     for name in ('ensemble', 'previous_runs'):
         real = getattr(fmod.om, name)
@@ -379,15 +499,14 @@ def test_no_outlook_until_it_knows_how_sure_it_is(fmod, tmp_path, meteo, monkeyp
     assert [o for o, _ in seen] == [None, None] and before < seen[0][1] < seen[1][1] < svc.version
     assert svc.outlook('°F')['members'] and svc.outlook('°F')['verification']
     # the ensemble refused: the forecast alone, without runs
-    other = service(fmod, tmp_path)
+    other = places(fmod, tmp_path).list()[0]
     monkeypatch.setattr(fmod.om, 'ensemble', lambda *a, **k: (_ for _ in ()).throw(fmod.om.OpenMeteoError('server-error', 'no', retriable=True)))
     other.poll_once()
     assert other.outlook('°F')['center'] and other.outlook('°F')['members'] == []
 
 
 def test_outlook_carries_nbm_on_and_widens_the_runs(fmod, tmp_path, meteo):
-    svc = service(fmod, tmp_path)
-    svc.update({'series': 'out', 'latitude': LAT, 'longitude': LON})
+    svc = places(fmod, tmp_path).create(HOME)
     svc.poll_once()
     o = svc.outlook('°F')
     assert o['models'][:2] == ['ncep_nbm_conus', 'ensemble'] and o['series'] == 'out'
@@ -410,11 +529,60 @@ def test_outlook_carries_nbm_on_and_widens_the_runs(fmod, tmp_path, meteo):
     assert c['center'][0] == pytest.approx(truth_c(c['times'][0]))
 
 
+def test_without_a_station_its_own_past_is_the_outside(fmod, tmp_path, meteo):
+    svc = places(fmod, tmp_path, data={}).create(CABIN)
+    svc.poll_once()
+    path, q, _ = next(r for r in meteo.requests if r[0] == '/prev/v1/forecast')
+    assert q['models'] == 'ncep_nbm_conus' and q['latitude'] == '44.1'
+    o = svc.outlook('°F')
+    # hour by hour from before anything learned from needs, to the end of this one
+    times = [t for t, _ in o['past']]
+    assert times[0] <= NOW - (fmod.HISTORY_DAYS - 1) * DAY and NOW < times[-1] <= NOW + HOUR
+    assert all(b - a == HOUR for a, b in zip(times, times[1:]))
+    assert all(v == pytest.approx(truth_c(t) * 1.8 + 32) for t, v in o['past'])
+    # how far off: against what it said on the day
+    leads = {l['day']: l['rmse'] for l in o['verification']['leads']}
+    assert leads[0] == 0 and leads[4] == pytest.approx(2.0 * 1.8, abs=0.02)
+    st = svc.status()
+    assert st['units'] == '°F' and st['verification']['series'] is None and st['verification']['leads'][1]['rmse'] == 0.9
+    assert svc.outlook('°C')['past'][0][1] == pytest.approx(truth_c(times[0]))
+
+
+def test_the_past_covers_what_an_analysis_reads(fmod, wx):
+    assert fmod.HISTORY_DAYS >= wx.WARMUP_DAYS + wx.LEARN_DAYS[1] + 1
+
+
+def test_a_station_added_or_dropped_is_checked_first(fmod, tmp_path, meteo):
+    all_ = places(fmod, tmp_path)
+    svc = all_.create(CABIN)
+    svc.poll_once()
+    assert svc.outlook('°F')['past']
+    all_.update(svc.id, {'series': 'out'})
+    assert svc.outlook('°F') is None                     # not yet: how far off it is there isn't known
+    meteo.requests.clear()
+    svc.poll_once()
+    assert [p for p, _, _ in meteo.requests] == ['/prev/v1/forecast']
+    o = svc.outlook('°F')
+    assert o['past'] is None and o['series'] == 'out' and svc.status()['verification']['series'] == 'out'
+
+
+def test_where_nbm_doesnt_reach_ecmwf_leads(fmod, tmp_path, meteo):
+    svc = places(fmod, tmp_path, data={}).create({'name': 'London', 'latitude': 51.5, 'longitude': 0.1})
+    svc.poll_once()
+    assert svc.status()['state'] == 'ok' and svc.status()['forecast']['models'][0] == 'ecmwf_ifs025'
+    assert [q['models'] for p, q, _ in meteo.requests if p == '/prev/v1/forecast'] == ['ecmwf_ifs025']
+    o = svc.outlook('°C')
+    assert o['models'][0] == 'ecmwf_ifs025' and o['past']
+    for t, c in zip(o['times'], o['center']):            # as it comes, 3 °C warm: what a space there is fitted to is too
+        assert c == pytest.approx(truth_c(t) + 3)
+
+
 def test_outlook_without_nbm_uses_what_there_is(fmod, tmp_path):
-    svc = service(fmod, tmp_path)
+    svc = places(fmod, tmp_path).create(HOME)
     times = [NOW_H * HOUR + i * HOUR for i in range(48)]
     svc._forecast = {'fetched_at': NOW, 'times': times, 'models': {'gfs_seamless': [10.0] * 48}}
     svc._state['last_ok'] = NOW
+    svc._verify = {'computed_at': NOW, 'days': 60, 'series': 'out', 'model': 'gfs_seamless', 'leads': []}
     o = svc.outlook('°C')
     assert o['models'] == ['gfs_seamless'] and o['center'] == [10.0] * 48 and o['members'] == []
 
@@ -560,25 +728,38 @@ class World:
         self.data[sid] = [(t, v) for t, v in self.readings(space.truth, 0.08) if not gone[0] <= t < gone[1]]
 
 
-class FakeService:
-    def __init__(self, outlook=None, latitude=LAT, series='out'):
-        self._outlook, self.latitude, self.series = outlook, latitude, series
+class FakePlaces:
+    """[(settings, outlook)] in place of forecast.Places. One place, Home, by default."""
 
-    def config(self):
-        return {'latitude': self.latitude, 'longitude': None if self.latitude is None else LON,
-                'series': self.series, 'enabled': True, 'place': 'typed'}
+    def __init__(self, outlook=None, latitude=LAT, series='out', more=()):
+        self._all = [(dict(id='first', name='Home', latitude=latitude, longitude=None if latitude is None else LON,
+                           series=series, enabled=True, place='typed'), outlook), *more]
 
-    def outlook(self, units, now=None):
-        return self._outlook
+    def configs(self):
+        return [c for c, _ in self._all]
+
+    def config_error(self):
+        return None
+
+    def version(self):
+        return 1
+
+    def get(self, pid):
+        out = next(o for c, o in self._all if c['id'] == pid)
+        return type('P', (), {'outlook': staticmethod(lambda units, now=None: out)})
+
+
+def elsewhere(name, outlook, series=None, enabled=True):
+    return dict(id=name.lower(), name=name, latitude=44.1, longitude=-121.3, series=series, enabled=enabled, place='typed'), outlook
 
 
 FREEZE = [{'op': 'below', 'value': 32.0, 'name': 'Closet freezing'}]
 
 
-def ask(an, fmod, world, sid, params=None, outlook=True, svc=None, alerts=()):
-    fmod.set_forecast(svc or FakeService(world.outlook() if outlook else None))
+def ask(an, fmod, world, sid, params=None, outlook=True, svc=None, alerts=(), others=()):
+    fmod.set_places(svc or FakePlaces(world.outlook() if outlook else None))
     meta = next(m for m in world.metas if m['id'] == sid)
-    ctx = an.Context(Series(world.data), sid, meta, now=NOW, all_series=lambda: world.metas, alerts=list(alerts))
+    ctx = an.Context(Series(world.data), sid, meta, now=NOW, all_series=lambda: world.metas, alerts=list(alerts), others=list(others))
     return an.analyze(ctx, 'weather', params)
 
 
@@ -637,7 +818,7 @@ def test_a_cold_snap_crosses_freezing(an, fmod):
 def test_without_the_runs_it_claims_no_chance(an, fmod):
     w = World()
     w.space('closet', 0.6, 12.0, 30.0)
-    r = ask(an, fmod, w, 'closet', alerts=FREEZE, svc=FakeService(dict(w.outlook(), members=[])))
+    r = ask(an, fmod, w, 'closet', alerts=FREEZE, svc=FakePlaces(dict(w.outlook(), members=[])))
     assert words(r['headline']).startswith('Lowest ') and 'chance' not in words(r['headline']) and r['tone'] == 'info'
     assert [s['label'] for s in r['stats']] == ['Now', 'Lowest, next 7 days', 'Highest, next 7 days', 'Model fit']
     assert r['chart']['band'] == [] and r['data']['alerts'][0]['chance'] is None
@@ -656,7 +837,7 @@ def test_no_alert_just_a_forecast(an, fmod):
     w = World()
     w.space('closet', 0.6, 12.0, 30.0)
     r = ask(an, fmod, w, 'closet', {'window': '14', 'below': 50})       # an old setting: ignored
-    assert [f['name'] for f in r['fields']] == ['window'] and 'below' not in r['params']
+    assert [f['name'] for f in r['fields']] == ['place', 'window'] and 'below' not in r['params']
     assert r['chart']['levels'] == [] and r['tone'] == 'info'
     assert words(r['headline']).startswith('Lowest ') and 'chance' not in words(r['headline'])
     assert [s['label'] for s in r['stats']] == ['Now', 'Lowest, next 7 days', 'Highest, next 7 days', 'Model fit']
@@ -701,7 +882,7 @@ def test_a_space_inside_another_from_the_outside(an, fmod):
     shop = w.space('shop', 0.8, 6.0, 10.0)
     closet = w.space('closet', 0.7, 20.0, 8.0, follows=shop)
     r = ask(an, fmod, w, 'closet', {'via': 'shop'})                  # a setting it no longer has: ignored
-    assert 'via' not in r['params'] and [f['name'] for f in r['fields']] == ['window']
+    assert 'via' not in r['params'] and [f['name'] for f in r['fields']] == ['place', 'window']
     for ahead in (24, 72, 120):
         t = (NOW_H + ahead) * HOUR + 1800
         t, v = near(r, t)
@@ -759,7 +940,7 @@ def test_away_there_is_no_forecast(an, fmod):
     assert words(r['headline']) == 'No readings since #'
     since = r['headline'][1]['time']
     assert NOW - 51 * HOUR < since < NOW - 49 * HOUR
-    assert 'where the weather station is' in words(r['notes'][0])
+    assert 'the forecast is for Home' in words(r['notes'][0])
     # a few hours' silence (a radio hiccup) still forecasts
     w = World()
     closet = w.space('closet', 0.6, 12.0, 30.0)
@@ -872,12 +1053,10 @@ def test_returns_and_back(wx):
 def test_waits_and_refusals(an, fmod):
     w = World(days=10)
     w.space('closet', 0.6, 12.0, 30.0)
-    with pytest.raises(an.AnalysisError, match='Set up the weather forecast first'):
-        ask(an, fmod, w, 'closet', svc=FakeService(latitude=None))
-    with pytest.raises(an.AnalysisError, match='outdoor temperature'):
-        ask(an, fmod, w, 'closet', svc=FakeService(series=None))
-    with pytest.raises(an.AnalysisError, match='is gone'):
-        ask(an, fmod, w, 'closet', svc=FakeService(series='nope'))
+    with pytest.raises(an.AnalysisError, match='Add a place'):
+        ask(an, fmod, w, 'closet', svc=FakePlaces(latitude=None))
+    with pytest.raises(an.AnalysisError, match='outdoor temperature at Home is gone'):
+        ask(an, fmod, w, 'closet', svc=FakePlaces(series='nope'))
     r = ask(an, fmod, w, 'closet', outlook=False)
     assert r['state'] == 'waiting' and words(r['headline']) == 'Waiting for the first weather forecast'
     w.data['closet'] = w.data['closet'][-72:]                     # three days of readings
@@ -886,6 +1065,117 @@ def test_waits_and_refusals(an, fmod):
     w.metas.append({'id': 'volts', 'name': 'Volts', 'units': 'V'})
     with pytest.raises(an.AnalysisError, match='needs a temperature'):
         ask(an, fmod, w, 'volts')
+
+
+# ------------------------------------------------------------------ at which place
+def past_of(world, off=0.0):
+    """The world's outside as a model's own past, hour by hour to the end of this one."""
+    return [(h * HOUR, g_out(h, world.snap) + off) for h in range(world.h0, NOW_H + 2)]
+
+
+def test_a_place_without_a_station(an, fmod):
+    """No thermometer outdoors: learned from the weather model's own past there,
+    which runs 5 °F warm, as its forecast does, so it doesn't matter."""
+    w = World(days=160)
+    closet = w.space('closet', 0.6, 12.0, 30.0)
+    del w.data['out']
+    o = dict(w.outlook(), series=None, past=past_of(w, 5.0))
+    o['center'] = [c + 5 for c in o['center']]
+    o['members'] = [[v + 5 for v in m] for m in o['members']]
+    o['verification'] = {'days': 60, 'leads': [{'day': d, 'n': 1, 'bias': 0, 'rmse': 0.5 * d} for d in range(8)]}
+    r = ask(an, fmod, w, 'closet', svc=FakePlaces(o, series=None))
+    assert r['state'] == 'ok' and r['data']['outside_series'] is None and r['data']['place'] == 'first'
+    for ahead in (24, 72, 120):
+        t, v = near(r, (NOW_H + ahead) * HOUR + 1800)
+        assert v == pytest.approx(w.truth_at(closet, t), abs=0.4), ahead
+    note = words(r['notes'][0])
+    assert 'for Home' in note and 'no thermometer outdoors there' in note
+    assert 'off by ±0.5 °F a day ahead and ±3.5 °F a week ahead, against what it said on the day itself (the last 60 days)' in note
+    # a hole in that past isn't bridged as if it were an hour
+    o['past'] = [p for p in o['past'] if not NOW - 200 * HOUR < p[0] < NOW - 180 * HOUR]
+    r = ask(an, fmod, w, 'closet', svc=FakePlaces(o, series=None))
+    assert any('none from outside' in words(n) for n in r['notes'])
+    r = ask(an, fmod, w, 'closet', svc=FakePlaces(dict(o, past=[]), series=None))
+    assert r['state'] == 'waiting' and words(r['headline']) == 'No past temperatures for Home yet'
+
+
+def test_the_place_is_the_one_picked(an, fmod):
+    """Two places with different weather: the space is fitted to, and forecast
+    from, the one it's at, and the answer says which."""
+    w = World()
+    closet = w.space('closet', 0.6, 12.0, 30.0)
+    wrong = dict(w.outlook(), past=[(h * HOUR, 60.0 + 10 * math.sin(h / 5)) for h in range(w.h0, NOW_H + 2)], series=None)
+    svc = FakePlaces(w.outlook(), more=[elsewhere('Cabin', wrong)])
+    r = ask(an, fmod, w, 'closet', {'place': 'first'}, svc=svc)
+    assert r['data']['place'] == 'first' and words(r['summary']).endswith(' · Home') and 'for Home' in words(r['notes'][0])
+    t, v = near(r, (NOW_H + 72) * HOUR + 1800)
+    assert v == pytest.approx(w.truth_at(closet, t), abs=0.4)
+    place = r['fields'][0]
+    assert [(o['value'], o['label']) for o in place['options']] == [('first', 'Home'), ('cabin', 'Cabin')] and place['keep']
+    try:
+        other = ask(an, fmod, w, 'closet', {'place': 'cabin'}, svc=svc)
+    except an.AnalysisError:
+        other = {}
+    assert other.get('state') != 'ok' or other['data']['model']['rmse'] > 5 * r['data']['model']['rmse']
+    # just one place: nothing to tell apart
+    assert 'Home' not in words(ask(an, fmod, w, 'closet')['summary'])
+
+
+def test_a_place_that_was_removed_is_refused(an, fmod):
+    w = World()
+    w.space('closet', 0.6, 12.0, 30.0)
+    with pytest.raises(an.AnalysisError, match='has been removed') as e:
+        ask(an, fmod, w, 'closet', {'place': 'gone'})
+    # with what else there is, to pick from
+    assert e.value.field == 'place' and [f['name'] for f in e.value.fields] == ['place', 'window']
+    svc = FakePlaces(w.outlook(), more=[elsewhere('Cabin', None, enabled=False)])
+    r = ask(an, fmod, w, 'closet', {'place': 'cabin'}, svc=svc)
+    assert r['state'] == 'waiting' and words(r['headline']) == 'The forecast for Cabin is paused'
+
+
+def test_the_outside_of_a_place_is_at_that_place(an, fmod):
+    w = World(days=10)
+    w.data['cabin_out'], cold = [(t, v - 20) for t, v in w.data['out']], w.outlook()
+    w.metas.append({'id': 'cabin_out', 'name': 'Cabin Outdoor', 'units': '°F'})
+    cold['center'] = [c - 20 for c in cold['center']]
+    svc = FakePlaces(w.outlook(), more=[elsewhere('Cabin', cold, series='cabin_out')])
+    r = ask(an, fmod, w, 'cabin_out', {'place': 'first'}, svc=svc)
+    assert r['data']['place'] == 'cabin' and r['fields'] == [] and words(r['summary']).endswith(' · Cabin')
+    h = int(near(r, (NOW_H + 30) * HOUR + 1800)[0] // HOUR)
+    assert forecast_at(r, h * HOUR + 1800) == pytest.approx((g_out(h) + g_out(h + 1)) / 2 - 20, abs=0.01)
+
+
+def test_the_place_suggested(an, fmod):
+    """Where another sensor of the same site was said to be; a site is a radio
+    gateway, or one weather station (a service's stations can be anywhere)."""
+    w = World()
+    for sid, gateway, node_id in (('closet', 'pi', 'r1'), ('shop', 'pi', 'r2'), ('lake', 'lake-pi', 'r1'),
+                                  ('cabin_out', 'ambient-weather', 'MAC2'), ('cabin_in', 'ambient-weather', 'MAC2'), ('home_in', 'ambient-weather', 'MAC1')):
+        w.data[sid] = w.data['out']
+        w.metas.append({'id': sid, 'name': sid, 'units': '°F', 'gateway': gateway, 'node_id': node_id})
+    w.metas[0].update(gateway='ambient-weather', node_id='MAC1')                       # 'out', Home's
+    svc = FakePlaces(w.outlook(), more=[elsewhere('Cabin', w.outlook(), series='cabin_out'), elsewhere('Lake', dict(w.outlook(), past=past_of(w)))])
+
+    def suggested(sid, *others):
+        r = ask(an, fmod, w, sid, svc=svc, others=[{'series_id': s, 'params': p} for s, p in others])
+        assert r['params']['place'] == r['fields'][0]['default'] == r['data']['place']
+        return r['params']['place']
+    assert suggested('closet') == 'first'                                             # nothing to go on: the first
+    assert suggested('closet', ('shop', {'place': 'cabin'})) == 'cabin'
+    assert suggested('closet', ('shop', {'place': 'cabin'}), ('shop', {'place': 'lake'})) == 'lake'      # the last
+    assert suggested('closet', ('lake', {'place': 'lake'}), ('shop', {}), ('shop', {'place': 'gone'})) == 'first'
+    assert suggested('cabin_in') == 'cabin' and suggested('home_in') == 'first'       # its station's outdoors is there
+    assert suggested('home_in', ('cabin_in', {'place': 'lake'})) == 'first'           # the same service, another station
+
+
+def test_kept_settings(an):
+    f = an.Field('at', 'At', default='a', options=[{'value': 'a', 'label': 'A'}], keep=True)
+    assert an.clean_params([f], {}) == {'at': 'a'} and f.to_dict()['keep'] is True
+    with pytest.raises(an.AnalysisError, match='that choice is gone') as e:
+        an.clean_params([f], {'at': 'z'})
+    assert e.value.field == 'at'
+    loose = an.Field('at', 'At', default='a', options=[{'value': 'a', 'label': 'A'}])
+    assert an.clean_params([loose], {'at': 'z'}) == {'at': 'a'} and 'keep' not in loose.to_dict()
 
 
 def test_threshold_text(wx):
@@ -899,24 +1189,58 @@ def routes_env(fmod, timeseries_env, tmp_path):
     client, db = timeseries_env
     reg = sources.SourceRegistry(lambda: db, directory=str(tmp_path / 'sources')).load()
     sources.set_registry(reg)
-    svc = service(fmod, tmp_path)
-    fmod.set_forecast(svc)
+    svc = places(fmod, tmp_path)
+    fmod.set_places(svc)
     yield client, svc
     sources.set_registry(None)
 
 
-def test_routes(routes_env):
+def test_routes(routes_env, meteo):
     client, svc = routes_env
-    st = client.get('/api/forecast').get_json()
-    assert not st['configured'] and st['candidates'][0]['id'] == 'out'
-    assert client.get('/api/sources').get_json()['forecast']['configured'] is False
-    r = client.put('/api/forecast', json={'latitude': 95, 'longitude': 0})
+    st = client.get('/api/places').get_json()
+    assert st['places'] == [] and st['candidates'][0]['id'] == 'out'
+    assert client.get('/api/sources').get_json()['forecasts']['places'] == []
+    r = client.post('/api/places', json=dict(HOME, latitude=95))
     assert r.status_code == 400 and 'between' in r.get_json()['error']
-    r = client.put('/api/forecast', data='nope', content_type='application/json')
+    r = client.post('/api/places', data='nope', content_type='application/json')
     assert r.status_code == 400
-    r = client.put('/api/forecast', json={'latitude': LAT, 'longitude': LON, 'series': 'out'})
-    assert r.status_code == 200 and r.get_json()['configured'] and r.get_json()['series'] == 'out'
-    r = client.put('/api/forecast', json={'enabled': False}, headers={'Sec-Fetch-Site': 'cross-site'})
-    assert r.status_code == 403 and svc.config()['enabled']
-    r = client.delete('/api/forecast')
-    assert r.status_code == 200 and r.get_json()['configured'] is False
+    r = client.post('/api/places', json=HOME)
+    home = r.get_json()
+    assert r.status_code == 201 and home['configured'] and home['series'] == 'out'
+    cabin = client.post('/api/places', json=CABIN).get_json()
+    assert [p['name'] for p in client.get('/api/sources').get_json()['forecasts']['places']] == ['Home', 'Cabin']
+    url = f'/api/places/{cabin["id"]}'
+    r = client.put(url, json={'enabled': False}, headers={'Sec-Fetch-Site': 'cross-site'})
+    assert r.status_code == 403 and svc.config(cabin['id'])['enabled']
+    r = client.put(url, json={'name': 'Lake'})
+    assert r.status_code == 200 and r.get_json()['name'] == 'Lake'
+    assert client.put(url, json={'name': 'Home'}).status_code == 400
+    assert client.delete(url).status_code == 200 and client.delete(url).status_code == 404
+    assert client.put(url, json={'enabled': True}).status_code == 404
+    r = client.get('/api/places/search?q=golden').get_json()
+    assert r['results'][0] == {'name': 'Golden', 'region': 'Colorado', 'country': 'United States', 'latitude': 39.8, 'longitude': -105.2}
+    assert client.get('/api/places/search?q=x').status_code == 400
+    meteo.fail.append((503, b'', {}))
+    r = client.get('/api/places/search?q=golden')
+    assert r.status_code == 502 and 'Open-Meteo' in r.get_json()['error']
+
+
+def test_routes_ask_about_a_place(routes_env, an, monkeypatch):
+    """What the page sends: `others` reach the analysis (and are part of the
+    question), a removed place comes back with the fields to pick another."""
+    from timeseries import analysis_routes
+    client, svc = routes_env
+    db = analysis_routes._ts.timeseries_db
+    db.register_external_timeseries('out', 'Station Outdoor Temperature', '°F', gateway='ambient-weather', node='Station', node_id='m1')
+    db.register_external_timeseries('closet_t', 'Closet Temperature', '°F', gateway='pi', node='Closet', node_id='r1')
+    db.register_external_timeseries('shop_t', 'Shop Temperature', '°F', gateway='pi', node='Shop', node_id='r2')
+    home, cabin = svc.create(HOME), svc.create(CABIN)
+    analysis_routes.invalidate()
+    ask_ = lambda **item: client.post('/api/timeseries/analyze', json={'items': [dict({'type': 'weather', 'series_id': 'closet_t'}, **item)]}).get_json()['results'][0]  # noqa: E731
+    assert ask_()['params']['place'] == home.id and ask_()['state'] == 'waiting'
+    assert ask_(others=[{'series_id': 'shop_t', 'params': {'place': cabin.id}}, 'junk', {'series_id': 3}])['params']['place'] == cabin.id
+    assert ask_(others='junk')['params']['place'] == home.id
+    client.delete(f'/api/places/{cabin.id}')
+    r = ask_(params={'place': cabin.id})
+    assert 'removed' in r['error'] and r['field'] == 'place' and [o['label'] for o in r['fields'][0]['options']] == ['Home']
+    assert ask_()['params']['place'] == home.id

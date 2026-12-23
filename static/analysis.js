@@ -18,6 +18,11 @@
  *    quarter of the chart), with
  *    a dot where it reaches one of the series' alerts (an analysis has no
  *    thresholds of its own: the server hands it the series' alert rules).
+ *  - A setting that must be right (`keep`: which place a sensor is at) is
+ *    always saved, a default too, since defaults move: refresh() writes the
+ *    answer's into an analysis saved without one. A kind's `suggests` names
+ *    the settings whose default takes after its other analyses (sent along
+ *    as `others`). A choice of one isn't shown.
  *
  * charts.js owns the charts: it calls init(host) with what this needs of them,
  * and loads after this file.
@@ -45,7 +50,7 @@
     // this (or a tenth of the range) past the chart's end.
     const FORECAST_SLACK_S = 3 * 3600;
 
-    let types = [];                   // [{type, label, icon, description, units, units_help}]
+    let types = [];                   // [{type, label, icon, description, units, units_help, suggests}]
     let host = null;
     let results = {};                 // key(item) -> result or {error}
     let askedAt = 0;
@@ -174,7 +179,22 @@
         return JSON.stringify([a.type, a.seriesId, Object.keys(p).sort().map(k => [k, p[k]])]);
     }
 
-    const toItem = (a) => ({ type: a.type, series_id: a.seriesId, params: a.params || {} });
+    /** What's asked of the server. A setting left for it to suggest comes with
+     *  the kind's other analyses on the charts, which the suggestion follows. */
+    function toItem(a) {
+        const params = a.params || {};
+        const item = { type: a.type, series_id: a.seriesId, params };
+        if ((infoOf(a.type).suggests || []).some(name => params[name] === undefined)) {
+            item.others = everyAnalysis().filter(b => b.type === a.type && b.id !== a.id && b.params)
+                .map(b => ({ series_id: b.seriesId, params: b.params }));
+        }
+        return item;
+    }
+
+    const everyAnalysis = () => host.configs().flatMap(config => analysesOf(config));
+
+    /** How many of the charts' analyses have setting `name` at `value`. */
+    const using = (name, value) => (host ? everyAnalysis().filter(a => (a.params || {})[name] === value).length : 0);
 
     async function ask(items) {
         const out = [];
@@ -187,6 +207,9 @@
     // --------------------------------------------------- what it's set to
     /** A setting's value: as saved, else its default. */
     const valueOf = (a, f) => ((a.params || {})[f.name] !== undefined ? a.params[f.name] : f.default);
+    const offers = (f, v) => (f.options || []).some(o => o.value === v);
+    /** Whether a setting is a choice at all: one option isn't (one place). */
+    const isChoice = (f) => f.kind === 'number' || (f.options || []).length > 1;
 
     /** A setting in words ("Learn from: The last 30 days", "Empty at 3000 mV"),
      *  or short, to tell two apart ("30 days", "warn below 38 °F"). */
@@ -201,6 +224,7 @@
             const s = `${f.label} ${n}${f.unit ? ` ${f.unit}` : ''}`;
             return short ? s.charAt(0).toLowerCase() + s.slice(1) : s;
         }
+        if (!isChoice(f)) return '';
         const options = f.options || [];
         const o = options.find(x => x.value === v) || options.find(x => x.value === f.default);
         if (!o) return '';
@@ -228,8 +252,11 @@
     }
 
     // --------------------------------------------------------- on the charts
-    /** Fetch the charts' answers if they're missing or `force`d or old. */
-    async function refresh({ force = false } = {}) {
+    /** Fetch the charts' answers if they're missing or `force`d or old
+     *  (`again`: a retry of its own for one that was still waiting). */
+    async function refresh({ force = false, again = false } = {}) {
+        if (!host) return;
+        if (force && !again) waited = 0;
         const items = new Map();
         host.configs().forEach(config => analysesOf(config).forEach(a => items.set(key(a), a)));
         if (!items.size) return;
@@ -243,6 +270,19 @@
         } catch (e) {
             return; // the last answers stay; the next Live tick past REFRESH_MS asks again
         }
+        // a setting that must be right is saved as answered, so it can't move with its default
+        let pinned = false;
+        keys.forEach((k, i) => {
+            const keep = (answers[i].fields || []).filter(f => f.keep && answers[i].params && answers[i].params[f.name] !== undefined);
+            if (!keep.length) return;
+            everyAnalysis().filter(a => key(a) === k).forEach(a => keep.forEach(f => {
+                if ((a.params || {})[f.name] !== undefined) return;
+                a.params = Object.assign({}, a.params, { [f.name]: answers[i].params[f.name] });
+                keys[i] = key(a);
+                pinned = true;
+            }));
+        });
+        if (pinned) host.save();
         // only what the charts still have, including one saved while this was away
         const next = {};
         host.configs().forEach(config => analysesOf(config).forEach(a => { next[key(a)] = results[key(a)]; }));
@@ -255,7 +295,7 @@
         });
         if (dlg && dlg.view === 'list') renderList();
         // right after a restart the forecast is a few seconds away
-        if (answers.some(r => r.state === 'waiting') && waited++ < WAIT_TRIES) setTimeout(() => refresh({ force: true }), WAIT_MS);
+        if (answers.some(r => r.state === 'waiting') && waited++ < WAIT_TRIES) setTimeout(() => refresh({ force: true, again: true }), WAIT_MS);
     }
 
     function toneIcon(result) {
@@ -529,11 +569,11 @@
         request(0);
     }
 
-    function request(delay) {
+    function request(delay, tries = 0) {
         clearTimeout(timer);
         const mine = ++seq;
         const e = dlg.edit;
-        $('analysis-result').classList.add('is-loading');
+        if (!tries) $('analysis-result').classList.add('is-loading');
         timer = setTimeout(async () => {
             const k = key(e);
             let answer;
@@ -550,6 +590,8 @@
             }
             renderForm();
             renderResult();
+            // a place just added: its forecast is a few seconds away
+            if (answer.state === 'waiting' && tries < WAIT_TRIES) request(WAIT_MS, tries + 1);
         }, delay);
     }
 
@@ -557,7 +599,7 @@
         const sel = h('select.select', { 'aria-label': label });
         const groups = {};
         options.forEach(o => {
-            const opt = h('option', { value: o.value, text: o.dates ? `${o.label} (${dates(o.dates)})` : o.label });
+            const opt = h('option', { value: o.value, disabled: !!o.disabled, text: o.dates ? `${o.label} (${dates(o.dates)})` : o.label });
             if (!o.group) { sel.appendChild(opt); return; }
             if (!groups[o.group]) { groups[o.group] = h('optgroup', { label: o.group }); sel.appendChild(groups[o.group]); }
             groups[o.group].appendChild(opt);
@@ -588,7 +630,10 @@
         const series = suited(config);
         const units = (host.meta(e.seriesId) || {}).units;
         const kinds = types.filter(t => accepts(t, units));
-        const fields = e.result ? e.result.fields : [];
+        // refused with the settings on offer: another can be picked
+        const refusal = !!e.error && e.errorKey === key(e) && e.error.fields;
+        const fields = ((refusal && refusal.length ? refusal : e.result && e.result.fields) || [])
+            .filter(f => isChoice(f) || (f.keep && e.params[f.name] !== undefined && !offers(f, e.params[f.name])));
         const form = $('analysis-form');
         const sig = JSON.stringify([e.n, series, e.seriesId, kinds.map(k => k.type), e.type, fields]);
         const changed = () => {
@@ -617,11 +662,11 @@
         C.clear($('analysis-chip')).appendChild(icon(info.icon));
         fields.filter(f => f.kind === 'number').forEach(f => {
             const input = form.querySelector(`[data-field="${f.name}"] input`);
-            const auto = (e.result.placeholders || {})[f.name];
+            const auto = ((e.result || {}).placeholders || {})[f.name];
             if (input) input.placeholder = auto !== undefined ? auto : f.placeholder || '';
         });
         const refused = !!e.error && e.errorKey === key(e);
-        form.querySelectorAll('.input').forEach(el => {
+        form.querySelectorAll('.input, .select').forEach(el => {
             el.classList.toggle('is-invalid', refused && e.error.field === el.closest('.field').dataset.field);
         });
         $('analysis-save').textContent = e.id ? 'Save' : 'Add to chart';
@@ -632,7 +677,7 @@
     function control(f) {
         const e = dlg.edit;
         const change = (v, delay) => {
-            if (v === '' || v == null || v === f.default) delete e.params[f.name];
+            if (v === '' || v == null || (v === f.default && !f.keep)) delete e.params[f.name];
             else e.params[f.name] = v;
             request(delay);
         };
@@ -642,10 +687,13 @@
             input.addEventListener('input', () => change(input.value === '' ? '' : parseFloat(input.value), ASK_DELAY_MS));
             return h('div.field-inline', input, f.unit ? h('span.subtle', { text: f.unit }) : null);
         }
-        // a saved choice that's no longer offered reads as the default, as on the server
+        // a saved choice that's no longer offered reads as the default, as on
+        // the server; one that must be right has to be picked again
         const saved = e.params[f.name];
-        const value = f.options.some(o => o.value === saved) ? saved : f.default;
-        return select(f.options, value, f.label, v => change(v, 0));
+        if (f.keep && saved !== undefined && !offers(f, saved)) {
+            return select([{ value: '', label: 'Choose…', disabled: true }, ...f.options], '', f.label, v => change(v, 0));
+        }
+        return select(f.options, offers(f, saved) ? saved : f.default, f.label, v => change(v, 0));
     }
 
     function renderResult() {
@@ -768,15 +816,17 @@
     }
 
     /** Settings worth saving: those that differ from the defaults and are still
-     *  offered (`r`: the answer to them), as the server reads them anyway. */
+     *  offered (`r`: the answer to them), as the server reads them anyway, and
+     *  the ones that must be right (`keep`), as answered. */
     function cleanParams(params, r) {
         const out = Object.assign({}, params);
         if (!r) return out;
         const fields = r.fields || [];
         Object.keys(out).forEach(k => {
             const f = fields.find(x => x.name === k);
-            if (!f || out[k] === f.default || (f.kind !== 'number' && !(f.options || []).some(o => o.value === out[k]))) delete out[k];
+            if (!f || out[k] === f.default || (f.kind !== 'number' && !offers(f, out[k]))) delete out[k];
         });
+        fields.filter(f => f.keep).forEach(f => { out[f.name] = (r.params || {})[f.name]; });
         return out;
     }
 
@@ -835,7 +885,7 @@
     }
 
     window.Analysis = {
-        init, open, refresh, syncStrip, forecastTraces, hasForecasts,
+        init, open, refresh, syncStrip, forecastTraces, hasForecasts, using,
         canAnalyze: (config) => suited(config).length > 0 || analysesOf(config).length > 0,
         text, // tests
         _state: () => dlg,

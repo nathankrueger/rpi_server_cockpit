@@ -38,6 +38,44 @@ def test_overview(api):
     assert o['job'] is None and o['backup'] is None
 
 
+def test_two_gateways_pushing_one_node(api):
+    """Two sensors with one name, on gateways in different places: the node says so."""
+    from timeseries import gateways
+    gateways.forget()
+    client, _ = api
+    push = lambda gateway, value: client.post('/api/timeseries/ingest', json={  # noqa: E731
+        'gateway': gateway, 'datapoints': [{'id': 'shop_bme280_temperature', 'name': 'Shop Temperature', 'units': '°F', 'value': value,
+                                            'tags': ['Shop', 'env', 'lora'], 'node': 'Shop', 'node_id': 'r1'}]})
+    shop = lambda: next(n for n in client.get('/api/data/overview').get_json()['nodes'] if n['name'] == 'Shop')  # noqa: E731
+    assert push('home', 50).status_code == 200
+    assert push('home', 50).status_code == 200 and shop()['gateways'] == []
+    push('cabin', 20)
+    assert shop()['gateways'] == []             # it may have moved there
+    push('home', 50)
+    assert shop()['gateways'] == ['cabin', 'home']
+    gateways.forget()
+
+
+def test_gateway_turns(timeseries_pkg):
+    from timeseries import gateways as g
+    g.forget()
+    for i in range(10):                         # a move: never back
+        g.note('a', 'one' if i < 5 else 'two', now=i * 60)
+    assert g.shared(['a'], now=600) == []
+    for i in range(6):                          # taking turns
+        g.note('b', ('one', 'two')[i % 2], now=i * 60)
+    assert g.shared(['a', 'b'], now=300) == ['one', 'two'] and g.shared(['a'], now=300) == []
+    assert g.shared(['b'], now=300 + g.WINDOW_S + 1) == []      # long over
+    g.note('c', 'one', now=0)
+    g.note('c', 'two', now=60)
+    g.note('c', 'one', now=60 + 2 * g.WINDOW_S)                 # moved back another day
+    assert g.shared(['c'], now=60 + 2 * g.WINDOW_S) == []
+    g.note('d', None, now=0)
+    g.note('d', '', now=0)
+    assert g.shared(['d', 'nope'], now=0) == []
+    g.forget()
+
+
 def test_rename_plan_then_merge_end_to_end(api):
     client, db = api
     add_node(db, 'ab01-4', 20)

@@ -7,7 +7,10 @@ Real charts.html in headless Chromium. The battery answers are the real ones
 served from a table, so the page is tested against what the server sends. A
 second, made-up analysis of any series ("Trend") checks that nothing here
 knows the battery by name, and a third ("Drift") has a forecast that starts
-after the chart's last fetch and reaches one of the series' alerts.
+after the chart's last fetch and reaches one of the series' alerts. A stateful
+stand-in for places (`window.__places`) checks a setting that must be right:
+hidden while there's one, saved even as the default, suggested by the others,
+asked again once it's gone.
 """
 import json
 import shutil
@@ -45,6 +48,18 @@ STUB = r"""
   const reply = (body, status) => Promise.resolve({ok: !status, status: status || 200, statusText: 'x',
     json: () => Promise.resolve(JSON.parse(JSON.stringify(body))), text: () => Promise.resolve(JSON.stringify(body))});
   const answer = (item) => {
+    if (item.type === 'weather' && WEATHER && window.__places) {
+      // as the server: a place that must be right, its default taking after the others'
+      const P = window.__places;
+      const near = (item.others || []).map(o => o.params.place).filter(v => P.some(o => o.value === v)).pop();
+      const fields = [{name: 'place', label: 'Weather at', kind: 'select', keep: true, default: near || P[0].value, options: P},
+        ...WEATHER.fields.filter(f => f.name !== 'place')];
+      const place = item.params.place || fields[0].default;
+      const at = P.find(o => o.value === place);
+      if (!at) return {error: 'The place this was for has been removed. Pick where the sensor is.', field: 'place', fields};
+      return Object.assign({}, WEATHER, {series_id: item.series_id, fields, params: Object.assign({window: null}, item.params, {place}),
+        headline: ['Lowest 40 °F at ' + at.label], summary: ['Low 40 °F · ' + at.label]});
+    }
     if (item.type === 'weather' && WEATHER) return Object.assign({}, WEATHER, {series_id: item.series_id});
     if (item.type === 'trend') return {state: 'ok', tone: 'info', type: 'trend', label: 'Trend', icon: 'trend-up', headline: ['Steady at 50'],
       summary: ['steady'], stats: [], notes: [], chart: {}, params: {}, series_id: item.series_id, series_name: 'x', units: '°F',
@@ -440,7 +455,7 @@ def weather(timeseries_pkg):
     try:
         r = wask(an, fmod, w, 'closet', alerts=FREEZE)
     finally:
-        fmod.set_forecast(None)
+        fmod.set_places(None)
     # a door left open for hours, two or three days ago (as the fit would leave it out)
     r['chart']['left_out'] = [[t, v + 6] for t, v in r['chart']['history'][-60:-48]]
     r = _shift(r, round((time.time() - WNOW) / H) * H)
@@ -485,6 +500,91 @@ def test_predict_from_weather(tmp_path, answers, weather):
     r, info = weather
     test = f'const WX = {json.dumps(r)};\n' + WEATHER
     _assert_all(_run(page(tmp_path, answers, test, types=[info], weather=r), 1280, 1000))
+
+
+PLACES = r"""
+// saved before there were places to pick from
+check('one place: written into the analysis, so another place later can’t move it', saved()[0].params.place === 'first', saved());
+strip()[0].click();
+await wait(400);
+check('…and not a question', isOpen() && !row('place') && !!row('window'));
+$('analysis-cancel').click();
+await wait(100);
+
+__places.push({value: 'cabin', label: 'Cabin'});
+await Analysis.refresh({force: true});
+await wait(100);
+strip()[0].click();
+await wait(400);
+const at = () => row('place') && row('place').querySelector('select');
+check('two places: which one is a setting, as saved', shown(at()) && at().value === 'first' && /Weather at/.test(row('place').textContent)
+  && Array.from(at().options).map(o => o.text).join() === 'Home,Cabin');
+check('…and one that’s saved asks no advice', !__asked[__asked.length - 1].others, __asked[__asked.length - 1]);
+pick('place', 'cabin');
+await wait(300);
+check('picking the other asks again', says() === 'Lowest 40 °F at Cabin', says());
+$('analysis-save').click();
+await wait(300);
+check('saved', saved()[0].params.place === 'cabin' && /Cabin/.test(strip()[0].textContent), saved());
+
+// a new one, on another chart: starts where its neighbours are
+button('T').click();
+await wait(400);
+const last = __asked[__asked.length - 1];
+check('a new one sends the others’ places', last.series_id === 'shop_temp' && last.params.place === undefined
+  && JSON.stringify(last.others) === JSON.stringify([{series_id: 'closet_temp', params: {place: 'cabin'}}]), last);
+check('…and starts at the place that suggests', at().value === 'cabin');
+$('analysis-save').click();
+await wait(300);
+check('saved with it, though nobody picked it', saved(1)[0].params.place === 'cabin', saved(1));
+check('how many use a place', Analysis.using('place', 'cabin') === 2 && Analysis.using('place', 'first') === 0);
+
+// one chart, one series, two places: told apart by the place
+button('B').click();
+await wait(300);
+$('analysis-add').click();
+await wait(400);
+pick('series', 'closet_temp');
+await wait(400);
+pick('place', 'first');
+await wait(300);
+$('analysis-save').click();
+await wait(300);
+check('two of one series are told apart by the place', cards().length === 2 && /· Cabin$/.test(cards()[0].querySelector('.analysis-card-name').textContent)
+  && /· Home$/.test(cards()[1].querySelector('.analysis-card-name').textContent) && /^Weather at: Home/.test(cards()[1].querySelector('.analysis-card-sub').textContent),
+  cards().map(c => c.textContent));
+cards()[1].querySelector('[data-act="remove"]').click();
+await confirmIt();
+$('analysis-done').click();
+await wait(100);
+
+// the place goes: never swapped for the one that's left
+__places.pop();
+await Analysis.refresh({force: true});
+await wait(100);
+check('a removed place: its predictions say so, and stay as they were', /has been removed/.test(strip()[0].textContent) && saved()[0].params.place === 'cabin'
+  && !$('chart-plot-B').data.some(t => t.line && t.line.dash === 'dash'), strip()[0].textContent);
+strip()[0].click();
+await wait(400);
+check('…to pick again, the only one left too', shown(at()) && at().value === '' && at().selectedOptions[0].text === 'Choose…' && at().classList.contains('is-invalid')
+  && $('analysis-save').disabled && /Pick where the sensor is/.test($('analysis-error').textContent), at() && at().value);
+pick('place', 'first');
+await wait(300);
+check('picked: an answer again', says() === 'Lowest 40 °F at Home' && !shown($('analysis-error')) && !$('analysis-save').disabled, says());
+$('analysis-save').click();
+await wait(300);
+check('…and saved', saved()[0].params.place === 'first' && saved(1)[0].params.place === 'cabin', [saved(), saved(1)]);
+"""
+
+
+@needs_chromium
+@pytest.mark.parametrize('width', [1280, 600])
+def test_which_place_a_prediction_is_for(tmp_path, answers, weather, width):
+    r, info = weather
+    saved = [{'id': 'w', 'type': 'weather', 'seriesId': 'closet_temp', 'params': {}}]
+    p = page(tmp_path, answers, PLACES, saved=saved, types=[info], weather=r)
+    p.write_text(p.read_text().replace('window.__asked = [];', "window.__places = [{value: 'first', label: 'Home'}]; window.__asked = [];", 1))
+    _assert_all(_run(p, width, 1000))
 
 
 LIST = r"""

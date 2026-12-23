@@ -37,6 +37,12 @@ shape, so a new kind of analysis needs no route and no frontend:
 {dates: [t1, t2]} / {duration: seconds} / {durations: [s1, s2]}, which the browser writes out in the viewer's own
 time zone and locale (the server never formats a time).
 
+**A setting that must be right** (`Field(keep=True)`, a choice): saved with the
+analysis even when it's the default, since the default may change (which
+place a sensor is at), and one that's no longer offered is refused, never
+swapped for the default. An AnalysisError carries the `fields`, so the dialog
+can still offer the others.
+
 **Alerts**: an analysis has no thresholds of its own. `ctx.alerts` are the
 series' enabled above/below alert rules (Charts → Alerts), and one that
 forecasts says when, and how likely, its series reaches them.
@@ -52,11 +58,13 @@ DAY = 86400.0
 
 class AnalysisError(ValueError):
     """An analysis that can't be run as asked; the message is for people.
-    `field` names the setting it's about, if any."""
+    `field` names the setting it's about, if any; `fields` are the settings on
+    offer, once they're known."""
 
     def __init__(self, message: str, field: Optional[str] = None):
         super().__init__(message)
         self.field = field
+        self.fields: List[dict] = []
 
 
 @dataclass
@@ -71,6 +79,8 @@ class Field:
     unit: str = ''
     min: Optional[float] = None
     max: Optional[float] = None
+    keep: Optional[bool] = None             # select: saved even when it's the default, refused when no longer offered
+    gone: str = ''                          # keep: what to say then
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if v not in (None, '')}
@@ -81,7 +91,7 @@ class Context:
 
     def __init__(self, db, sid: str, meta: dict, now: Optional[float] = None,
                  all_series: Callable[[], List[dict]] = lambda: [], cache: Optional[dict] = None,
-                 alerts: Optional[List[dict]] = None):
+                 alerts: Optional[List[dict]] = None, others: Optional[List[dict]] = None):
         self.db = db
         self.sid = sid
         self.name = meta['name']
@@ -93,6 +103,9 @@ class Context:
         self.cache = {} if cache is None else cache
         # The series' enabled threshold alerts: [{op: 'below' | 'above', value, name}]
         self.alerts = list(alerts or [])
+        # The other analyses of this kind on the charts, [{series_id, params}]: what a
+        # new one can start from (only for a kind with `suggests`)
+        self.others = list(others or [])
 
     def means(self, width: float, start: float = 0, end: Optional[float] = None,
               sid: Optional[str] = None) -> List[tuple]:
@@ -107,12 +120,14 @@ class Analysis:
     description = ''
     units: Optional[tuple] = None           # the units it understands (None = any)
     units_help = ''                         # "a voltage (V or mV)", for the refusal
+    suggests: tuple = ()                    # the settings whose default takes after the others of its kind (Context.others)
     fields: List[Field] = []
 
     @classmethod
     def info(cls) -> dict:
         return {'type': cls.type, 'label': cls.label, 'icon': cls.icon, 'description': cls.description,
-                'units': list(cls.units) if cls.units else None, 'units_help': cls.units_help}
+                'units': list(cls.units) if cls.units else None, 'units_help': cls.units_help,
+                'suggests': list(cls.suggests)}
 
     @classmethod
     def accepts(cls, units: str) -> bool:
@@ -144,7 +159,8 @@ def register(cls):
 def clean_params(fields: List[Field], raw: Any) -> dict:
     """Known settings only, checked; a missing or blank one gets its default.
     A choice that's no longer offered (a recording whose data was cleared)
-    also falls back to the default, so a saved analysis never breaks."""
+    also falls back to the default, so a saved analysis never breaks, unless
+    the field says it must be right (`keep`)."""
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
@@ -170,7 +186,10 @@ def clean_params(fields: List[Field], raw: Any) -> dict:
             out[f.name] = v
         else:
             v = str(v)
-            out[f.name] = v if any(o['value'] == v for o in f.options or []) else f.default
+            known = any(o['value'] == v for o in f.options or [])
+            if f.keep and not known:
+                raise AnalysisError(f.gone or f'{f.label}: that choice is gone. Pick another.', f.name)
+            out[f.name] = v if known else f.default
     return out
 
 
@@ -185,9 +204,13 @@ def analyze(ctx: Context, type_: Any, raw_params: Any) -> dict:
                             f'{ctx.name} is in {ctx.units or "no units"}.')
     a = cls()
     fields = a.resolve_fields(ctx)
-    params = clean_params(fields, raw_params)
     result = {'state': 'ok', 'tone': 'info', 'headline': [], 'summary': [], 'stats': [], 'notes': [], 'chart': {}}
-    result.update(a.run(ctx, params))
+    try:
+        params = clean_params(fields, raw_params)
+        result.update(a.run(ctx, params))
+    except AnalysisError as e:
+        e.fields = [f.to_dict() for f in fields]
+        raise
     result.update({'type': cls.type, 'label': cls.label, 'icon': cls.icon, 'series_id': ctx.sid,
                    'series_name': ctx.name, 'units': ctx.units, 'at': ctx.now, 'params': params,
                    'fields': [f.to_dict() for f in fields]})

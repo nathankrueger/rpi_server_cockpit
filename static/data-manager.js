@@ -172,6 +172,8 @@
             h('div.node-aliases',
                 h('span', { class: `chip node-seen ${live ? 'ok' : ''}` }, h('span', { class: `dot ${live ? 'ok live' : ''}` }), live ? 'Live' : `Last seen ${ago(node.last)}`),
                 (node.radio_ids || []).map(r => h('span.chip.node-radio', { title: 'Radio id, as reported by the gateway' }, icon('radio'), r))),
+            (node.gateways || []).length > 1 ? h('div.callout.warn.node-gateways', icon('alert-triangle'),
+                h('span', { text: `Comes from ${node.gateways.length} gateways: ${node.gateways.join(', ')}. If those are different sensors that share the name, their readings are mixing into one line: rename one on its gateway.` })) : null,
             h('div.node-measures', node.series.map(id => h('span.measure-pill', { title: id }, measureOf(id, node)))),
             h('div.node-stats.tnum',
                 h('span', h('b', { text: fmtCount(node.count) }), ' samples'),

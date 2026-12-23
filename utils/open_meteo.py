@@ -1,5 +1,5 @@
 """
-Open-Meteo (open-meteo.com): weather forecasts for one place, free for
+Open-Meteo (open-meteo.com): weather forecasts for a place, free for
 non-commercial use with no key (CC-BY 4.0; under 10,000 calls a day). The
 client for timeseries/forecast.py, which asks a few times a day, and for the
 weather tile (utils/local_weather.py), every 10 minutes while one is open.
@@ -12,13 +12,17 @@ Docs: open-meteo.com/en/docs (forecast), /en/docs/ensemble-api,
   then names each `temperature_2m_<model>`; one model alone is plain
   `temperature_2m`). NOAA's National Blend of Models (`ncep_nbm_conus`, the
   blend the US National Weather Service starts from, corrected against
-  weather stations) runs about 11 days; ECMWF and GFS run 15 and 16.
+  weather stations) runs about 11 days and covers the lower 48 states and
+  southern Canada (elsewhere it's simply missing from the answer); ECMWF and
+  GFS run 15 and 16 days, everywhere.
 * `ensemble()`: `GET ensemble-api.open-meteo.com/v1/ensemble`, ECMWF's 51
   runs (`temperature_2m` = the control, `temperature_2m_member01..50`), 15
   days: how sure the forecast is.
 * `previous_runs()`: `GET previous-runs-api.open-meteo.com/v1/forecast`,
   what a model forecast for each past hour 1 to 7 days before
-  (`temperature_2m_previous_dayN`): how far off it has been at a station.
+  (`temperature_2m_previous_dayN`): how far off it has been at a station. Day
+  0 is what the model said on the day itself: its own past. HTTP 400 for a
+  model that doesn't cover the place.
 * `search()`: `GET geocoding-api.open-meteo.com/v1/search?name=`, places by
   name or postal code; no `results` when there are none.
 * `conditions()`: the forecast API again, for the Monitor page's weather tile:

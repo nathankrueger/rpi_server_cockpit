@@ -2584,7 +2584,8 @@ button.error-message {
 }
 
 .input.is-invalid,
-.input.is-invalid:focus {
+.input.is-invalid:focus,
+.select.is-invalid {
     border-color: var(--bad);
     box-shadow: 0 0 0 3px rgba(var(--bad-rgb), 0.18);
 }
@@ -3611,15 +3612,7 @@ button.series-pill-formula:focus-visible {
     }
 }
 
-/* --- Data → Sources: the weather forecast's card */
-.source-forecast {
-    margin-top: 14px;
-}
-
-.source-forecast:empty {
-    display: none;
-}
-
+/* --- Data → Sources: a card per place with a weather forecast */
 .forecast-open {
     flex: 0 0 auto;
 }
@@ -3665,8 +3658,57 @@ button.series-pill-formula:focus-visible {
     margin: 0;
 }
 
-.forecast-form .select {
-    max-width: 320px;
+.forecast-form .field-row {
+    align-items: flex-start;
+}
+
+.forecast-form .select,
+.forecast-form .place-name,
+.forecast-place-choices {
+    flex: 0 0 320px;
+    max-width: 100%;
+}
+
+@media (max-width: 620px) {
+    .forecast-form .field-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+
+    .forecast-form .select,
+    .forecast-form .place-name,
+    .forecast-place-choices {
+        flex: 0 0 auto;
+    }
+}
+
+.place-typed {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.place-q {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.place-found {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+}
+
+.place-found:empty {
+    display: none;
+}
+
+.place-hit {
+    justify-content: flex-start;
+    white-space: normal;
+    text-align: left;
 }
 
 .forecast-place-choices {
@@ -3684,11 +3726,6 @@ button.series-pill-formula:focus-visible {
     cursor: pointer;
 }
 
-.forecast-place-choice[hidden],
-.forecast-coords[hidden] {
-    display: none;
-}
-
 .forecast-place-choice > span {
     display: flex;
     flex-direction: column;
@@ -3701,8 +3738,8 @@ button.series-pill-formula:focus-visible {
 }
 
 .forecast-coords .input {
-    flex: 1 1 130px;
-    max-width: 180px;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 /* --- Data → Sources: a card folds to its head, as thin as an "Add a source" row */
