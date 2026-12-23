@@ -57,7 +57,9 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional
 
+from utils import local_weather
 from utils import open_meteo as om
+from utils.subprocess_helper import call_blocking
 from timeseries.station_source import _ROOT, SourceError
 
 HOUR = 3600.0
@@ -66,6 +68,7 @@ FIRST_ID = 'first'          # the place of the first version's file, which had o
 FIRST_NAME = 'Home'         # what it's called until it's named
 NAME_MAX = 40
 MAX_PLACES = 20
+NEAR_KM = 30.0              # how close a place is to the weather tile's town to stand in for it
 HISTORY_DAYS = 155          # a model's past, for a place without a station: weather.py's warm-up + the most it learns from
 
 
@@ -81,6 +84,12 @@ def from_c(v: float, unit: str) -> float:
 
 def to_c(v: float, unit: str) -> float:
     return (v - 32) / 1.8 if unit == 'F' else v
+
+
+def _km(lat1, lon1, lat2, lon2) -> float:
+    """Close enough over the few dozen km it's asked about."""
+    dlon = (lon2 - lon1 + 180) % 360 - 180
+    return 111.2 * math.hypot(lat2 - lat1, dlon * math.cos(math.radians((lat1 + lat2) / 2)))
 
 
 def _date(t: float) -> str:
@@ -514,6 +523,34 @@ class Places:
         """The units temperatures are recorded in here, for a place without a series."""
         return next((c['units'] for c in self._candidates() if temp_unit(c.get('units'))), '°C')
 
+    def outside_near(self, latitude: float, longitude: float) -> Optional[dict]:
+        """The nearest place with a thermometer within NEAR_KM, for the weather
+        tile (utils/local_weather.py): {name, latitude, longitude, series_name,
+        latest: (time, °F) or None, today: [(time, °F)] over the last day}."""
+        near = []
+        for c in self.configs():
+            if c['series'] and c['latitude'] is not None and c['enabled']:
+                km = _km(latitude, longitude, c['latitude'], c['longitude'])
+                if km <= NEAR_KM:
+                    near.append((km, c))
+        for _, c in sorted(near, key=lambda n: n[0]):
+            meta = self.meta(c['series'])
+            unit = temp_unit(meta.get('units')) if meta else None
+            if not unit:
+                continue                        # its series is gone
+            now = self.clock()
+            latest, means = call_blocking(lambda db, sid: (db.query_latest(sid, 1),
+                                                           db.query_means(sid, now - 25 * HOUR, now, 600)),
+                                          self.db(), c['series'])
+
+            def in_f(v):
+                return from_c(to_c(v, unit), 'F')
+            return {'name': c['name'], 'latitude': c['latitude'], 'longitude': c['longitude'],
+                    'series_name': meta['name'],
+                    'latest': (latest[-1]['timestamp'], in_f(latest[-1]['value'])) if latest else None,
+                    'today': [(t, in_f(v)) for t, v in means]}
+        return None
+
     def status(self) -> dict:
         return {'places': [p.status() for p in self.list()], 'candidates': self._candidates(),
                 'config_error': self.config_error(), 'max': MAX_PLACES}
@@ -683,3 +720,5 @@ def set_places(places: Optional[Places]):
 
 def start_forecasts():
     get_places().start()
+    # the Monitor page's weather tile shows a nearby place's own thermometer
+    local_weather.use_thermometers(lambda lat, lon: get_places().outside_near(lat, lon))

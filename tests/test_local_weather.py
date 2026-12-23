@@ -7,6 +7,7 @@ The Monitor page's weather tile (issue: "rain at 7 degrees?", 2026-12-23):
 * utils/local_weather.py: finding a town, a day's weather (its commonest kind,
   only if it's likely; no snow on a warm day), your own thermometer in place
   of the model's temperature, today's high and low part measured;
+* Places.outside_near(): which place stands in for a town;
 * the route, and the tile itself (real monitor.html in headless Chromium).
 """
 import json
@@ -207,6 +208,34 @@ def test_a_quiet_thermometer_isnt_now(meteo):
     assert (w['temperature'], w['thermometer'], w['place']) == (14.4, None, 'Home')
     lw.use_thermometers(station(latest=None))
     assert lw.weather('Billings, Montana', now=NOW)['temperature'] == 14.4
+
+
+# ------------------------------------------------------------------ which place stands in
+def test_outside_near(timeseries_env, tmp_path):
+    from timeseries.forecast import Places
+    _, db = timeseries_env
+    for sid, c in (('home', 14.5), ('cabin', -10.0)):
+        for i in range(30):
+            db.insert_datapoint(sid, c + (i % 2), NOW - 60 * i)
+    metas = {'home': {'name': 'Outdoor', 'units': '°F'}, 'cabin': {'name': 'Cabin Outdoor', 'units': '°C'}}
+    p = Places(lambda: db, config_path=str(tmp_path / 'f.json'), clock=lambda: NOW, meta=metas.get)
+
+    def write(*entries):
+        (tmp_path / 'f.json').write_text(json.dumps({'places': list(entries)}))
+    home = {'id': 'a', 'name': 'Home', 'latitude': 45.8, 'longitude': -108.3, 'series': 'home'}
+    cabin = {'id': 'b', 'name': 'Cabin', 'latitude': 46.0, 'longitude': -108.5, 'series': 'cabin'}
+    assert p.outside_near(45.8, -108.5) is None                         # no places at all
+    write(cabin, home)
+    got = p.outside_near(45.8, -108.5)
+    assert (got['name'], got['series_name'], got['latest']) == ('Home', 'Outdoor', (NOW, 14.5))     # the nearer one
+    assert 3 <= len(got['today']) <= 4 and all(14.5 <= v <= 15.5 for _, v in got['today'])
+    write(cabin)
+    assert p.outside_near(45.8, -108.5)['latest'] == (NOW, pytest.approx(14.0))                     # °C read as °F
+    assert p.outside_near(48.2, -106.6) is None                         # hundreds of km away
+    write(dict(home, enabled=False))
+    assert p.outside_near(45.8, -108.5) is None
+    write({k: v for k, v in home.items() if k != 'series'}, dict(cabin, series='deleted'))
+    assert p.outside_near(45.8, -108.5) is None                         # nothing measured there
 
 
 # ------------------------------------------------------------------ the route
