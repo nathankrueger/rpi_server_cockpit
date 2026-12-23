@@ -151,6 +151,9 @@ addEventListener('load', async () => {
     const tags = all('[data-chart="filter"] .tag').map(t => t.getBoundingClientRect());
     check('the two labels over the chart don’t run into each other', tags.length === 2 && tags[0].right < tags[1].left, tags);
 
+    const per = all('.bar').map(b => b.querySelector('i').getBoundingClientRect().width / parseFloat(b.textContent));
+    check('the bars are as long as their numbers say', per.length === 8 && Math.max(...per) / Math.min(...per) < 1.02, per);
+
     const says = $('try-says').textContent, line = () => document.querySelector('[data-chart="try"] .room').getAttribute('d');
     const before = line();
     check('the example room to start with', /12% of its size, 5\.0 hours late.*45% through/.test(says) && all('#try-presets [aria-pressed="true"]').length === 1, says);

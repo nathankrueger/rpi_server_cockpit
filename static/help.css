@@ -588,7 +588,9 @@
 }
 
 .bar i {
-    width: var(--w);
+    /* of the row less its number's room, and never squeezed: lengths are the data */
+    flex: none;
+    width: calc((100% - 44px) * var(--share));
     height: 14px;
     border-radius: 0 4px 4px 0;
     background: var(--accent);
