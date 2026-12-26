@@ -1,0 +1,761 @@
+/* Speed test (/iperf). Client → server is series 1, server → client series 2
+   everywhere: the dial's arcs and needle, the bars, the tiles, past tests. */
+.iperf-arena,
+.iperf-options,
+.iperf-lower {
+    --up-c: var(--series-1);
+    --down-c: var(--series-2);
+}
+
+[data-dir="up"] {
+    --dir-c: var(--up-c);
+}
+
+[data-dir="down"] {
+    --dir-c: var(--down-c);
+}
+
+/* ------------------------------------------------------- the two machines */
+.iperf-arena {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px minmax(0, 1fr);
+    column-gap: 24px;
+    row-gap: 14px;
+    padding: 18px;
+    margin-bottom: var(--gap);
+}
+
+.iperf-pick label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 620;
+}
+
+.iperf-pick label span {
+    font-weight: 450;
+    color: var(--text-3);
+}
+
+.iperf-pick .select {
+    height: 38px;
+    font-size: 14px;
+    font-weight: 580;
+    text-overflow: ellipsis;
+}
+
+.iperf-swap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    align-self: end;
+    height: 38px;
+}
+
+.iperf-wire {
+    position: relative;
+    flex: 1;
+    height: 2px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--track);
+}
+
+/* data on its way: dashes sliding toward whoever receives */
+.iperf-wire::after {
+    content: '';
+    position: absolute;
+    inset: 0 -48px;
+    opacity: 0;
+    background: repeating-linear-gradient(90deg, var(--dir-c, transparent) 0 14px, transparent 14px 24px);
+    transition: opacity var(--dur);
+}
+
+.iperf-arena[data-flow="up"] {
+    --dir-c: var(--up-c);
+}
+
+.iperf-arena[data-flow="down"] {
+    --dir-c: var(--down-c);
+}
+
+.iperf-arena[data-flow="up"] .iperf-wire::after,
+.iperf-arena[data-flow="down"] .iperf-wire::after {
+    opacity: 1;
+    animation: iperf-flow 0.7s linear infinite;
+}
+
+.iperf-arena[data-flow="down"] .iperf-wire::after {
+    animation-direction: reverse;
+}
+
+@keyframes iperf-flow {
+    from {
+        transform: translateX(-24px);
+    }
+    to {
+        transform: translateX(24px);
+    }
+}
+
+.iperf-end {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+}
+
+.iperf-end-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding-left: 3px;
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.iperf-end-model {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.iperf-end-note {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+.iperf-end-note.is-quiet {
+    font-size: 12.5px;
+    color: var(--text-3);
+}
+
+.iperf-copy-id {
+    display: block;
+    margin-top: 6px;
+    padding: 7px 10px;
+    overflow-wrap: anywhere;
+    user-select: all;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--console-bg);
+    color: var(--console-text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.iperf-login {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+}
+
+.iperf-login .is-user {
+    flex: 1;
+    min-width: 0;
+}
+
+.iperf-login .is-port {
+    width: 68px;
+}
+
+.iperf-login .btn {
+    --btn-h: 34px;
+}
+
+.iperf-adapters {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.iperf-adapter {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 11px;
+    text-align: left;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: none;
+    cursor: pointer;
+    transition: border-color var(--dur-fast), background var(--dur-fast), opacity var(--dur-fast);
+}
+
+.iperf-adapter:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+}
+
+.iperf-adapter[aria-checked="true"] {
+    border-color: rgba(var(--accent-rgb), 0.55);
+    background: rgba(var(--accent-rgb), 0.07);
+}
+
+.iperf-adapter:disabled {
+    cursor: default;
+}
+
+.iperf-adapter:disabled:not([aria-checked="true"]) {
+    opacity: 0.45;
+}
+
+.iperf-adapter .row-icon {
+    flex: 0 0 auto;
+    margin-top: 1px;
+    color: var(--text-3);
+}
+
+.iperf-adapter[aria-checked="true"] .row-icon {
+    color: var(--accent);
+}
+
+.iperf-adapter-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.iperf-adapter-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.iperf-adapter-name .mono {
+    font-size: 11.5px;
+    font-weight: 450;
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+}
+
+.iperf-adapter-sub {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-2);
+}
+
+.iperf-end .kv {
+    padding: 0 3px;
+    align-items: center;
+    font-size: 12.5px;
+}
+
+.iperf-end .kv .chip {
+    height: 22px;
+}
+
+/* --------------------------------------------------------------- the dial */
+.iperf-center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+}
+
+.iperf-dial {
+    --up: 0;
+    --down: 0;
+    --needle: 135deg;
+    position: relative;
+    width: 100%;
+    max-width: 320px;
+}
+
+.iperf-dial svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.dial-track,
+.dial-fill {
+    fill: none;
+    stroke-width: 11;
+}
+
+.dial-track {
+    stroke: var(--track);
+}
+
+.dial-fill {
+    stroke-dasharray: 100 200;
+    transition: stroke-dashoffset 0.5s linear;
+}
+
+.dial-fill.is-up {
+    stroke: var(--up-c);
+    stroke-dashoffset: calc(100 - 100 * var(--up));
+}
+
+.dial-fill.is-down {
+    stroke: var(--down-c);
+    stroke-dashoffset: calc(100 - 100 * var(--down));
+}
+
+.no-up .is-up,
+.no-down .is-down {
+    opacity: 0;
+}
+
+.dial-ticks line {
+    stroke: var(--text-3);
+    stroke-width: 1;
+    opacity: 0.55;
+}
+
+.dial-ticks line.is-major {
+    stroke-width: 1.6;
+    opacity: 1;
+}
+
+.dial-ticks text {
+    fill: var(--text-2);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    text-anchor: middle;
+}
+
+/* The numbers come every half second: the needle takes that long to get to
+   each, so it sweeps instead of ticking */
+.dial-needle {
+    transform-origin: 150px 150px;
+    transform: rotate(var(--needle));
+    transition: transform 0.5s linear;
+}
+
+.dial-needle path {
+    fill: var(--dir-c, var(--text-3));
+    transition: fill var(--dur);
+}
+
+.dial-hub {
+    fill: var(--surface-solid);
+    stroke: var(--dir-c, var(--text-3));
+    stroke-width: 3;
+    transition: stroke var(--dur);
+}
+
+.iperf-readout {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 71%;
+    text-align: center;
+    pointer-events: none;
+}
+
+.iperf-number {
+    font-family: var(--font-display);
+    font-size: 40px;
+    line-height: 1;
+    font-weight: 680;
+    letter-spacing: -0.035em;
+    font-variant-numeric: tabular-nums;
+}
+
+.iperf-unit {
+    margin-top: 4px;
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.iperf-caption {
+    min-height: 40px;
+    padding: 0 6px;
+    font-size: 13px;
+    line-height: 20px;
+    text-align: center;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+}
+
+.iperf-caption.is-bad {
+    color: var(--bad);
+}
+
+.iperf-go {
+    --btn-h: 42px;
+    min-width: 148px;
+    font-size: 15px;
+}
+
+.iperf-why {
+    margin-top: 8px;
+    min-height: 18px;
+    font-size: 12.5px;
+    line-height: 18px;
+    text-align: center;
+    color: var(--text-3);
+}
+
+/* ---------------------------------------------------------------- options */
+.iperf-options {
+    display: flex;
+    flex-flow: row wrap;
+    gap: 14px 28px;
+    padding: 14px 18px;
+    margin-bottom: var(--gap);
+}
+
+.iperf-option {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.iperf-option-label {
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.iperf-options .segmented button:disabled {
+    cursor: default;
+}
+
+.iperf-options .segmented button:disabled:not([aria-pressed="true"]) {
+    opacity: 0.45;
+}
+
+/* ----------------------------------------------------------------- result */
+.iperf-lower {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: var(--gap);
+    align-items: start;
+}
+
+.iperf-at {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.iperf-history-actions {
+    padding-right: 0;
+}
+
+.iperf-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 14px 18px;
+}
+
+.iperf-tile {
+    min-width: 0;
+}
+
+.iperf-tile-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 7px;
+    font-size: 12.5px;
+    color: var(--text-2);
+}
+
+.iperf-tile-label span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.iperf-swatch {
+    flex: 0 0 auto;
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    background: var(--dir-c);
+}
+
+.iperf-tile .stat-number .unit {
+    margin-left: 4px;
+}
+
+.iperf-tile-sub {
+    margin-top: 6px;
+    min-height: 17px;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--text-3);
+}
+
+@media (max-width: 760px) {
+    /* a finished test's line takes two: room for it from the start */
+    .iperf-tile[data-dir] .iperf-tile-sub {
+        min-height: 34px;
+    }
+}
+
+.iperf-plot {
+    position: relative;
+    height: 190px;
+    margin-top: 8px;
+    padding-left: 62px;
+    touch-action: pan-y;
+}
+
+.iperf-grids {
+    position: absolute;
+    inset: 6px 0 20px 62px;
+}
+
+.iperf-grid {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px solid var(--chart-grid);
+}
+
+.iperf-grid span {
+    position: absolute;
+    right: calc(100% + 8px);
+    top: 0;
+    translate: 0 -50%;
+    font-size: 11px;
+    white-space: nowrap;
+    color: var(--chart-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.iperf-blocks {
+    position: absolute;
+    inset: 6px 0 0 62px;
+    display: flex;
+    gap: 14px;
+}
+
+.iperf-block {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.iperf-bars {
+    position: relative;
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+}
+
+.iperf-bars i {
+    flex: 1 1 0;
+    min-width: 1px;
+    border-radius: 3px 3px 0 0;
+    background: var(--dir-c);
+    transition: height 0.25s var(--ease-out);
+}
+
+.iperf-bars i.is-at {
+    filter: brightness(1.25);
+}
+
+.iperf-avg {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1.5px dashed var(--text);
+    opacity: 0.6;
+    transition: opacity var(--dur);
+}
+
+.iperf-avg.is-empty {
+    opacity: 0;
+}
+
+.iperf-axis {
+    display: flex;
+    justify-content: space-between;
+    height: 20px;
+    padding-top: 5px;
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--chart-text);
+    font-variant-numeric: tabular-nums;
+}
+
+.iperf-notes {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--text-2);
+}
+
+.iperf-notes:empty {
+    display: none;
+}
+
+.iperf-notes p {
+    margin: 0;
+}
+
+/* ------------------------------------------------------------- past tests */
+.iperf-history {
+    display: flex;
+    flex-direction: column;
+    margin: 0 -8px;
+    max-height: 420px;
+    overflow-y: auto;
+}
+
+.iperf-past {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+    flex: 0 0 auto;
+    padding: 9px 8px;
+    text-align: left;
+    color: var(--text);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    cursor: pointer;
+}
+
+.iperf-past:hover {
+    background: var(--surface-hover);
+}
+
+.iperf-past[aria-pressed="true"] {
+    background: rgba(var(--accent-rgb), 0.08);
+}
+
+.iperf-past-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.iperf-past-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.iperf-past-sub {
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-3);
+}
+
+.iperf-past-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.iperf-past-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.iperf-past-track {
+    flex: 1;
+    height: 8px;
+}
+
+.iperf-past-track i {
+    display: block;
+    height: 100%;
+    min-width: 2px;
+    border-radius: 0 4px 4px 0;
+    background: var(--dir-c);
+}
+
+.iperf-past-value {
+    flex: 0 0 74px;
+    font-size: 12px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------- narrower pages */
+@media (max-width: 1060px) {
+    .iperf-arena {
+        grid-template-columns: minmax(0, 1fr) 280px minmax(0, 1fr);
+        column-gap: 16px;
+    }
+
+    .iperf-lower {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.iperf-end-name {
+    display: none;
+}
+
+/* Phones: the pickers, the dial and its button first; what each machine is, below */
+@media (max-width: 760px) {
+    .iperf-arena {
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        column-gap: 8px;
+        padding: 14px;
+    }
+
+    .iperf-wire {
+        display: none;
+    }
+
+    .iperf-pick .select {
+        padding-left: 9px;
+        padding-right: 24px;
+        background-position: right 7px center;
+    }
+
+    .iperf-center {
+        grid-column: 1 / -1;
+        grid-row: 2;
+    }
+
+    .iperf-end {
+        grid-column: 1 / -1;
+        padding-top: 14px;
+        border-top: 1px solid var(--divider);
+    }
+
+    .iperf-end-name {
+        display: block;
+        font-size: 14px;
+        font-weight: 640;
+        color: var(--text);
+    }
+
+    .iperf-dial {
+        max-width: 290px;
+    }
+}
+
+@media (pointer: coarse) {
+    .iperf-login .input,
+    .iperf-pick .select {
+        font-size: 16px;    /* iOS zooms into smaller fields */
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .iperf-arena .iperf-wire::after {
+        animation: none;
+    }
+
+    .dial-needle,
+    .dial-fill,
+    .iperf-bars i {
+        transition: none;
+    }
+}

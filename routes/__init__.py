@@ -14,6 +14,7 @@ from .claude_api import claude_bp
 from .ui_state_api import ui_state_bp
 from .server_api import server_bp
 from .notify_api import notify_bp
+from .iperf_api import iperf_bp
 
 # Methods that never change state, so they need no cross-site check.
 _SAFE_METHODS = {'GET', 'HEAD', 'OPTIONS'}
@@ -58,3 +59,4 @@ def register_blueprints(app):
     app.register_blueprint(ui_state_bp)
     app.register_blueprint(server_bp)
     app.register_blueprint(notify_bp)
+    app.register_blueprint(iperf_bp)

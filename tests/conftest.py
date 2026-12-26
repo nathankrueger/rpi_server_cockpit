@@ -13,6 +13,10 @@ os.environ.setdefault('DEBUG_MODE', '1')
 # the weather forecast's settings (timeseries/forecast.py): never the install's own
 os.environ.setdefault('COCKPIT_FORECAST_CONFIG',
                       os.path.join(tempfile.mkdtemp(prefix='cockpit-forecast-'), 'forecast.json'))
+# and the speed test's logins and results (iperf/store.py)
+_iperf = tempfile.mkdtemp(prefix='cockpit-iperf-')
+os.environ.setdefault('COCKPIT_IPERF_CONFIG', os.path.join(_iperf, 'iperf.json'))
+os.environ.setdefault('COCKPIT_IPERF_STATE', os.path.join(_iperf, 'iperf_state.json'))
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:

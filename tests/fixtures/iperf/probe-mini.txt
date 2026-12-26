@@ -1,0 +1,55 @@
+@os Linux
+@host mini
+@iperf iperf 3.16 (cJSON 1.7.15)
+@binddev 1
+@model AI Series
+@cc bbr
+@ccallowed reno cubic bbr
+@qdisc fq
+@route default via 192.168.1.1 dev wlx020000000130 proto dhcp src 192.168.1.130 metric 601
+@if ipv-host
+@addr 10.200.200.1/24
+@mtu 1500
+@speed 10000
+@usbspeed 
+@udev ID_NET_DRIVER=veth
+@driver 
+@tc qdisc noqueue 0: root refcnt 2 
+@iw Not connected.
+@if tailscale0
+@addr 100.64.0.30/32
+@mtu 1280
+@speed -1
+@usbspeed 
+@udev ID_NET_DRIVER=tun
+@driver 
+@tc qdisc fq 0: root refcnt 2 limit 10000p flow_limit 100p buckets 1024 orphan_mask 1023 quantum 2560b initial_quantum 12800b low_rate_threshold 550Kbit refill_delay 40ms timer_slack 10us horizon 10s horizon_drop 
+@iw Not connected.
+@if wlx020000000130
+@addr 192.168.1.130/24
+@mtu 1500
+@physical 1
+@wireless 1
+@speed 
+@usbspeed 480
+@udev ID_NET_DRIVER=mt7921u
+@udev ID_BUS=usb
+@udev ID_MODEL=Wireless_Device
+@udev ID_VENDOR=MediaTek_Inc.
+@udev ID_VENDOR_FROM_DATABASE=MediaTek Inc.
+@udev ID_PATH=pci-0000:c4:00.3-usb-0:4:1.0
+@driver mt7921u
+@tc qdisc noqueue 0: root refcnt 2 
+@gw 192.168.1.1 02:00:00:00:00:01
+@iw Connected to 02:00:00:00:00:a5 (on wlx020000000130)
+@iw SSID: HomeWiFi
+@iw freq: 5200.0
+@iw RX: 4114513501 bytes (11065692 packets)
+@iw TX: 2840162029 bytes (23694215 packets)
+@iw signal: -50 dBm
+@iw rx bitrate: 1200.9 MBit/s 80MHz HE-MCS 11 HE-NSS 2 HE-GI 0 HE-DCM 0
+@iw tx bitrate: 1080.6 MBit/s 80MHz HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0
+@iw bss flags: short-slot-time
+@iw dtim period: 1
+@iw beacon int: 100
+@done

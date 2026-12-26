@@ -1,0 +1,119 @@
+{# Speed test: iperf3 between any two machines (iperf/, routes/iperf_api.py).
+   Static skeleton with fixed places for everything; static/iperf.js fills it in. #}
+{% extends 'base.html' %}
+{% set active_page = 'dashboard' %}
+{% block title %}Speed test{% endblock %}
+
+{% block styles %}
+    <link rel="stylesheet" href="{{ versioned_static('iperf.css') }}">
+{% endblock %}
+
+{% block content %}
+    <div class="page-head">
+        <div>
+            <h1 class="page-title">Speed test</h1>
+            <p class="page-subtitle">iperf3 between any two of your machines</p>
+        </div>
+        <div class="page-head-actions">
+            <span class="chip chip-lg" id="iperf-count" aria-live="polite">Looking for machines…</span>
+            <button type="button" class="btn" id="iperf-look" title="Look at every machine again"><svg class="icon"><use href="#i-refresh"/></svg>Look again</button>
+        </div>
+    </div>
+
+    <section class="card iperf-arena" aria-label="Machines">
+        <div class="iperf-pick is-client">
+            <label for="iperf-client">Client <span>connects</span></label>
+            <select class="select" id="iperf-client" data-side="client"></select>
+        </div>
+        <div class="iperf-swap">
+            <span class="iperf-wire" aria-hidden="true"></span>
+            <button type="button" class="btn btn-icon" id="iperf-swap" title="Swap client and server" aria-label="Swap client and server"><svg class="icon"><use href="#i-swap"/></svg></button>
+            <span class="iperf-wire" aria-hidden="true"></span>
+        </div>
+        <div class="iperf-pick is-server">
+            <label for="iperf-server">Server <span>listens</span></label>
+            <select class="select" id="iperf-server" data-side="server"></select>
+        </div>
+
+        <div class="iperf-end is-client" id="iperf-client-end" data-side="client"></div>
+
+        <div class="iperf-center">
+            <div class="iperf-dial" id="iperf-dial">
+                <svg viewBox="0 0 300 246" role="img" aria-label="Speed" id="iperf-dial-svg"></svg>
+                <div class="iperf-readout">
+                    <div class="iperf-number" id="iperf-number">0</div>
+                    <div class="iperf-unit" id="iperf-unit">Mbps</div>
+                </div>
+            </div>
+            <div class="iperf-caption" id="iperf-caption" role="status">&nbsp;</div>
+            <button type="button" class="btn btn-primary iperf-go" id="iperf-go" disabled><svg class="icon"><use href="#i-play"/></svg><span>Start</span></button>
+            <div class="iperf-why" id="iperf-why">&nbsp;</div>
+        </div>
+
+        <div class="iperf-end is-server" id="iperf-server-end" data-side="server"></div>
+    </section>
+
+    <section class="card iperf-options" aria-label="Options">
+        <div class="iperf-option">
+            <span class="iperf-option-label" id="iperf-l-direction">Direction</span>
+            <div class="segmented" role="group" aria-labelledby="iperf-l-direction" data-option="direction">
+                <button type="button" data-value="both">Both</button>
+                <button type="button" data-value="up">Client → server</button>
+                <button type="button" data-value="down">Server → client</button>
+            </div>
+        </div>
+        <div class="iperf-option">
+            <span class="iperf-option-label" id="iperf-l-seconds">Seconds each way</span>
+            <div class="segmented" role="group" aria-labelledby="iperf-l-seconds" data-option="seconds">
+                <button type="button" data-value="5">5</button>
+                <button type="button" data-value="10">10</button>
+                <button type="button" data-value="20">20</button>
+                <button type="button" data-value="30">30</button>
+            </div>
+        </div>
+        <div class="iperf-option">
+            <span class="iperf-option-label" id="iperf-l-streams">Parallel streams</span>
+            <div class="segmented" role="group" aria-labelledby="iperf-l-streams" data-option="streams">
+                <button type="button" data-value="1">1</button>
+                <button type="button" data-value="2">2</button>
+                <button type="button" data-value="4">4</button>
+                <button type="button" data-value="8">8</button>
+            </div>
+        </div>
+        <div class="iperf-option">
+            <span class="iperf-option-label" id="iperf-l-congestion">Congestion control</span>
+            <div class="segmented" role="group" aria-labelledby="iperf-l-congestion" data-option="congestion" id="iperf-congestion"></div>
+        </div>
+    </section>
+
+    <div class="iperf-lower">
+        <section class="card" aria-label="Result">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-activity"/></svg><span id="iperf-result-title">Result</span></div>
+                <div class="card-meta iperf-at" id="iperf-at"></div>
+            </div>
+            <div class="card-body">
+                <div class="iperf-tiles" id="iperf-tiles"></div>
+                <div class="iperf-chart" id="iperf-chart"></div>
+                <div class="iperf-notes" id="iperf-notes"></div>
+            </div>
+        </section>
+        <section class="card" aria-label="Past tests">
+            <div class="card-head">
+                <div class="card-title"><svg class="icon"><use href="#i-history"/></svg><span>Past tests</span></div>
+                <div class="card-actions iperf-history-actions"><button type="button" class="btn btn-ghost btn-xs" id="iperf-clear" hidden>Clear</button></div>
+            </div>
+            <div class="card-body">
+                <div class="iperf-history" id="iperf-history"></div>
+            </div>
+        </section>
+    </div>
+{% endblock %}
+
+{% block vendor_scripts %}
+    <script defer src="{{ versioned_static('vendor/socket.io.min.js') }}"></script>
+{% endblock %}
+
+{% block scripts %}
+    <script defer src="{{ versioned_static('iperf.js') }}"></script>
+{% endblock %}

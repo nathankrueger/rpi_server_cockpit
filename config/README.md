@@ -125,6 +125,18 @@ file: every other install pulls it, and on a LAN using the same subnet its
 power toggle would send plug on/off and SSH shutdown commands to whatever
 happens to own those IPs there.
 
+## Speed Test Logins
+
+The Speed test page (Dashboard → Devices → Speed test) runs iperf3 between any
+two of this Pi, your remote machines and your own machines on Tailscale. Each
+needs `iperf3` and to accept the dashboard's SSH key (`ssh-copy-id`). Sign in to
+one as another user or on another port right on the page: it's saved in the
+gitignored `iperf.json` (see `iperf.json.example`).
+
+If a remote machine is also on Tailscale under a name that doesn't match, add
+`"tailscale": "<its Tailscale name>"` to it in `remote_machine_config.local.json`
+so it isn't listed twice.
+
 ## Getting Started
 
 1. Copy the example files to create your local configs:

@@ -11,7 +11,7 @@ import jinja2
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-PAGES = ['index.html', 'monitor.html', 'charts.html']
+PAGES = ['index.html', 'monitor.html', 'charts.html', 'iperf.html']
 
 
 def render_page(template):

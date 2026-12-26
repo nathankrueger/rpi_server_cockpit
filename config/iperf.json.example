@@ -1,0 +1,16 @@
+{
+    "_comment": [
+        "Copy to iperf.json (gitignored), or let the Speed test page write it: it does",
+        "when you sign in to a machine there. Optional: without it a machine is signed",
+        "in to as its ssh_user / ssh_port in remote_machine_config.local.json, and one",
+        "known only from Tailscale as the dashboard's own user on port 22.",
+        "",
+        "Keys are the page's machine ids: rm:<id> for a remote machine, ts:<name> for",
+        "one on Tailscale. SSH keys only, never passwords: put the dashboard's key there",
+        "with ssh-copy-id. The other machine needs iperf3, nothing else."
+    ],
+    "logins": {
+        "ts:cabin-pi": {"ssh_user": "pi"},
+        "rm:desktop": {"ssh_user": "me", "ssh_port": 2222}
+    }
+}

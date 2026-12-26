@@ -2250,7 +2250,7 @@
         '.console', '.modal-body', '.update-list', '.sensor-selection-list', '.chart-search-results',
         '.palette-list', '.widget > .card-body', '.card-body.scroll', '.health-strip', '.settings-tabs',
         '.search-results', '.charts-list', '.rename-suggest', '.series-rows', '.delete-list',
-        '.lib-sources', '.lib-sheet-list', '.lib-suggest',
+        '.lib-sources', '.lib-sheet-list', '.lib-suggest', '.iperf-history',
     ].join(',');
     const scrollFades = (function () {
         const attached = new WeakSet();
@@ -2631,6 +2631,7 @@
             { group: 'Go to', title: 'Dashboard', icon: 'grid', run: go('/') },
             { group: 'Go to', title: 'Monitor', icon: 'monitor', run: go('/monitor') },
             { group: 'Go to', title: 'Charts', icon: 'chart', run: go('/charts') },
+            { group: 'Go to', title: 'Speed test', icon: 'gauge', keywords: 'iperf iperf3 network bandwidth throughput tailscale wifi latency', run: go('/iperf') },
             { group: 'Go to', title: 'How temperature predictions work', icon: 'info', keywords: 'help weather forecast outliers accuracy model', run: go('/help/predictions') },
             { group: 'Layout', title: isEditing() ? 'Finish customizing' : 'Customize layout', icon: 'layout', run: () => setEditing(!isEditing()) },
             { group: 'Layout', title: 'Reset this page’s layout', icon: 'rotate-ccw', run: resetLayout },

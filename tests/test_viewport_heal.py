@@ -46,7 +46,7 @@ def test_viewport_heal_unit():
     assert re.search(r'^# fail 0$', proc.stdout, re.M), proc.stdout
 
 
-@pytest.mark.parametrize('template', ['index.html', 'monitor.html', 'charts.html'])
+@pytest.mark.parametrize('template', ['index.html', 'monitor.html', 'charts.html', 'iperf.html'])
 def test_every_page_loads_the_healer(template):
     scripts = page_scripts(template)
     assert 'viewport-heal.js' in scripts, f'{template} must load viewport-heal.js'

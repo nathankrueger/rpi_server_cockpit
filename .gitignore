@@ -27,3 +27,8 @@ notify_state.json
 notify_state.json.*
 host_state.json
 host_state.json.*
+# iPerf cockpit (iperf/store.py): SSH logins you set, past tests
+config/iperf.json
+config/iperf.json.tmp
+iperf_state.json
+iperf_state.json.tmp

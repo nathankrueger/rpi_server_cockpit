@@ -2468,7 +2468,7 @@ input[type="range"] {
     background: none;
     cursor: pointer;
     color: var(--text);
-    min-width: 0;
+    flex: none;     /* the summary beside it gives way */
 }
 
 .section-toggle:hover .section-title {

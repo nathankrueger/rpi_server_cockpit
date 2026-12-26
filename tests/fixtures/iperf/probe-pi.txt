@@ -1,0 +1,72 @@
+@os Linux
+@host pi
+@iperf iperf 3.12 (cJSON 1.7.15)
+@binddev 1
+@model Raspberry Pi 5 Model B Rev 1.1
+@cc cubic
+@ccallowed reno cubic
+@qdisc pfifo_fast
+@route default via 192.168.1.1 dev wlan1 proto dhcp src 192.168.1.113 metric 50
+@route default via 192.168.1.1 dev wlan0 proto dhcp src 192.168.1.112 metric 600
+@if tailscale0
+@addr 100.64.0.13/32
+@mtu 1280
+@speed -1
+@usbspeed 
+@udev ID_NET_DRIVER=tun
+@driver 
+@tc qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
+@iw Not connected.
+@if wlan0
+@addr 192.168.1.112/24
+@mtu 1500
+@physical 1
+@wireless 1
+@speed 
+@usbspeed 
+@udev ID_PATH=platform-1001100000.mmc
+@udev ID_NET_DRIVER=brcmfmac
+@driver brcmfmac
+@tc qdisc pfifo_fast 0: root refcnt 2 bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1
+@gw 192.168.1.1 02:00:00:00:00:01
+@iw Connected to 02:00:00:00:00:a5 (on wlan0)
+@iw SSID: HomeWiFi
+@iw freq: 5200
+@iw RX: 476014364 bytes (1394027 packets)
+@iw TX: 66549974 bytes (153222 packets)
+@iw signal: -60 dBm
+@iw rx bitrate: 292.5 MBit/s
+@iw tx bitrate: 390.0 MBit/s
+@iw 
+@iw bss flags:	
+@iw dtim period:	1
+@iw beacon int:	100
+@if wlan1
+@addr 192.168.1.113/24
+@mtu 1500
+@physical 1
+@wireless 1
+@speed 
+@usbspeed 5000
+@udev ID_BUS=usb
+@udev ID_MODEL=Wireless_Device
+@udev ID_VENDOR=MediaTek_Inc.
+@udev ID_VENDOR_FROM_DATABASE=MediaTek Inc.
+@udev ID_PATH=platform-xhci-hcd.1-usb-0:1:1.0
+@udev ID_NET_DRIVER=mt7921u
+@driver mt7921u
+@tc qdisc noqueue 0: root refcnt 2 
+@gw 192.168.1.1 02:00:00:00:00:01
+@iw Connected to 02:00:00:00:00:a5 (on wlan1)
+@iw SSID: HomeWiFi
+@iw freq: 5200
+@iw RX: 1034445438 bytes (3117019 packets)
+@iw TX: 507094329 bytes (793950 packets)
+@iw signal: -52 dBm
+@iw rx bitrate: 1080.6 MBit/s 80MHz HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0
+@iw tx bitrate: 960.7 MBit/s 80MHz HE-MCS 9 HE-NSS 2 HE-GI 0 HE-DCM 0
+@iw 
+@iw bss flags:	short-slot-time
+@iw dtim period:	1
+@iw beacon int:	100
+@done

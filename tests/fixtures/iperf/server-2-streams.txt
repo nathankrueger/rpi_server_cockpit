@@ -1,0 +1,19 @@
+-----------------------------------------------------------
+Server listening on 5209 (test #1)
+-----------------------------------------------------------
+Accepted connection from 127.0.0.1, port 32942
+[  5] local 127.0.0.1 port 5209 connected to 127.0.0.1 port 32958
+[  8] local 127.0.0.1 port 5209 connected to 127.0.0.1 port 32962
+[ ID] Interval           Transfer     Bitrate
+[  5]   0.00-0.50   sec  1.29 GBytes  22081 Mbits/sec                  
+[  8]   0.00-0.50   sec  1.29 GBytes  22080 Mbits/sec                  
+[SUM]   0.00-0.50   sec  2.57 GBytes  44161 Mbits/sec                  
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[  5]   0.50-1.00   sec  1.02 GBytes  17488 Mbits/sec                  
+[  8]   0.50-1.00   sec  1.02 GBytes  17485 Mbits/sec                  
+[SUM]   0.50-1.00   sec  2.04 GBytes  34973 Mbits/sec                  
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate
+[  5]   0.00-1.00   sec  2.30 GBytes  19782 Mbits/sec                  receiver
+[  8]   0.00-1.00   sec  2.30 GBytes  19781 Mbits/sec                  receiver
+[SUM]   0.00-1.00   sec  4.61 GBytes  39562 Mbits/sec                  receiver

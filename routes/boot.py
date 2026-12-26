@@ -35,6 +35,7 @@ PAGES = {
                    '/api/status', '/api/system', '/api/devices/status'],
     'monitor.html': ['/api/services', '/api/status', '/api/system', '/api/timeseries/list', '/api/notify/rules'],
     'charts.html': ['/api/timeseries/list', '/api/notify/rules', '/api/timeseries/analyses'],
+    'iperf.html': ['/api/iperf'],
 }
 
 

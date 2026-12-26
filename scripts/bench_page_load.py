@@ -193,6 +193,9 @@ class CDP:
             [chrome, '--headless=new', '--remote-debugging-pipe', '--no-sandbox', '--disable-gpu',
              '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
              '--disable-background-networking', '--disable-component-update', '--disable-sync',
+             # else it asks the desktop keyring for its cookie key, and with that
+             # locked every http load waits for good (file:// pages don't)
+             '--password-store=basic',
              '--disable-features=Translate,MediaRouter,OptimizationHints',
              f'--user-data-dir={self.profile}', 'about:blank'],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

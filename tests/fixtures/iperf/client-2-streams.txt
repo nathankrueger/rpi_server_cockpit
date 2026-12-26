@@ -1,0 +1,21 @@
+Connecting to host 127.0.0.1, port 5209
+[  5] local 127.0.0.1 port 32958 connected to 127.0.0.1 port 5209
+[  7] local 127.0.0.1 port 32962 connected to 127.0.0.1 port 5209
+[ ID] Interval           Transfer     Bitrate         Retr  Cwnd
+[  5]   0.00-0.50   sec  1.29 GBytes  22080 Mbits/sec    0    895 KBytes       
+[  7]   0.00-0.50   sec  1.29 GBytes  22079 Mbits/sec    0    895 KBytes       
+[SUM]   0.00-0.50   sec  2.57 GBytes  44159 Mbits/sec    0             
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[  5]   0.50-1.00   sec  1.03 GBytes  17647 Mbits/sec    1   1023 KBytes       
+[  7]   0.50-1.00   sec  1.03 GBytes  17647 Mbits/sec    0   1.12 MBytes       
+[SUM]   0.50-1.00   sec  2.05 GBytes  35295 Mbits/sec    1             
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate         Retr
+[  5]   0.00-1.00   sec  2.31 GBytes  19865 Mbits/sec    1             sender
+[  5]   0.00-1.00   sec  2.30 GBytes  19782 Mbits/sec                  receiver
+[  7]   0.00-1.00   sec  2.31 GBytes  19865 Mbits/sec    0             sender
+[  7]   0.00-1.00   sec  2.30 GBytes  19781 Mbits/sec                  receiver
+[SUM]   0.00-1.00   sec  4.63 GBytes  39731 Mbits/sec    1             sender
+[SUM]   0.00-1.00   sec  4.61 GBytes  39562 Mbits/sec                  receiver
+
+iperf Done.

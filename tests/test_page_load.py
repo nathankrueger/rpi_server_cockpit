@@ -186,7 +186,7 @@ def test_head_is_not_compressed(dyn):
 
 # ---------------------------------------------------------------------- boot data
 
-@pytest.mark.parametrize('path,template', [('/', 'index.html'), ('/monitor', 'monitor.html')])
+@pytest.mark.parametrize('path,template', [('/', 'index.html'), ('/monitor', 'monitor.html'), ('/iperf', 'iperf.html')])
 def test_page_embeds_exactly_what_the_api_returns(pclient, store, path, template):
     from routes.boot import COMMON, PAGES
     r = pclient.get(path)
@@ -247,7 +247,7 @@ def test_a_failing_endpoint_is_left_out_not_fatal(pclient, store, monkeypatch):
 
 def test_templates_load_plotly_on_demand_only():
     """No page blocks its scripts on plotly; charts preloads it, base names it."""
-    for name in ('index.html', 'monitor.html', 'charts.html'):
+    for name in ('index.html', 'monitor.html', 'charts.html', 'iperf.html'):
         src = (ROOT / 'templates' / name).read_text()
         assert not re.search(r'<script[^>]*plotly', src), name
     assert 'rel="preload" as="script" fetchpriority="low"' in (ROOT / 'templates' / 'charts.html').read_text()
