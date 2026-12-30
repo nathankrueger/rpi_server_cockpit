@@ -125,6 +125,45 @@ file: every other install pulls it, and on a LAN using the same subnet its
 power toggle would send plug on/off and SSH shutdown commands to whatever
 happens to own those IPs there.
 
+## What Runs on a Remote Machine
+
+Give a remote machine a `services` list and it gets a card of its own: CPU,
+load, memory, GPU and network traffic, and each service with a switch, restart, details and
+logs. `"monitor": true` shows the numbers without any services, `"monitor":
+false` turns it all off. It needs `ssh_user` and the dashboard's SSH key;
+nothing is installed on the machine, and nothing is asked of it while nobody
+has the dashboard open.
+
+`"control": false` on the machine itself shows it without a power switch: for
+one that has no smart plug, which you couldn't switch back on from here.
+
+| key | |
+|---|---|
+| `id` | letters, digits, `-` and `_`; unique on that machine |
+| `name` | the unit, scheduled task or Windows service |
+| `kind` | Linux: `systemd` (default) or `systemd-user`. Windows (`shell_type` `wsl` or `cmd`): `windows-service` (default) or `windows-task` |
+| `display_name`, `link_url` | `{host}` in the link is the machine's address, or its `tailscale` name when you're viewing over Tailscale |
+| `on_demand` | `true`: only run when wanted, so stopped isn't shown in red |
+| `control` | `false`: show it, without a switch |
+| `port` | Windows: the port it answers on. Tells "starting" and "not answering" from "running" |
+| `process` | Windows task: part of its command line, so Stop also ends one you started by hand |
+| `logs` | `false`: don't show its log, not even the last lines in its details. The dashboard has no login, so use it where a log says more than everyone who can open the page should read (a proxy's lists the sites it connects to) |
+| `log_file` | Windows: the file its Logs tab shows (on Linux it's the journal) |
+
+**Linux system services** are switched with `sudo -n systemctl`, so that
+machine must allow it without a password, for example:
+
+```
+me ALL=(root) NOPASSWD: /usr/bin/systemctl start smbd, /usr/bin/systemctl stop smbd, /usr/bin/systemctl restart smbd
+```
+
+**A Windows program that isn't a service** (ComfyUI, a llama.cpp server) needs
+a scheduled task. Run `scripts/windows/new-task.ps1` on that machine, with the
+program, its arguments and its folder: the task has no trigger, so it only ever
+starts when you start it.
+
+Restart the dashboard after changing this file.
+
 ## Speed Test Logins
 
 The Speed test page (Dashboard → Devices → Speed test) runs iperf3 between any

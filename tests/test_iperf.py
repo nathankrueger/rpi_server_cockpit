@@ -18,10 +18,10 @@ import pytest
 
 from iperf import nodes as nodes_mod
 from iperf import parse, scripts
-from iperf.nodes import NodeError, Nodes, linked, own_peers, ssh_command
+from iperf.nodes import NodeError, Nodes, linked, own_peers
 from iperf.runner import Runner, RunError
-from iperf.session import Session
 from iperf.store import MAX_HISTORY, Store
+from utils.remote_shell import Session, ssh_command
 
 FIX = pathlib.Path(__file__).parent / 'fixtures' / 'iperf'
 PI = (FIX / 'probe-pi.txt').read_text()         # Pi 5: on-board WiFi + a USB 3 stick, CUBIC

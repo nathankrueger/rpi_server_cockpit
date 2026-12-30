@@ -69,6 +69,7 @@ STUB = """
   }
   window.__posts = [];
   window.__gets = [];
+  window.__sent = [];
   window.fetch = function (url, opts) {
     url = String(url);
     const path = url.replace(/^[a-z]+:\\/\\/[^/]*/, '').split('?')[0];
@@ -83,7 +84,7 @@ STUB = """
   const handlers = {};
   const fake = {connected: true, disconnected: false,
     on(ev, fn) { (handlers[ev] = handlers[ev] || []).push(fn); return fake; },
-    emit() { return fake; }, connect() { return fake; }};
+    emit(ev) { window.__sent.push(ev); return fake; }, connect() { return fake; }};
   window.io = function () { return fake; };
   window.__emit = (ev, data) => (handlers[ev] || []).forEach(fn => fn(JSON.parse(JSON.stringify(data))));
 })();

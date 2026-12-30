@@ -283,6 +283,334 @@
     border-top: 0;
 }
 
+/* ------------------------------------------------------- remote machine */
+.machine-card .card-head {
+    gap: 10px;
+}
+
+.machine-card .card-body {
+    gap: 0;
+    padding-top: 4px;
+    container-type: inline-size;
+}
+
+.machine-card .card-actions .svc-controls {
+    margin-left: 6px;
+}
+
+/* One grid for all its meters, so bars start and end together. The number
+   columns have a width of their own: a new digit must not move the bars. */
+.machine-meters {
+    display: grid;
+    grid-template-columns: auto minmax(32px, 1fr) auto auto;
+    align-items: center;
+    gap: 7px 10px;
+    padding: 2px 0 10px;
+}
+
+.machine-meter {
+    display: contents;
+}
+
+.machine-meter-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--text-3);
+}
+
+.machine-meter-value {
+    min-width: 4ch;
+    text-align: right;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.machine-meter-detail {
+    min-width: 16ch;
+    text-align: right;
+    font-size: 11.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Network has no full: its last minutes where the others have a bar */
+.machine-traffic {
+    position: relative;
+    height: 16px;
+    box-shadow: inset 0 -1px 0 var(--track);
+}
+
+.machine-traffic .sparkline {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+}
+
+.machine-rates {
+    grid-column: span 2;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    font-size: 11.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.machine-rates b {
+    min-width: 4.4ch;
+    text-align: right;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.machine-rates .icon {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+}
+
+.machine-rates b + .icon {
+    margin-left: 6px;
+}
+
+/* Being asked again: what it said last, until it answers */
+.machine-card .card-body {
+    transition: opacity 0.3s;
+}
+
+.machine-card.is-waiting .card-body {
+    opacity: 0.5;
+}
+
+.machine-meter-detail .is-warn {
+    color: var(--warn);
+}
+
+.machine-meter-detail .is-bad {
+    color: var(--bad);
+}
+
+/* Its two parts, usage and services: a line that folds the rest away, and
+   then says the short of it */
+.machine-part + .machine-part {
+    margin-top: 3px;
+    padding-top: 3px;
+    border-top: 1px solid var(--divider);
+}
+
+.machine-part-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 30px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-3);
+    font: inherit;
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.machine-part-head:hover {
+    color: var(--text-2);
+}
+
+.machine-part-head .collapse-arrow {
+    width: 13px;
+    height: 13px;
+}
+
+.machine-part-title {
+    font-weight: 600;
+}
+
+.machine-part-sum {
+    display: none;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 12px;
+    min-width: 0;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+}
+
+.machine-part.collapsed .machine-part-sum {
+    display: flex;
+}
+
+.machine-sum-item {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.machine-part-sum b {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.machine-part-sum b.is-warn {
+    color: var(--warn);
+}
+
+.machine-part-sum b.is-bad {
+    color: var(--bad);
+}
+
+/* Thin: only the words. The bars and pips come in once there's room for them. */
+.machine-sum-item .meter,
+.machine-sum-item.is-extra,
+.machine-pips {
+    display: none;
+}
+
+@container (min-width: 300px) {
+    .machine-part-sum {
+        gap: 16px;
+    }
+
+    .machine-part-title {
+        min-width: 50px;
+    }
+
+    .machine-sum-item {
+        gap: 8px;
+    }
+
+    .machine-sum-item > span:first-child {
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        color: var(--text-3);
+    }
+
+    .machine-sum-item .meter {
+        display: block;
+        flex: 1 1 auto;
+    }
+
+    .machine-sum-item:has(.meter) {
+        flex: 1 1 0;
+    }
+
+    .machine-sum-item .meter + b {
+        min-width: 4ch;
+        text-align: right;
+    }
+
+    .machine-pips {
+        display: flex;
+        flex: 1 1 auto;
+        gap: 3px;
+    }
+}
+
+@container (min-width: 560px) {
+    .machine-sum-item.is-extra {
+        display: flex;
+    }
+}
+
+/* A bar cut into its services */
+.machine-pip {
+    flex: 1 1 0;
+    max-width: 44px;     /* one alone mustn't read as a full meter */
+    height: 6px;
+    border-radius: 2px;
+    background: var(--idle);
+    transition: background var(--dur);
+}
+
+.machine-pip:first-child {
+    border-top-left-radius: 99px;
+    border-bottom-left-radius: 99px;
+}
+
+.machine-pip:last-child {
+    border-top-right-radius: 99px;
+    border-bottom-right-radius: 99px;
+}
+
+.machine-pip.ok {
+    background: var(--ok);
+}
+
+.machine-pip.warn {
+    background: var(--warn);
+}
+
+.machine-pip.bad {
+    background: var(--bad);
+}
+
+.machine-part.collapsed > :not(.machine-part-head) {
+    display: none;
+}
+
+/* A height set for the whole card isn't one for what's left of it */
+.machine-card.has-folded {
+    height: auto !important;
+}
+
+.machine-card.all-folded {
+    align-self: start;
+}
+
+.machine-card.all-folded .card-body {
+    padding-bottom: 6px;
+}
+
+@media (pointer: coarse) {
+    .machine-part-head {
+        min-height: 38px;
+    }
+}
+
+.machine-note {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 2px 0 8px;
+    font-size: 12px;
+    color: var(--warn);
+}
+
+.machine-note[hidden] {
+    display: none;
+}
+
+.machine-note .icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+}
+
+/* Off: its name and its power switch */
+.machine-card.is-off {
+    height: auto !important;
+    align-self: start;
+}
+
+.machine-card.is-off .card-body {
+    display: none;
+}
+
+.machine-card.is-off .card-head {
+    padding-bottom: 12px;
+}
+
 /* --------------------------------------------------------- media player */
 .media-card {
     overflow: hidden;

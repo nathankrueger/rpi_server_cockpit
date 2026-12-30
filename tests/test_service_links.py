@@ -33,3 +33,8 @@ def test_pages_load_service_links_before_page_script(template, page_script):
     assert page_script in scripts, scripts
     assert 'service-links.js' in scripts and scripts.index('service-links.js') < scripts.index(page_script), \
         f'{template} must load service-links.js before {page_script}: {scripts}'
+
+
+def test_the_dashboard_loads_machines_js_before_it_is_needed():
+    scripts = page_scripts('index.html')
+    assert scripts.index('service-links.js') < scripts.index('machines.js') < scripts.index('dashboard.js')

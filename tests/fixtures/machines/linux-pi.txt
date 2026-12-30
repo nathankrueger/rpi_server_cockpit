@@ -1,0 +1,54 @@
+@cores 4
+@os Debian GNU/Linux 12 (bookworm)
+@stat cpu  490348 294 257091 266814263 35070 0 6674 0 0 0
+@mem MemTotal: 8256576
+@mem MemAvailable: 7158112
+@load 0.11 0.10 0.03 1/313 518317
+@up 669603.52 2668142.63
+@net wlan1 73236875675 5123091443
+@temp 60600
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/tailscaled.service
+@systemd Rss=48463872
+@systemd Id=tailscaled.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=10635330
+@systemd-user Result=success
+@systemd-user NRestarts=0
+@systemd-user ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/pycatalog_webapp.service
+@systemd-user Rss=292519936
+@systemd-user Id=pycatalog_webapp.service
+@systemd-user LoadState=loaded
+@systemd-user ActiveState=active
+@systemd-user SubState=running
+@systemd-user ActiveEnterTimestampMonotonic=11292755
+@end
+@stat cpu  490355 294 257093 266815461 35070 0 6674 0 0 0
+@mem MemTotal: 8256576
+@mem MemAvailable: 7155040
+@load 0.10 0.10 0.03 1/313 518327
+@up 669606.54 2668154.61
+@net wlan1 73241405675 5123468943
+@temp 60050
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/tailscaled.service
+@systemd Rss=48463872
+@systemd Id=tailscaled.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=10635330
+@systemd-user Result=success
+@systemd-user NRestarts=0
+@systemd-user ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/pycatalog_webapp.service
+@systemd-user Rss=292519936
+@systemd-user Id=pycatalog_webapp.service
+@systemd-user LoadState=loaded
+@systemd-user ActiveState=active
+@systemd-user SubState=running
+@systemd-user ActiveEnterTimestampMonotonic=11292755
+@end

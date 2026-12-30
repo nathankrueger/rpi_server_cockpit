@@ -228,6 +228,11 @@ Your PC should now appear as a card in the "Remote Machines" group on the dashbo
 > `"alt_hosts": ["192.168.1.x"]`: it reads as online, and gets the SSH
 > shutdown, at whichever address answers.
 
+To also see the PC's CPU, memory and GPU there, and start and stop programs on it
+(Tailscale, ComfyUI, a llama.cpp server…), add a `services` list: see *What Runs on
+a Remote Machine* in `config/README.md`. If SSH on your PC opens WSL, say so with
+`"shell_type": "wsl"`; if it opens the Windows command prompt, `"shell_type": "cmd"`.
+
 ---
 
 ## Firewall scheme (the durable fix)

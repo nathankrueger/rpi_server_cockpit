@@ -2,6 +2,7 @@
 from flask_socketio import emit
 
 from app_state import automation_state, automation_lock
+from utils.onlookers import remote_machines as onlookers
 
 
 def register_socketio_handlers(socketio):
@@ -27,6 +28,11 @@ def register_socketio_handlers(socketio):
     def handle_disconnect():
         """Handle client disconnection."""
         print('Client disconnected')
+
+    @socketio.on('look_at_machines')
+    def handle_look_at_machines(data=None):
+        """A Dashboard is on screen: its remote machines are worth asking."""
+        onlookers.look()
 
     @socketio.on('request_automation_state')
     def handle_request_state(data=None):

@@ -17,6 +17,7 @@ import time
 
 from config_loader import get_all_remote_machines
 from utils.remote_machine_utils import find_machine_host, resolve_hosts
+from utils.remote_shell import ssh_command
 from utils.subprocess_helper import run as _run
 
 from . import parse, scripts
@@ -30,17 +31,6 @@ _TS_OS = {'linux', 'macOS', 'windows'}      # phones and tablets take no SSH
 
 class NodeError(ValueError):
     """Something to tell the person asking."""
-
-
-def ssh_command(host, user, port=22, key=None, shell='linux'):
-    """ssh to a shell reading its script from stdin. WSL behind Windows' sshd
-    takes no command, but its login shell reads stdin just as well."""
-    cmd = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new',
-           '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3', '-p', str(port)]
-    if key:
-        cmd += ['-i', key]
-    cmd.append(f'{user}@{host}')
-    return cmd if shell == 'wsl' else cmd + ['bash -s']
 
 
 def tailscale_status():

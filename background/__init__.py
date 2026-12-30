@@ -8,6 +8,7 @@ from .service_broadcaster import (
 )
 from .internet_monitor import internet_connectivity_monitor
 from .device_broadcaster import device_status_broadcaster
+from .machine_watcher import start_machine_watcher
 
 _threads = []
 
@@ -32,3 +33,4 @@ def start_all_background_threads():
 
     start_remote_machine_poller()
     start_service_health_poller()
+    start_machine_watcher()

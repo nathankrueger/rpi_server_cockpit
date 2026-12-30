@@ -10,7 +10,7 @@
  * and collapsed. All of it persists per browser.
  *
  * Live data arrives over socket.io (`service_status`, `system_stats`,
- * `device_status`, `automation_update`, `remote_machine_progress`); on tab
+ * `device_status`, `machine_status`, `automation_update`, `remote_machine_progress`); on tab
  * focus the page also re-pulls state over HTTP because a backgrounded tab's
  * socket can go zombie (see CLAUDE.md "Stale-tab recovery").
  */
@@ -75,6 +75,7 @@ function serviceIconName(svc) {
     if (/gateway|proxy|nginx|caddy|traefik|router/.test(s)) return 'network';
     if (/docker|container|podman/.test(s)) return 'layers';
     if (/music|audio|mpd|snapcast/.test(s)) return 'music';
+    if (/comfy|diffusion|llama|ollama|llm|sidekick/.test(s)) return 'sparkles';
     return 'server';
 }
 
@@ -220,20 +221,29 @@ function renderServices() {
     if (lastStatus) handleServiceStatusUpdate(lastStatus);
 }
 
+// What a tile's or row's controls do: this server's services, remote machines,
+// and a remote machine's services (static/machines.js; its id is "machine/service")
+const ENTITY_KINDS = {
+    svc: { domId: id => id, toggle: id => toggleService(id), restart: id => restartService(id) },
+    rm: { domId: id => `rm-${id}`, toggle: id => toggleRemoteMachine(id), restart: id => restartRemoteMachine(id) },
+    ms: { domId: id => msDomId(id), toggle: id => toggleMachineService(id), restart: id => controlMachineService(id, 'restart') },
+};
+
 /** The controls shared by tiles and rows for one service / machine. */
 function entityControls(kind, item) {
-    const domId = kind === 'rm' ? `rm-${item.id}` : item.id;
+    const does = ENTITY_KINDS[kind];
+    const domId = does.domId(item.id);
     const dot = h('span.dot', { id: `${domId}-indicator` });
     const title = h('span.row-title', { text: displayName(item), title: displayName(item) });
     const sub = h('span.row-sub', { id: `${domId}-status`, text: 'Checking…' });
     const sw = h('button.switch', {
         type: 'button', role: 'switch', 'aria-checked': 'false', id: `${domId}-toggle`,
         'aria-label': `${kind === 'rm' ? 'Power' : 'Run'} ${displayName(item)}`,
-        onclick: () => (kind === 'rm' ? toggleRemoteMachine(item.id) : toggleService(item.id)),
+        onclick: () => does.toggle(item.id),
     });
     const details = h('button.btn.btn-ghost.btn-icon.btn-sm', {
         type: 'button', title: 'Details', 'aria-label': `${displayName(item)} details`,
-        onclick: () => (kind === 'rm' ? showRemoteMachineDetails(item.id) : showServiceDetails(item.id)),
+        onclick: () => openDetails(kind, item.id),
     }, icon('info'));
     let link = null;
     if (item.link_url) {
@@ -249,9 +259,9 @@ function entityControls(kind, item) {
     // service you can't switch off (e.g. Tailscale while connected over it).
     const restart = h('button.restart-btn', {
         type: 'button', id: `${domId}-restart`, title: 'Restart', 'aria-label': `Restart ${displayName(item)}`,
-        disabled: true, onclick: () => (kind === 'rm' ? restartRemoteMachine(item.id) : restartService(item.id)),
+        disabled: true, onclick: () => does.restart(item.id),
     }, icon('rotate-ccw'));
-    const controls = h('div.svc-controls', restart, sw);
+    const controls = item.control === false ? null : h('div.svc-controls', restart, sw);
     return { domId, dot, title, sub, sw, details, link, restart, controls };
 }
 
@@ -452,8 +462,15 @@ let lastLogText = '';
 function updateDetailsSubtitle() {
     const subtitle = document.getElementById('modal-subtitle');
     if (!subtitle || !detailsContext) return;
-    if (detailsContext.kind !== 'svc') {
+    if (detailsContext.kind === 'rm') {
         setText(subtitle, machineStatus[detailsContext.id] ? 'Online' : 'Offline');
+        return;
+    }
+    if (detailsContext.kind === 'ms') {
+        const { key, machine, svc } = machineService(detailsContext.id);
+        const st = machineServiceStatus(key);
+        setText(subtitle, `${displayName(machine)} · ${machineServiceText(svc, st, machineInfo[machine.id])}`);
+        document.getElementById('modal-restart').hidden = !(svc.control && st && st.running);
         return;
     }
     const svc = servicesConfig.find(s => s.id === detailsContext.id) || {};
@@ -466,13 +483,17 @@ function updateDetailsSubtitle() {
     setText(subtitle, bits.join(' · '));
 }
 
+function machineServiceUrl(key) {
+    return `/api/remote_machine/${key.replace('/', '/service/')}`;
+}
+
 async function loadDetails() {
     if (!detailsContext) return;
     if (detailsContext.view === 'logs') return loadLogs(true);
     const { kind, id } = detailsContext;
     const output = document.getElementById('modal-output');
     output.textContent = 'Loading…';
-    const url = kind === 'rm' ? `/api/remote_machine/details/${id}` : `/api/service/details/${id}`;
+    const url = kind === 'rm' ? `/api/remote_machine/details/${id}` : kind === 'ms' ? `${machineServiceUrl(id)}/details` : `/api/service/details/${id}`;
     try {
         const data = await C.fetchJSON(url, {}, 30000);
         output.textContent = data.success ? data.output : `Error: ${data.error}`;
@@ -517,7 +538,8 @@ function renderLogs(text) {
 }
 
 async function loadLogs(showLoading) {
-    if (!detailsContext || detailsContext.kind !== 'svc') return;
+    if (!detailsContext || detailsContext.kind === 'rm') return;
+    const { kind, id } = detailsContext;
     const output = document.getElementById('modal-output');
     if (showLoading) {
         output.textContent = 'Loading logs…';
@@ -526,14 +548,15 @@ async function loadLogs(showLoading) {
     const lines = document.getElementById('logs-lines').value;
     const priority = document.getElementById('logs-priority').value;
     const params = new URLSearchParams({ lines });
-    if (priority) params.set('priority', priority);
+    if (priority && kind === 'svc') params.set('priority', priority);
     try {
-        const data = await C.fetchJSON(`/api/service/${encodeURIComponent(detailsContext.id)}/logs?${params}`, {}, 20000);
-        if (!detailsContext || detailsContext.view !== 'logs') return;
+        const base = kind === 'ms' ? machineServiceUrl(id) : `/api/service/${encodeURIComponent(id)}`;
+        const data = await C.fetchJSON(`${base}/logs?${params}`, {}, 35000);
+        if (!detailsContext || detailsContext.view !== 'logs' || detailsContext.id !== id) return;
         lastLogText = data.output || '';
         renderLogs(lastLogText);
     } catch (error) {
-        output.textContent = `Couldn't read the journal: ${error.message}`;
+        output.textContent = `Couldn't read the log: ${error.message}`;
     }
 }
 
@@ -551,21 +574,22 @@ function setDetailsView(view) {
     document.querySelectorAll('#details-tabs [data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === view ? 'true' : 'false'));
     document.getElementById('logs-toolbar').hidden = view !== 'logs';
     if (view !== 'logs') setLogsFollow(false);
-    C.store.set('cockpit.detailsView', view);
+    if (!document.getElementById('details-tabs').hidden) C.store.set('cockpit.detailsView', view);
     loadDetails();
 }
 
 function openDetails(kind, id, view) {
-    const item = kind === 'rm'
-        ? remoteMachinesConfig.find(m => m.id === id)
+    const item = kind === 'rm' ? remoteMachinesConfig.find(m => m.id === id)
+        : kind === 'ms' ? machineService(id).svc
         : servicesConfig.find(s => s.id === id);
-    const wanted = view || (kind === 'svc' ? (C.store.get('cockpit.detailsView') || 'status') : 'status');
-    detailsContext = { kind, id, view: kind === 'svc' ? wanted : 'status' };
+    const hasLogs = kind === 'svc' || (kind === 'ms' && item.logs);
+    detailsContext = { kind, id, view: hasLogs ? view || C.store.get('cockpit.detailsView') || 'status' : 'status' };
     setText('modal-title', item ? displayName(item) : id);
     const chip = document.getElementById('modal-icon');
     C.clear(chip).appendChild(icon(kind === 'rm' ? 'pc' : serviceIconName(item || { id })));
-    document.getElementById('modal-restart').hidden = kind === 'rm';
-    document.getElementById('details-tabs').hidden = kind === 'rm';
+    document.getElementById('modal-restart').hidden = kind !== 'svc';
+    document.getElementById('details-tabs').hidden = !hasLogs;
+    document.getElementById('logs-priority').hidden = kind !== 'svc';
     document.getElementById('logs-filter').value = '';
     updateDetailsSubtitle();
     C.openModal('serviceModal');
@@ -573,7 +597,6 @@ function openDetails(kind, id, view) {
 }
 
 function showServiceDetails(service, view) { openDetails('svc', service, view); }
-function showRemoteMachineDetails(machineId) { openDetails('rm', machineId); }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -654,8 +677,7 @@ async function restartService(service) {
 }
 
 async function restartFromDetails() {
-    if (!detailsContext || detailsContext.kind !== 'svc') return;
-    restartService(detailsContext.id);
+    if (detailsContext) ENTITY_KINDS[detailsContext.kind].restart(detailsContext.id);
 }
 
 // ============================================================ remote machines
@@ -669,7 +691,9 @@ async function loadRemoteMachines() {
 }
 
 function renderRemoteMachines(grid) {
-    const { ungrouped, groups } = groupBy(remoteMachinesConfig);
+    // A watched machine is a card of its own; the others are a tile, or rows of their group's card
+    watchedMachines().forEach(m => grid.appendChild(buildMachineCard(m)));
+    const { ungrouped, groups } = groupBy(remoteMachinesConfig.filter(m => !m.watch));
     ungrouped.forEach(m => grid.appendChild(buildEntityTile('rm', m, 'pc')));
     groups.forEach((items, name) => {
         if (items.length === 1) {
@@ -781,8 +805,8 @@ async function toggleRemoteMachine(machineId) {
 }
 
 function updateRemoteMachineUI(machineId, statusData) {
-    const toggle = document.getElementById(`rm-${machineId}-toggle`);
-    if (!toggle) return;
+    if (!document.getElementById(`rm-${machineId}-status`)) return;
+    const toggle = document.getElementById(`rm-${machineId}-toggle`);   // none with `control: false`
     const isRunning = typeof statusData === 'boolean' ? statusData : !!statusData.running;
     machineStatus[machineId] = isRunning;
 
@@ -804,7 +828,7 @@ function updateRemoteMachineUI(machineId, statusData) {
         } else {
             return; // progress messages own the status text meanwhile
         }
-    } else {
+    } else if (toggle) {
         toggle.classList.remove('pending', 'disabled');
     }
 
@@ -812,9 +836,12 @@ function updateRemoteMachineUI(machineId, statusData) {
     // Polled on a slower cadence than online status, so it may lag by ~15s.
     const watts = (statusData && typeof statusData === 'object') ? statusData.watts : null;
     const wattsStr = (typeof watts === 'number') ? ` · ${watts.toFixed(1)} W` : '';
+    // A watched one says how long it's been up, like its services below it
+    const stats = isRunning && machineInfo[machineId] && machineInfo[machineId].stats;
+    const state = stats && stats.booted ? `Up ${uptimeText(stats.booted)}` : isRunning ? 'Online' : 'Offline';
     if (typeof watts === 'number') pushEntitySample(`rm-${machineId}`, watts);
-    setEntityState(`rm-${machineId}`, isRunning ? 'ok' : 'bad', `${isRunning ? 'Online' : 'Offline'}${wattsStr}`);
-    setSwitch(toggle, isRunning);
+    setEntityState(`rm-${machineId}`, isRunning ? 'ok' : 'bad', `${state}${wattsStr}`);
+    if (toggle) setSwitch(toggle, isRunning);
 }
 
 // ============================================================ devices (media players, ...)
@@ -1334,7 +1361,9 @@ function updateDevicesSummary(statusMap) {
     if (statusMap) lastDeviceStatus = Object.assign(lastDeviceStatus, statusMap);
     const onlineMachines = remoteMachinesConfig.filter(m => machineStatus[m.id]).length;
     const parts = [];
-    if (remoteMachinesConfig.length) parts.push(`${onlineMachines} of ${remoteMachinesConfig.length} machines online`);
+    const machines = remoteMachinesConfig.length;
+    const asked = remoteMachinesConfig.some(m => machineStatus[m.id] !== undefined);
+    if (machines) parts.push(asked ? `${onlineMachines} of ${machines} machines online` : `${machines} machine${machines === 1 ? '' : 's'}`);
     const playing = devicesConfig.filter(d => lastDeviceStatus[d.id] && lastDeviceStatus[d.id].playing).length;
     if (devicesConfig.length) parts.push(playing ? `${playing} playing` : `${devicesConfig.length} player${devicesConfig.length > 1 ? 's' : ''} idle`);
     setText('devices-summary', parts.join(' · '));
@@ -1346,6 +1375,7 @@ function renderDevicesSection() {
     // Remote Machines first, then device tiles (media players, ...)
     renderRemoteMachines(grid);
     renderDevices(grid);
+    placeMachineCards();
     const total = devicesConfig.length + remoteMachinesConfig.length;
     setText('devices-count', String(total));
     // Hide the whole section when nothing is registered
@@ -1889,7 +1919,9 @@ function handleServiceStatusUpdate(status) {
     // Remote machines (status keys are prefixed with rm_)
     remoteMachinesConfig.forEach(machine => {
         const key = `rm_${machine.id}`;
-        if (Object.prototype.hasOwnProperty.call(status, key)) updateRemoteMachineUI(machine.id, status[key]);
+        if (!Object.prototype.hasOwnProperty.call(status, key)) return;
+        updateRemoteMachineUI(machine.id, status[key]);
+        if (machine.watch) noteMachineOnline(machine.id, !!status[key].running);
     });
     updateInternetUI(status.internet);
     updateServicesSummary();
@@ -2287,7 +2319,10 @@ const socket = io({
 });
 
 C.setConnection('connecting');
-socket.on('connect', () => C.setConnection('live'));
+socket.on('connect', () => {
+    C.setConnection('live');
+    lookAtMachines();
+});
 socket.on('disconnect', () => C.setConnection('connecting', 'Reconnecting…'));
 socket.on('connect_error', () => C.setConnection('offline', 'Server unreachable'));
 
@@ -2299,6 +2334,7 @@ document.addEventListener('visibilitychange', () => {
     fetchInitialStatus();
     fetchInitialSystemStats();
     fetchInitialDeviceStatus();
+    fetchMachineStatus();
     if (socket.disconnected) socket.connect();
     else socket.emit('request_all_automation_states');
 });
@@ -2306,6 +2342,7 @@ document.addEventListener('visibilitychange', () => {
 socket.on('automation_update', (data) => updateAutomationUI(data.automation, data.state));
 socket.on('system_stats', (stats) => handleSystemStatsUpdate(stats));
 socket.on('service_status', (status) => handleServiceStatusUpdate(status));
+socket.on('machine_status', (status) => handleMachineStatus(status));
 socket.on('device_status', (status) => handleDeviceStatusUpdate(status));
 socket.on('ui_state_changed', (evt) => C.sync.onRemoteChange(evt));
 socket.on('remote_machine_progress', (data) => {
@@ -2419,7 +2456,7 @@ C.registerCommands(() => {
         cmds.push({ group: 'Services', icon: 'info', title: `${displayName(svc)} status`, keywords: 'details systemctl', run: () => showServiceDetails(svc.id, 'status') });
         cmds.push({ group: 'Services', icon: 'list', title: `${displayName(svc)} logs`, keywords: 'journal journalctl', run: () => showServiceDetails(svc.id, 'logs') });
     });
-    remoteMachinesConfig.forEach(m => {
+    remoteMachinesConfig.filter(m => m.control !== false).forEach(m => {
         const on = !!machineStatus[m.id];
         cmds.push({
             group: 'Machines', icon: 'power', danger: on,
@@ -2429,6 +2466,7 @@ C.registerCommands(() => {
         });
         if (on) cmds.push({ group: 'Machines', icon: 'rotate-ccw', title: `Restart ${displayName(m)}`, keywords: 'reboot power cycle', run: () => restartRemoteMachine(m.id) });
     });
+    cmds.push(...machineServiceCommands());
     Object.values(automationConfigs).forEach(auto => {
         const running = automationStates[auto.name] && automationStates[auto.name].running;
         cmds.push({
@@ -2484,6 +2522,7 @@ async function init() {
 
     await Promise.all([servicesP, devicesP]);
     // Fetch initial data (will be updated via WebSocket after this)
+    fetchMachineStatus();
     fetchInitialStatus();
     fetchInitialSystemStats();
     fetchInitialDeviceStatus();

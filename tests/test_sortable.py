@@ -157,11 +157,11 @@ def _render(template, seed_js, test_js, tmp_path):
     return page
 
 
-def _run(page, width, height):
+def _run(page, width, height, budget=60000):
     proc = subprocess.run(
         [CHROMIUM, '--headless=new', '--no-sandbox', '--disable-gpu',
          '--disable-dev-shm-usage', '--hide-scrollbars',
-         f'--window-size={width},{height}', '--virtual-time-budget=60000',
+         f'--window-size={width},{height}', f'--virtual-time-budget={budget}',
          '--dump-dom', page.as_uri()],
         capture_output=True, text=True, timeout=180,
     )

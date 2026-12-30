@@ -17,7 +17,7 @@ from tests.test_sortable import _assert_all, _run
 CHROMIUM = shutil.which('chromium') or shutil.which('chromium-browser')
 
 BOOTED = ['/api/ui_state', '/api/timeseries/renames', '/api/services', '/api/remote_machines',
-          '/api/devices', '/api/automations', '/api/status', '/api/system', '/api/devices/status']
+          '/api/remote_machines/status', '/api/devices', '/api/automations', '/api/status', '/api/system', '/api/devices/status']
 
 BOOT = {url: FIXTURES[url] for url in BOOTED if url in FIXTURES}
 BOOT['/api/ui_state'] = {'revision': 9, 'updated': {}, 'values': {

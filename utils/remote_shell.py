@@ -1,4 +1,5 @@
-"""One shell on a machine, its output line by line while it runs.
+"""A shell on a machine: the ssh command for it, and a session whose output is
+read line by line while it runs (the speed test, the machine watcher).
 
 The process belongs to a real OS thread, which blocks on its pipe; the run loop
 (a green thread under eventlet) only takes lines off a deque. Reading the pipe
@@ -10,7 +11,18 @@ from collections import deque
 
 from utils.subprocess_helper import _eventlet_active
 
-MAX_LINES = 20000   # far more than a test prints
+MAX_LINES = 20000   # far more than anything here prints between two looks
+
+
+def ssh_command(host, user, port=22, key=None, shell='linux', run='bash -s'):
+    """ssh to a shell reading its script from stdin. WSL behind Windows' sshd
+    takes no command, but its login shell reads stdin just as well."""
+    cmd = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=accept-new',
+           '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3', '-p', str(port)]
+    if key:
+        cmd += ['-i', key]
+    cmd.append(f'{user}@{host}')
+    return cmd if shell == 'wsl' else cmd + [run]
 
 
 def _real(name, module):
@@ -30,7 +42,7 @@ class Session:
         self._proc = None
         self._closing = False
         self.ended = False
-        _real('threading', threading).Thread(target=self._pump, daemon=True, name='iPerf session').start()
+        _real('threading', threading).Thread(target=self._pump, daemon=True, name='Remote shell').start()
 
     def _pump(self):
         try:
@@ -61,6 +73,15 @@ class Session:
         while self._lines:
             out.append(self._lines.popleft())
         return out
+
+    def send(self, line=''):
+        """A line on its stdin, for a script that listens there."""
+        if self._proc and not self._closing:
+            try:
+                self._proc.stdin.write(line.encode() + b'\n')
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                pass            # gone: read() and `ended` say so
 
     def close(self):
         """End the job: closing stdin stops it, on this machine or another."""

@@ -6,7 +6,6 @@
   nodes.py    which machines there are (this one, the remote machines, your own
               Tailscale machines), what's known of each, and which adapter of one
               reaches which of another
-  session.py  one shell on a machine (local, or over SSH), its output line by line
   runner.py   one test at a time: server up, client run, the live state, history
   store.py    config/iperf.json (SSH logins) and iperf_state.json (past tests)
   service.py  the web server's one instance of all this

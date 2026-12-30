@@ -14,9 +14,10 @@ import threading
 import time
 import uuid
 
+from utils.remote_shell import Session
+
 from . import parse, scripts
 from .nodes import FRESH_S, NodeError, linked
-from .session import Session
 
 SECONDS = (5, 10, 20, 30)
 STREAMS = (1, 2, 4, 8)

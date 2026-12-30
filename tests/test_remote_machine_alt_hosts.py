@@ -210,10 +210,12 @@ def test_poller_reports_online_at_an_alternate_address(monkeypatch, listener):
     monkeypatch.setattr(sb, 'get_all_remote_machines', lambda: machines)
     monkeypatch.setattr(sb, '_poll_wattage', lambda pool, ms: None)
     monkeypatch.setattr(sb, '_rm_status', {})
+    monkeypatch.setattr(sb, 'get_socketio', lambda: None)
+    sb.onlookers.look()
 
     def stop(s):
         raise _OneRound
-    monkeypatch.setattr(sb, 'time', types.SimpleNamespace(sleep=stop, time=time.time))
+    monkeypatch.setattr(sb, 'time', types.SimpleNamespace(sleep=stop, time=time.time, monotonic=time.monotonic))
     with pytest.raises(_OneRound):
         sb._remote_machine_poller()
     assert sb._rm_status == {'pi5ap': True, 'gone': False, 'single': True, 'nohost': False}

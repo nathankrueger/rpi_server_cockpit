@@ -1,0 +1,74 @@
+@cores 16
+@os Ubuntu 24.04.4 LTS
+@stat cpu  387242449 236657872 110726899 3646498749 9152710 0 3006119 0 0 0
+@mem MemTotal: 30570728
+@mem MemAvailable: 19936764
+@load 10.97 17.09 19.35 19/1512 1500142
+@up 2759443.76 36464987.49
+@temp 84625
+@amd 0 100794368 2147483648
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/smbd.service
+@systemd Rss=10141696
+@systemd Id=smbd.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=1699658446345
+@systemd
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/tailscaled.service
+@systemd Rss=34500608
+@systemd Id=tailscaled.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=34723245
+@systemd-user Result=success
+@systemd-user NRestarts=6
+@systemd-user ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/pycatalog_webapp.service
+@systemd-user Rss=1352609792
+@systemd-user Id=pycatalog_webapp.service
+@systemd-user LoadState=loaded
+@systemd-user ActiveState=active
+@systemd-user SubState=running
+@systemd-user ActiveEnterTimestampMonotonic=2728060334354
+@end
+@stat cpu  387242457 236660977 110727186 3646500153 9152711 0 3006128 0 0 0
+@mem MemTotal: 30570728
+@mem MemAvailable: 19303392
+@load 10.97 17.09 19.35 14/1468 1500234
+@up 2759446.80 36465001.53
+@temp 83500
+@amd 0 100794368 2147483648
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/smbd.service
+@systemd Rss=10149888
+@systemd Id=smbd.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=1699658446345
+@systemd
+@systemd Result=success
+@systemd NRestarts=0
+@systemd ControlGroup=/system.slice/tailscaled.service
+@systemd Rss=34500608
+@systemd Id=tailscaled.service
+@systemd LoadState=loaded
+@systemd ActiveState=active
+@systemd SubState=running
+@systemd ActiveEnterTimestampMonotonic=34723245
+@systemd-user Result=success
+@systemd-user NRestarts=6
+@systemd-user ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/pycatalog_webapp.service
+@systemd-user Rss=1352609792
+@systemd-user Id=pycatalog_webapp.service
+@systemd-user LoadState=loaded
+@systemd-user ActiveState=active
+@systemd-user SubState=running
+@systemd-user ActiveEnterTimestampMonotonic=2728060334354
+@end

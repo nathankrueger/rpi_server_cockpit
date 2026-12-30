@@ -32,6 +32,11 @@ def resolve_hosts(machine_config):
 _last_answered = {}
 
 
+def last_answered(machine_id):
+    """The address a machine last answered at (it may be off by now), or None."""
+    return _last_answered.get(machine_id)
+
+
 def find_machine_host(machine_config, exclude=(), **probe_kw):
     """The address a machine answers at right now (its SSH port accepts a TCP
     connection), or None if none does.

@@ -50,3 +50,14 @@ test('fixed URLs pass through untouched', () => {
     assert.equal(L.resolve('https://example.com/x', 'manserv', '100.73.91.18'), 'https://example.com/x');
     assert.equal(L.resolve(null, 'manserv', '100.73.91.18'), null);
 });
+
+test('a service on a remote machine: its LAN address, or its Tailscale name for someone coming that way', () => {
+    const U = 'http://{host}:8188', pc = { host: '192.168.1.20', tailscale: 'big-pc' };
+    assert.equal(L.resolveMachine(U, pc, '192.168.1.5'), 'http://192.168.1.20:8188');
+    assert.equal(L.resolveMachine(U, pc, 'pi.local'), 'http://192.168.1.20:8188');
+    assert.equal(L.resolveMachine(U, pc, 'pi.tail1.ts.net'), 'http://big-pc:8188');
+    assert.equal(L.resolveMachine(U, pc, '100.73.91.18'), 'http://big-pc:8188');
+    assert.equal(L.resolveMachine(U, { host: '192.168.1.20' }, '100.73.91.18'), 'http://192.168.1.20:8188');
+    assert.equal(L.resolveMachine('http://big-pc/', pc, '192.168.1.5'), 'http://big-pc/');
+    assert.equal(L.resolveMachine(null, pc, '192.168.1.5'), null);
+});

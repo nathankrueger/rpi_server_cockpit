@@ -70,8 +70,20 @@
         return linkUrl.replace(/\{hostname\}/g, serverHostname);
     }
 
+    /**
+     * The same for a service on a remote machine: `{host}` is that machine's
+     * LAN address, or its Tailscale name (`tailscale` in its config) for
+     * someone viewing over Tailscale, who may be on another network.
+     */
+    function resolveMachine(linkUrl, machine, pageHost) {
+        if (!linkUrl) return null;
+        const host = (usePageHost(pageHost) && machine.tailscale) || machine.host;
+        return host ? linkUrl.replace(/\{host\}/g, host) : null;
+    }
+
     return {
         resolve: resolve,
+        resolveMachine: resolveMachine,
         utils: { isTailscaleHost: isTailscaleHost, isBareName: isBareName, usePageHost: usePageHost },
     };
 });

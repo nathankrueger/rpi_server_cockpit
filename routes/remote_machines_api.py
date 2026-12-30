@@ -12,6 +12,8 @@ from app_state import (
     DEBUG_MODE,
     get_socketio,
 )
+from machines.service import ACTIONS, NotFound, describe, machines
+from utils.onlookers import remote_machines as onlookers
 from utils import (
     resolve_hosts,
     find_machine_host,
@@ -51,17 +53,64 @@ def _emit_progress(machine_id, message, state=None):
 @remote_machines_bp.route('/api/remote_machines')
 def get_machines():
     """Get all remote machine configurations (safe fields only)."""
-    machines = get_all_remote_machines()
     result = []
-    for m in machines:
+    for m in get_all_remote_machines():
         result.append({
             'id': m['id'],
             'display_name': m.get('display_name', m['id'].upper()),
             'group': m.get('group'),
             'link_url': m.get('link_url'),
             'type': 'remote_machine',
+            # where its services' links go: {host} in a link_url (static/service-links.js)
+            'host': m.get('host'),
+            'tailscale': m.get('tailscale'),
+            'control': m.get('control') is not False,
+            'watch': describe(m),
         })
     return jsonify(result)
+
+
+# --- What a watched machine is doing, and its services (machines/) ---
+
+@remote_machines_bp.route('/api/remote_machines/status')
+def get_machines_status():
+    """{id: {state, message, stats, services}} of the watched machines (cached;
+    pushed as `machine_status` on every sample). Asking is looking: they're only
+    connected to while somebody is (utils/onlookers.py; an open page says so
+    with `look_at_machines`)."""
+    onlookers.look()
+    return jsonify(machines().public())
+
+
+@remote_machines_bp.route('/api/remote_machine/<machine_id>/service/<service_id>', methods=['POST'])
+def control_machine_service(machine_id, service_id):
+    """Body: {"action": "start" | "stop" | "restart"}."""
+    data = request.get_json(silent=True)
+    action = data.get('action') if isinstance(data, dict) else None
+    if action not in ACTIONS:
+        return jsonify({'success': False, 'error': 'Invalid action'}), 400
+    try:
+        error = machines().control(machine_id, service_id, action)
+    except NotFound as e:
+        return jsonify({'success': False, 'error': str(e)}), 404
+    return jsonify({'success': error is None, 'error': error})
+
+
+@remote_machines_bp.route('/api/remote_machine/<machine_id>/service/<service_id>/<any(details, logs):view>')
+def get_machine_service_text(machine_id, service_id, view):
+    """Its status as its own system tells it, or the end of its log (?lines=N)."""
+    try:
+        lines = int(request.args.get('lines', 200))
+    except ValueError:
+        return jsonify({'success': False, 'error': 'lines must be an integer'}), 400
+    try:
+        output = (machines().logs(machine_id, service_id, lines) if view == 'logs'
+                  else machines().details(machine_id, service_id))
+    except NotFound as e:
+        return jsonify({'success': False, 'error': str(e)}), 404
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 502
+    return jsonify({'success': True, 'output': output})
 
 
 @remote_machines_bp.route('/api/remote_machine/control/<machine_id>', methods=['POST'])
@@ -77,6 +126,8 @@ def control_machine(machine_id):
     config = get_remote_machine_config(machine_id)
     if not config:
         return jsonify({'success': False, 'error': 'Unknown machine'}), 404
+    if config.get('control') is False:
+        return jsonify({'success': False, 'error': 'This one has no power switch here (control is off in its config)'}), 409
 
     # Prevent concurrent operations on the same machine
     with remote_machine_ops_lock:
@@ -239,6 +290,12 @@ def get_machine_details(machine_id):
         f"Status: {status}",
         f"SSH User: {config.get('ssh_user', 'N/A')}",
     ]
+    watched = machines().public().get(machine_id)
+    if watched:
+        machines().poke(machine_id)     # someone's looking: a refused login is tried again
+        lines.append(f"Watched: {watched['message'] or watched['state']}")
+        if watched['stats'] and watched['stats']['os']:
+            lines.append(f"System: {watched['stats']['os']}")
     if current_op:
         lines.append(f"Operation in progress: {current_op}")
     if config.get('plug_name'):

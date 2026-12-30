@@ -21,6 +21,8 @@ from utils import (
     find_machine_host,
     read_plug_wattage,
 )
+from machines.service import machines as watched_machines
+from utils.onlookers import remote_machines as onlookers
 from utils.service_health import HEALTH_POLL_INTERVAL_S, evaluate as evaluate_health
 
 # Latest application-level health of services with a `health_url`, keyed by
@@ -29,7 +31,8 @@ from utils.service_health import HEALTH_POLL_INTERVAL_S, evaluate as evaluate_he
 _svc_health = {}
 _svc_health_lock = threading.Lock()
 
-# Latest remote machine statuses, written by the poller thread, read by broadcaster
+# Which remote machines answer, written by the poller thread, read by the
+# broadcaster. One that hasn't been asked (nobody was looking) isn't in here.
 _rm_status = {}
 _rm_status_lock = threading.Lock()
 
@@ -65,48 +68,92 @@ def _poll_wattage(pool, machines):
             _rm_watts.update(results)
 
 
-def _remote_machine_poller():
-    """Continuously poll remote machine status in a background thread.
+def _check_machine(machine):
+    """Whether it answers at any of its addresses (see `alt_hosts`)."""
+    mid = machine['id']
+    try:
+        # A watched machine that just sent a sample needn't be asked. (Each ask
+        # is three lines in a Windows machine's ssh log, and a process there.)
+        online = watched_machines().just_heard_from(mid) or bool(
+            resolve_hosts(machine) and find_machine_host(machine, retries=1, retry_delay=0.15))
+    except Exception as e:
+        print(f"Error asking whether {mid} is on: {e}")
+        online = False
+    with _rm_status_lock:
+        known, _rm_status[mid] = _rm_status.get(mid), online
+    if known is None or (online and not known):
+        _push_machines()    # somebody just opened the page, or is waiting for it to boot
 
-    Uses reduced retries (1 instead of 2) since we poll frequently —
-    a missed blip will be caught on the next cycle.
+
+def _remote_machine_poller():
+    """Asks the remote machines whether they're on, every 3 s while somebody has
+    the dashboard open; not at all otherwise.
+
+    One retry instead of two: a missed blip is caught on the next round.
     """
     pool = ThreadPoolExecutor(max_workers=4)
-    last_wattage_poll = 0.0
+    last_wattage_poll = float('-inf')
     while True:
+        if not onlookers.anyone():
+            # What was true then may not be when the next one looks
+            with _rm_status_lock:
+                _rm_status.clear()
+            with _rm_watts_lock:
+                _rm_watts.clear()
+            onlookers.wait()
+            last_wattage_poll = float('-inf')
         try:
             machines = get_all_remote_machines()
-            futures = {}
-            for machine in machines:
-                hosts = resolve_hosts(machine)
-                if hosts:
-                    # Online if any of its addresses answers (see `alt_hosts`);
-                    # tried one after another, so the wait scales with them.
-                    futures[machine['id']] = (pool.submit(
-                        find_machine_host, machine, retries=1, retry_delay=0.15,
-                    ), 5 * len(hosts))
-                else:
-                    futures[machine['id']] = None
-
-            results = {}
-            for machine_id, entry in futures.items():
-                try:
-                    results[machine_id] = (entry[0].result(timeout=entry[1]) is not None
-                                           if entry else False)
-                except Exception:
-                    results[machine_id] = False
-
-            with _rm_status_lock:
-                _rm_status.update(results)
-
+            asked = [pool.submit(_check_machine, m) for m in machines]
             # Wattage on its own slower cadence so the online check stays snappy
-            if time.time() - last_wattage_poll >= _WATTAGE_POLL_INTERVAL:
-                last_wattage_poll = time.time()
+            watts_due = time.monotonic() - last_wattage_poll >= _WATTAGE_POLL_INTERVAL
+            if watts_due:
+                last_wattage_poll = time.monotonic()
                 _poll_wattage(pool, machines)
+                _push_machines()
+            for future in asked:
+                future.result(timeout=30)
         except Exception as e:
             print(f"Error in remote machine poller: {e}")
 
         time.sleep(3)
+
+
+def _machine_entries():
+    """The remote machines' entries of `service_status`: those asked so far."""
+    with _rm_status_lock:
+        online = dict(_rm_status)
+    with _rm_watts_lock:
+        watts = dict(_rm_watts)
+    return {f"rm_{m['id']}": {
+        'running': online[m['id']],
+        'memory_bytes': None,
+        'type': 'remote_machine',
+        'watts': watts.get(m['id']),
+    } for m in get_all_remote_machines() if m['id'] in online}
+
+
+def _keep_status(status):
+    """Into the cache, less the machines nobody has asked lately. The whole of it."""
+    with service_status_lock:
+        for key in [k for k in service_status_cache if k.startswith('rm_') and k not in status]:
+            del service_status_cache[key]
+        service_status_cache.update(status)
+        return dict(service_status_cache)
+
+
+def _push_machines():
+    """The machines' states now, not with the next round of service statuses."""
+    status = _keep_status(_machine_entries())
+    socketio = get_socketio()
+    if socketio and 'internet' in status:       # before the first round there's only half of it
+        socketio.emit('service_status', status, namespace='/')
+
+
+def remote_machine_online(machine_id):
+    """Whether it answered the poller's last look; None if it hasn't been asked."""
+    with _rm_status_lock:
+        return _rm_status.get(machine_id)
 
 
 def start_remote_machine_poller():
@@ -173,26 +220,13 @@ def service_status_broadcaster():
                 if status.get(sid, {}).get('running'):
                     status[sid]['health'] = health
 
-            # Read latest remote machine statuses (non-blocking)
-            with _rm_status_lock:
-                rm_snapshot = dict(_rm_status)
-            with _rm_watts_lock:
-                watts_snapshot = dict(_rm_watts)
-            for machine in get_all_remote_machines():
-                mid = machine['id']
-                status[f"rm_{mid}"] = {
-                    'running': rm_snapshot.get(mid, False),
-                    'memory_bytes': None,
-                    'type': 'remote_machine',
-                    'watts': watts_snapshot.get(mid),
-                }
+            status.update(_machine_entries())
 
             # Add internet status from its own cache
             with internet_status_lock:
                 status['internet'] = internet_status_cache['connected']
 
-            with service_status_lock:
-                service_status_cache.update(status)
+            _keep_status(status)
             socketio = get_socketio()
             if socketio:
                 socketio.emit('service_status', status, namespace='/')

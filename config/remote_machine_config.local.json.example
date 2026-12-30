@@ -17,7 +17,32 @@
       "enabled": true,
       "shutdown_timeout": 60,
       "post_shutdown_delay": 5,
-      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here. alt_hosts: other addresses the same machine may be at (e.g. a USB WiFi dongle that's sometimes unplugged vs onboard WiFi), tried after host; it's online, and gets the SSH shutdown, at whichever answers"
+      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here. alt_hosts: other addresses the same machine may be at (e.g. a USB WiFi dongle that's sometimes unplugged vs onboard WiFi), tried after host; it's online, and gets the SSH shutdown, at whichever answers",
+      "tailscale": null,
+      "services": [
+        {"id": "jellyfin", "display_name": "Jellyfin", "name": "jellyfin", "link_url": "http://{host}:8096"},
+        {"id": "notes", "display_name": "Notes", "kind": "systemd-user", "name": "notes"},
+        {"id": "smbd", "display_name": "Samba", "name": "smbd", "control": false}
+      ]
+    },
+    {
+      "id": "gaming_pc",
+      "display_name": "Gaming PC",
+      "host": "192.168.1.51",
+      "ssh_user": "me",
+      "shell_type": "wsl",
+      "shutdown_command": "shutdown.exe /s /t 0",
+      "plug_name": "PC Plug",
+      "plug_ip": "192.168.1.61",
+      "group": "Remote Machines",
+      "enabled": true,
+      "tailscale": "gaming-pc",
+      "services": [
+        {"id": "comfyui", "display_name": "ComfyUI", "kind": "windows-task", "name": "comfyui", "port": 8188, "process": "ComfyUI\\main.py",
+         "link_url": "http://{host}:8188", "on_demand": true, "log_file": "E:\\ComfyUI_windows_portable\\comfyui.log"},
+        {"id": "tailscale", "display_name": "Tailscale", "kind": "windows-service", "name": "Tailscale"}
+      ],
+      "comment": "services: what the dashboard shows and controls on it (see config/README.md); with it, or with \"monitor\": true, the machine's CPU, memory and GPU are shown too"
     }
   ]
 }
