@@ -72,3 +72,50 @@ def test_stop_success_is_done(client, machine, monkeypatch):
 
 def test_unknown_action_rejected(client, machine):
     assert client.post('/api/remote_machine/control/pc', json={'action': 'reboot'}).status_code == 400
+
+
+# --- when is it off? (`off_watts`) ------------------------------------------------
+
+def test_a_pi_is_not_off_at_what_it_draws_while_running(client, machine, monkeypatch):
+    """A Pi 5 idles at 3-4 W, under the 5 W that means "off" for a PC: with its
+    own `off_watts` its power is cut only once it has really gone quiet."""
+    import utils.remote_machine_utils as rmu
+    api, events, calls, wait_done = machine
+    pi = {'id': 'pc', 'host': '10.0.0.9', 'ssh_user': 'me', 'plug_ip': '10.0.0.10', 'off_watts': 2.5}
+    monkeypatch.setattr(api, 'get_remote_machine_config', lambda mid: pi)
+    draws = iter([3.9, 4.2, None, 3.0, 1.4])      # still shutting down, a failed read, then halted
+    monkeypatch.setattr(rmu, 'read_plug_wattage', lambda **k: next(draws))
+    monkeypatch.setattr(rmu, 'time', types.SimpleNamespace(sleep=lambda s: None, time=time.time))
+    client.post('/api/remote_machine/control/pc', json={'action': 'stop'})
+    wait_done()
+    assert next(draws, 'all read') == 'all read', 'every reading above 2.5 W was waited out'
+    assert calls[-1] == 'plug_off' and events[-1] == ('OFFLINE', 'done')
+
+
+@pytest.mark.parametrize('config,expected', [({}, 5.0), ({'off_watts': None}, 5.0), ({'off_watts': 2.5}, 2.5), ({'off_watts': 8}, 8.0)])
+def test_off_watts(config, expected):
+    from utils import off_watts
+    assert off_watts(config) == expected
+
+
+@pytest.mark.parametrize('bad', ['2.5 W', '2.5', 0, -1, True, [], float('nan'), float('inf')])
+def test_a_bad_off_watts_stops_nothing(client, machine, monkeypatch, bad):
+    """Not the default instead: that could be too high, which cuts the power of a running machine."""
+    api, events, calls, wait_done = machine
+    monkeypatch.setattr(api, 'get_remote_machine_config', lambda mid: {
+        'id': mid, 'host': '10.0.0.9', 'ssh_user': 'me', 'plug_ip': '10.0.0.10', 'off_watts': bad})
+    client.post('/api/remote_machine/control/pc', json={'action': 'restart'})
+    wait_done()
+    assert calls == [], 'neither shut down nor switched'
+    assert events[-1][1] == 'failed' and 'OFF_WATTS' in events[-1][0]
+
+
+@pytest.mark.parametrize('on', [True, False])
+def test_start_leaves_a_running_machine_alone(client, machine, monkeypatch, on):
+    """Starting is off, then on, at the plug: it would cut the power of one that's running."""
+    api, events, calls, wait_done = machine
+    monkeypatch.setattr(api, 'find_machine_host', lambda cfg, exclude=(), **k: cfg['host'] if on else None)
+    client.post('/api/remote_machine/control/pc', json={'action': 'start'})
+    wait_done()
+    assert calls == ([] if on else ['plug_off', 'sleep_3', 'plug_on'])
+    assert events[-1] == (('ALREADY ON', 'failed') if on else ('PLUG ON — BOOTING...', 'done'))

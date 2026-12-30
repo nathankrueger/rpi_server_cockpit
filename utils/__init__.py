@@ -21,4 +21,5 @@ from .remote_machine_utils import (
     read_plug_wattage,
     wait_for_offline,
     wait_for_power_idle,
+    off_watts,
 )

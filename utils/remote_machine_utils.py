@@ -214,7 +214,26 @@ def wait_for_offline(hosts, port=22, timeout=60, poll_interval=2):
     return False
 
 
-def wait_for_power_idle(plug_name=None, plug_ip=None, threshold=5.0,
+# Below this many watts at its plug a machine counts as fully off, unless its
+# config says otherwise (`off_watts`). Right for a PC, which idles at tens of
+# watts; far too high for a Raspberry Pi 5, which can idle at 3 W: it would
+# pass while still shutting down, and lose its power mid-write.
+DEFAULT_OFF_WATTS = 5.0
+
+
+def off_watts(config):
+    """The machine's `off_watts`: how little it draws once it's fully off."""
+    value = config.get('off_watts')
+    if value is None:
+        return DEFAULT_OFF_WATTS
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 1000:
+        # Never fall back to the default here: it may be higher than what was
+        # meant, and too high cuts the power of a running machine.
+        raise ValueError(f'off_watts must be a number of watts above 0, not {value!r}')
+    return float(value)
+
+
+def wait_for_power_idle(plug_name=None, plug_ip=None, threshold=DEFAULT_OFF_WATTS,
                         timeout=120, poll_interval=5, progress_fn=None):
     """Poll plug wattage until it drops below threshold (PC fully off).
 

@@ -132,10 +132,15 @@ load, memory, GPU and network traffic, and each service with a switch, restart, 
 logs. `"monitor": true` shows the numbers without any services, `"monitor":
 false` turns it all off. It needs `ssh_user` and the dashboard's SSH key;
 nothing is installed on the machine, and nothing is asked of it while nobody
-has the dashboard open.
+has the dashboard open with its Devices section unfolded.
 
 `"control": false` on the machine itself shows it without a power switch: for
 one that has no smart plug, which you couldn't switch back on from here.
+
+`"off_watts"`: Stop shuts the machine down over SSH and cuts its power once it
+draws less than this at the plug. Left out it's 5, right for a PC. **Give a
+Raspberry Pi 5 `2.5`**: it can idle at 3 W, so 5 would cut its power while it's
+still shutting down. Too low does no harm: the plug is left on and you're told.
 
 | key | |
 |---|---|

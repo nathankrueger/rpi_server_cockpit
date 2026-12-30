@@ -53,6 +53,7 @@ FIXTURES = {
     '/api/remote_machines': [],
     '/api/devices': [],
     '/api/devices/status': {},
+    '/api/devices/look': {'players': {}, 'machines': {}},
     '/api/server_config': {'service_status_interval': 5, 'system_stats_interval': 2},
     '/api/ui_state': {'revision': 0, 'values': {}, 'updated': {}},
     '/api/service/alpha/logs': {'success': True, 'unit': 'alpha', 'output':

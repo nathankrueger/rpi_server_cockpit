@@ -8,7 +8,8 @@ a command endpoint, and an artwork proxy.
 from flask import Blueprint, jsonify, request, Response
 
 from config_loader import get_all_devices, get_device_config
-from app_state import device_status_cache, device_art_urls, device_status_lock
+from app_state import device_status_cache, device_art_urls, device_status_lock, device_status_heard
+from machines.service import machines
 from utils.device_types import (
     run_command,
     get_status_for,
@@ -17,11 +18,16 @@ from utils.device_types import (
     split_client_status,
 )
 from utils import bluos_utils, media_browse, media_index
+from utils.onlookers import devices as onlookers
 
 devices_bp = Blueprint('devices', __name__)
 
 # Commands that carry a numeric `value` payload.
 _VALUE_ACTIONS = {'volume', 'seek'}
+
+# How long a look waits for the players' first answer (tens of ms on the LAN);
+# one that's slower, or off, comes with the `device_status` event.
+FIRST_ANSWER_S = 1.0
 
 
 @devices_bp.route('/api/devices')
@@ -50,9 +56,24 @@ def get_devices():
 
 @devices_bp.route('/api/devices/status')
 def get_devices_status():
-    """Snapshot of the latest device statuses (for initial load / tab focus)."""
+    """Snapshot of the latest device statuses; empty while nobody looks at them
+    (it's in the page's HTML, also when its Devices are folded)."""
     with device_status_lock:
         return jsonify(dict(device_status_cache))
+
+
+@devices_bp.route('/api/devices/look')
+def look_at_devices():
+    """Somebody looks at the Devices section: for the next 50 s its players and
+    remote machines are asked how they are (utils/onlookers.py; the page repeats
+    it as the `look_at_devices` event). Answers {players, machines}: the players
+    as they are now, the machines as far as they've answered."""
+    onlookers.look()
+    if get_all_devices():
+        device_status_heard.wait(FIRST_ANSWER_S)
+    with device_status_lock:
+        players = dict(device_status_cache)
+    return jsonify({'players': players, 'machines': machines().public()})
 
 
 @devices_bp.route('/api/device/<device_id>/command', methods=['POST'])
@@ -98,7 +119,8 @@ def _fresh_status(device_id, device):
         raw_status['online'] = True
         status, art_url = split_client_status(device_id, raw_status)
         with device_status_lock:
-            device_status_cache[device_id] = status
+            if onlookers.anyone():      # else nobody keeps it up to date
+                device_status_cache[device_id] = status
             device_art_urls[device_id] = art_url
         return status
     except Exception:

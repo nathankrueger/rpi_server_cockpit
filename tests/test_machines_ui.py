@@ -44,6 +44,7 @@ def fixtures():
     ] + [{'id': 'old1', 'display_name': 'Old One', 'group': 'Computers', 'watch': None},
          {'id': 'old2', 'display_name': 'Old Two', 'group': 'Computers', 'watch': None, 'control': False}]
     fix['/api/remote_machines/status'] = {'pc': live(pc, 'windows'), 'amd': live(AMD, 'linux-amd'), 'pi': live(PI, 'linux-pi')}
+    fix['/api/devices/look'] = {'players': {}, 'machines': fix['/api/remote_machines/status']}
     fix['/api/status'].update({f'rm_{m}': {'running': True, 'watts': 51.44} for m in ('pc', 'amd', 'pi')})
     fix['/api/status'].update({'rm_old1': {'running': True}, 'rm_old2': {'running': False}})
     fix['/api/remote_machine/pc/service/comfyui/logs'] = {'success': True, 'output': 'Starting server\nERROR: out of memory'}
@@ -292,8 +293,8 @@ check('one folded last time starts folded', part('pi', 'services').classList.con
 """
 
 LOOKING = HEAD + r"""
-const looks = () => window.__sent.filter(e => e === 'look_at_machines').length;
-const asks = () => window.__gets.filter(p => p === '/api/remote_machines/status').length;
+const looks = () => window.__sent.filter(e => e === 'look_at_devices').length;
+const asks = () => window.__gets.filter(p => p === '/api/devices/look').length;
 const n = looks();
 await wait(41000);
 check('on screen, it says so every 20 s', looks() - n === 2, [n, looks()]);
@@ -313,6 +314,58 @@ await wait(100);
 check('back on screen, it asks at once', asks() === before + 1, [before, asks()]);
 push('pc', s => { s.stats.cpu = 50; });
 check('and is itself again', !card('pc').classList.contains('is-waiting') && meter('pc', 'cpu').value === '50%');
+"""
+
+FOLDED_SECTION = HEAD + r"""
+const looks = () => window.__sent.filter(e => e === 'look_at_devices').length + window.__gets.filter(p => p === '/api/devices/look').length;
+const section = $('section-devices'), fold = section.querySelector('.section-toggle'), sw = $('rm-pc-toggle');
+const summary = () => text('devices-summary');
+const palette = async () => {
+  Cockpit.openPalette();
+  await wait(50);
+  const input = document.querySelector('.palette input, #palette input, [class*=palette] input');
+  input.value = 'big pc'; input.dispatchEvent(new Event('input', {bubbles: true}));
+  await wait(50);
+  const found = Array.from(document.querySelectorAll('[class*=palette-item]')).map(e => e.textContent);
+  input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+  await wait(50);
+  return found.join(' | ');
+};
+check('it starts folded', section.classList.contains('collapsed'));
+await wait(41000);
+check('folded, nobody looks: not on load, not later', looks() === 0, window.__sent);
+check('and it only says what there is', summary() === '5 machines · 1 player', summary());
+let offers = await palette();
+check('the palette claims nothing either', /Power Big PC on or off/.test(offers) && !/Shut down Big PC|Restart Big PC|Stop Sidekick|Start ComfyUI on/.test(offers)
+  && /Start or stop Sidekick on Big PC/.test(offers) && /Sidekick on Big PC: details/.test(offers), offers);
+
+const status = FIX['/api/status'], plain = window.fetch;     // nobody else is looking: the server knows nothing either
+window.fetch = (url, opts) => plain(url, opts).then(r => String(url).endsWith('/api/status')
+  ? Object.assign({}, r, {json: () => Promise.resolve(window.__noMachines), text: () => Promise.resolve(JSON.stringify(window.__noMachines))}) : r);
+fold.click();
+check('unfolded, it looks at once', looks() === 1 && !section.classList.contains('collapsed'), looks());
+await wait(50);
+check('its power switch waits for an answer: Start cycles the power', sw.classList.contains('disabled') && $('rm-pc-restart').disabled);
+sw.click();
+check('so a click does nothing', posts().length === 0, posts());
+check('no claim yet', /^5 machines/.test(summary()), summary());
+__emit('service_status', status);
+check('it has answered', !sw.classList.contains('disabled') && sw.classList.contains('active') && !$('rm-pc-restart').disabled && /^4 of 5 machines online/.test(summary()), summary());
+__emit('device_status', {amp: {online: true, playing: true, state: 'play', title: 'So What', volume: 12}});
+check('and the player', / · 1 playing$/.test(summary()), summary());
+offers = await palette();
+check('now the palette knows', /Shut down Big PC/.test(offers) && !/on or off/.test(offers), offers);
+await wait(41000);
+check('it goes on looking', looks() === 3, looks());
+
+fold.click();
+await wait(61000);
+check('folded again, it stops', looks() === 3, looks());
+check('and takes its claims back', summary() === '5 machines · 1 player', summary());
+toggleBluosPlay('amp');
+await wait(20);
+const sentToAmp = window.__posts.filter(p => p.path === '/api/device/amp/command');
+check('play / pause from the palette doesn’t guess which', sentToAmp.length === 1 && sentToAmp[0].body.action === 'toggle', sentToAmp);
 """
 
 PLACED = HEAD + r"""
@@ -338,6 +391,7 @@ def test_before_any_machine_has_answered(tmp_path):
     fix = fixtures()
     fix['/api/status'] = {k: v for k, v in fix['/api/status'].items() if not k.startswith('rm_')}
     fix['/api/remote_machines/status'] = {m: {'state': 'connecting', 'message': None, 'stats': None, 'services': {}} for m in ('pc', 'amd', 'pi')}
+    fix['/api/devices/look'] = {'players': {}, 'machines': fix['/api/remote_machines/status']}
     test = r"""
 await wait(300);
 const $ = id => document.getElementById(id);
@@ -364,6 +418,15 @@ def test_folding_usage_and_services(tmp_path, width):
 
 def test_it_says_when_somebody_is_looking(tmp_path):
     _assert_all(_run(page(tmp_path, LOOKING), 1280, 1200, budget=150000))
+
+
+def test_folding_the_section_ends_the_look(tmp_path):
+    fix = fixtures()
+    fix['/api/devices'] = [{'id': 'amp', 'type': 'bluos', 'display_name': 'Amp', 'volume_max': 60}]
+    test = ("window.__noMachines = Object.fromEntries(Object.entries(FIX['/api/status']).filter(([k]) => !k.startsWith('rm_')));\n" + FOLDED_SECTION)
+    seed = """localStorage.clear();
+['full', 'compact'].forEach(c => localStorage.setItem(`cockpit.layout.${c}.dashboard.flag.section.devices.collapsed`, 'true'));"""
+    _assert_all(_run(_render_dashboard(tmp_path, f'const FIX = {json.dumps(fix)};\n{test}', seed, fixtures=fix), 1280, 1200, budget=400000))
 
 
 def test_a_refresh_stays_put(tmp_path):

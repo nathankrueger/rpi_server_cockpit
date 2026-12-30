@@ -620,17 +620,19 @@ def test_a_look_wakes_whoever_waits():
 
 
 def test_the_page_is_what_looks(api, monkeypatch):
-    """Its first load (the status is in its HTML), then its word every 20 s."""
+    """Its first look, then its word every 20 s."""
     from flask import Flask
     from flask_socketio import SocketIO
 
     import socketio_handlers
     there = Onlookers()
-    monkeypatch.setattr('routes.remote_machines_api.onlookers', there)
+    monkeypatch.setattr('routes.devices_api.onlookers', there)
     monkeypatch.setattr(socketio_handlers, 'onlookers', there)
-    api.client.get('/api/remote_machines'), api.client.get('/api/status')
-    assert not there.anyone(), 'other pages and programs ask for these'
-    api.client.get('/api/remote_machines/status')
+    monkeypatch.setattr('routes.devices_api.get_all_devices', lambda: [])
+    for path in ('/api/remote_machines', '/api/status', '/api/remote_machines/status', '/api/devices/status'):
+        assert api.client.get(path).status_code == 200
+    assert not there.anyone(), 'these are in every page’s HTML, also with its Devices folded'
+    assert set(api.client.get('/api/devices/look').get_json()['machines']) == {'pi', 'amd', 'pc'}
     assert there.anyone()
     there._until = 0
     app = Flask('t')
@@ -638,7 +640,7 @@ def test_the_page_is_what_looks(api, monkeypatch):
     socketio_handlers.register_socketio_handlers(io)
     page = io.test_client(app)
     assert not there.anyone(), 'being connected isn’t looking: a tab in the background is'
-    page.emit('look_at_machines')
+    page.emit('look_at_devices')
     assert there.anyone()
 
 
@@ -722,3 +724,78 @@ def test_a_machine_without_a_power_switch(client, monkeypatch):
     for action in ('stop', 'restart', 'start'):
         r = client.post('/api/remote_machine/control/fixed', json={'action': action})
         assert r.status_code == 409 and 'no power switch' in r.get_json()['error']
+
+
+# ------------------------------------------------------- the players, likewise
+
+@pytest.fixture
+def players(monkeypatch):
+    """The players' loop, one round at a time, on a player that can be asked."""
+    import app_state
+    import background.device_broadcaster as db
+    p = SimpleNamespace(db=db, asked=[], sent=[], there=Onlookers(), cache={}, heard=threading.Event(), up=True)
+
+    def status(device):
+        p.asked.append(device['id'])
+        if not p.up:
+            raise OSError('timed out')
+        return {'state': 'play', 'playing': True, 'volume': 12, 'image': None}
+    monkeypatch.setattr(db, 'get_all_devices', lambda: [{'id': 'amp', 'type': 'bluos'}])
+    monkeypatch.setattr(db, 'get_status_for', status)
+    monkeypatch.setattr(db, 'onlookers', p.there)
+    monkeypatch.setattr(db, 'device_status_cache', p.cache)
+    monkeypatch.setattr(db, 'device_status_heard', p.heard)
+    monkeypatch.setattr(db, 'get_socketio', lambda: SimpleNamespace(emit=lambda name, status, **kw: p.sent.append(status)))
+    monkeypatch.setattr(db, 'time', SimpleNamespace(sleep=ends))
+    monkeypatch.setattr(app_state, 'server_config', {'device_status_interval': 2})
+    return p
+
+
+def test_nobody_looks_no_player_is_asked(players, monkeypatch):
+    players.cache['amp'] = {'volume': 55}
+    players.heard.set()
+    monkeypatch.setattr(players.there, 'wait', ends)
+    with pytest.raises(Done):
+        players.db.device_status_broadcaster()
+    assert players.asked == [] and players.sent == []
+    assert players.cache == {} and not players.heard.is_set(), 'an old volume isn’t what the next one to look is told'
+
+
+@pytest.mark.parametrize('up', [True, False])
+def test_somebody_looks_and_the_player_is_asked(players, up):
+    players.up = up
+    players.there.look()
+    with pytest.raises(Done):
+        players.db.device_status_broadcaster()
+    assert players.asked == ['amp'] and players.heard.is_set()
+    assert players.cache['amp']['online'] is up and players.sent[0]['amp'].get('volume') == (12 if up else None)
+
+
+def test_a_look_answers_with_the_players_as_they_are(client, monkeypatch):
+    import routes.devices_api as api
+    there, cache, heard = Onlookers(), {}, threading.Event()
+    monkeypatch.setattr(api, 'onlookers', there)
+    monkeypatch.setattr(api, 'device_status_cache', cache)
+    monkeypatch.setattr(api, 'device_status_heard', heard)
+    monkeypatch.setattr(api, 'get_all_devices', lambda: [{'id': 'amp', 'type': 'bluos'}])
+
+    def answers():
+        there.wait()
+        time.sleep(0.05)
+        cache['amp'] = {'volume': 12}
+        heard.set()
+    threading.Thread(target=answers, daemon=True).start()
+    assert client.get('/api/devices/look').get_json()['players'] == {'amp': {'volume': 12}}, 'it waited for it'
+    cache.clear(), heard.clear()
+    monkeypatch.setattr(api, 'FIRST_ANSWER_S', 0.05)
+    assert client.get('/api/devices/look').get_json()['players'] == {}, 'but not for long: it comes with the event'
+
+
+def test_a_locked_windows_account_is_said_to_be_one(watch):
+    for machine, says in ((PC, 'may have locked me'), (PI, 'Connection reset by 10.0.0.5 port 22')):
+        w = watch(machine)
+        for t in range(12):
+            w.at(t)
+            FakeSession.all[-1].lines.append('Connection reset by 10.0.0.5 port 22')
+            FakeSession.all[-1].ended = True
+        assert w.state == 'error' and says in w.message, (machine['id'], w.state, w.message)

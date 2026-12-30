@@ -3,7 +3,7 @@
 Polls every configured device (BluOS players, etc.) by dispatching on its
 `type`, caches the result, and pushes it to all clients over the `device_status`
 WebSocket event. One offline/erroring device is reported as offline without
-killing the loop.
+killing the loop. Only while somebody looks at them (utils/onlookers.py).
 """
 import time
 
@@ -12,11 +12,13 @@ from app_state import (
     device_status_cache,
     device_art_urls,
     device_status_lock,
+    device_status_heard,
     server_config_lock,
     get_socketio,
 )
 import app_state
 from utils.device_types import get_status_for, split_client_status
+from utils.onlookers import devices as onlookers
 
 
 def device_status_broadcaster():
@@ -24,6 +26,12 @@ def device_status_broadcaster():
     print("Device status broadcaster started")
 
     while True:
+        if not onlookers.anyone():
+            # What's playing now, and how loud, isn't what the next one to look should be told
+            device_status_heard.clear()
+            with device_status_lock:
+                device_status_cache.clear()
+            onlookers.wait()
         try:
             status = {}
             art_urls = {}
@@ -41,6 +49,7 @@ def device_status_broadcaster():
             with device_status_lock:
                 device_status_cache.update(status)
                 device_art_urls.update(art_urls)
+            device_status_heard.set()
             socketio = get_socketio()
             if socketio:
                 socketio.emit('device_status', status, namespace='/')

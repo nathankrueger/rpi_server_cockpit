@@ -261,6 +261,8 @@ function entityControls(kind, item) {
         type: 'button', id: `${domId}-restart`, title: 'Restart', 'aria-label': `Restart ${displayName(item)}`,
         disabled: true, onclick: () => does.restart(item.id),
     }, icon('rotate-ccw'));
+    // Until it has answered: a click says Start, which cycles the power of one that's on
+    if (kind === 'rm') sw.classList.add('disabled');
     const controls = item.control === false ? null : h('div.svc-controls', restart, sw);
     return { domId, dot, title, sub, sw, details, link, restart, controls };
 }
@@ -1188,9 +1190,14 @@ function openLibrary(id, focusSearch, at) {
         togglePlay: () => toggleBluosPlay(id),
         onStatus: (status) => updateDeviceTile(id, status),
     });
+    if (devicesFolded()) lookAtDevices();       // its footer says what's playing
 }
 
 function toggleBluosPlay(id) {
+    if (!watchingDevices()) {       // from the palette, with Devices folded: whether it's playing isn't known here
+        deviceCommand(id, 'toggle');
+        return;
+    }
     const st = devicePlayback[id] || (devicePlayback[id] = { playing: false, holdUntil: 0 });
     const desired = !st.playing;
     st.playing = desired;
@@ -1356,16 +1363,76 @@ async function fetchInitialDeviceStatus() {
     }
 }
 
+// ---- asked only while somebody looks (utils/onlookers.py on the server)
+
+const devicesFolded = () => document.getElementById('section-devices').classList.contains('collapsed');
+
+/** Whether this page shows how the machines and players are: not in the
+ * background, nor with Devices folded, unless something still waits to hear. */
+function watchingDevices() {
+    if (document.visibilityState !== 'visible' || !(devicesConfig.length || remoteMachinesConfig.length)) return false;
+    return !devicesFolded() || C.isModalOpen('libraryModal')
+        || Object.keys(pendingRemoteMachineOps).length > 0 || Object.keys(machineServiceOps).length > 0;
+}
+
+/** "Somebody's looking": they're asked from now on, for 50 s at a time. */
+async function lookAtDevices() {
+    if (!watchingDevices()) return;
+    try {
+        const now = await C.fetchJSON('/api/devices/look');
+        handleDeviceStatusUpdate(now.players);
+        handleMachineStatus(now.machines);
+    } catch (error) {
+        console.error('Error looking at the devices:', error);
+    }
+}
+const keepLooking = () => { if (watchingDevices() && socket.connected) socket.emit('look_at_devices'); };
+setInterval(keepLooking, 20000);
+
+/** Nobody asked for a while: a machine that was off may be on by now, so its
+ * switch waits for the next answer (Start cycles the power). */
+function forgetMachines() {
+    remoteMachinesConfig.forEach(m => {
+        if (pendingRemoteMachineOps[m.id]) return;
+        delete machineStatus[m.id];
+        if (lastStatus) delete lastStatus[`rm_${m.id}`];
+        const toggle = document.getElementById(`rm-${m.id}-toggle`), restart = document.getElementById(`rm-${m.id}-restart`);
+        if (toggle) toggle.classList.add('disabled');
+        if (restart) restart.disabled = true;
+    });
+}
+
+function onDevicesFolded(folded) {
+    if (!folded) {
+        forgetMachines();
+        fetchInitialStatus();       // somebody else may be looking already
+        lookAtDevices();
+    }
+    updateDevicesSummary();
+}
+
+/** A palette entry for something whose state isn't known: unfolds Devices and goes there. */
+function showDevicesCommand(title, elementId) {
+    return { group: 'Machines', icon: 'pc', title, subtitle: 'Opens Devices, to see how it is first', keywords: 'power on off shut down restart stop start',
+        run: () => {
+            if (devicesFolded()) document.querySelector('#section-devices .section-toggle').click();
+            const el = document.getElementById(elementId);
+            if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } };
+}
+
 let lastDeviceStatus = {};
 function updateDevicesSummary(statusMap) {
     if (statusMap) lastDeviceStatus = Object.assign(lastDeviceStatus, statusMap);
     const onlineMachines = remoteMachinesConfig.filter(m => machineStatus[m.id]).length;
     const parts = [];
     const machines = remoteMachinesConfig.length;
-    const asked = remoteMachinesConfig.some(m => machineStatus[m.id] !== undefined);
+    const folded = devicesFolded();     // then nobody asks, and what was true may not be
+    const asked = !folded && remoteMachinesConfig.some(m => machineStatus[m.id] !== undefined);
     if (machines) parts.push(asked ? `${onlineMachines} of ${machines} machines online` : `${machines} machine${machines === 1 ? '' : 's'}`);
     const playing = devicesConfig.filter(d => lastDeviceStatus[d.id] && lastDeviceStatus[d.id].playing).length;
-    if (devicesConfig.length) parts.push(playing ? `${playing} playing` : `${devicesConfig.length} player${devicesConfig.length > 1 ? 's' : ''} idle`);
+    const heard = !folded && devicesConfig.some(d => lastDeviceStatus[d.id]);
+    if (devicesConfig.length) parts.push(heard && playing ? `${playing} playing` : `${devicesConfig.length} player${devicesConfig.length > 1 ? 's' : ''}${heard ? ' idle' : ''}`);
     setText('devices-summary', parts.join(' · '));
 }
 
@@ -2295,6 +2362,7 @@ function setupSections() {
             const on = !section.classList.contains('collapsed');
             flag.set(on);
             apply(on);
+            if (id === 'devices') onDevicesFolded(on);
         });
     });
     grids.sections = Layout.attach(container, {
@@ -2321,7 +2389,7 @@ const socket = io({
 C.setConnection('connecting');
 socket.on('connect', () => {
     C.setConnection('live');
-    lookAtMachines();
+    keepLooking();
 });
 socket.on('disconnect', () => C.setConnection('connecting', 'Reconnecting…'));
 socket.on('connect_error', () => C.setConnection('offline', 'Server unreachable'));
@@ -2329,12 +2397,16 @@ socket.on('connect_error', () => C.setConnection('offline', 'Server unreachable'
 // The WebSocket can go zombie after sleep / NAT timeout / background-tab
 // throttling — socket.io still reads `connected` but no messages flow.
 // On tab focus, pull fresh state over HTTP (what a manual refresh does).
+let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible') {
+        hiddenAt = Date.now();
+        return;
+    }
+    if (Date.now() - hiddenAt > 45000) forgetMachines();
     fetchInitialStatus();
     fetchInitialSystemStats();
-    fetchInitialDeviceStatus();
-    fetchMachineStatus();
+    lookAtDevices();
     if (socket.disconnected) socket.connect();
     else socket.emit('request_all_automation_states');
 });
@@ -2457,6 +2529,10 @@ C.registerCommands(() => {
         cmds.push({ group: 'Services', icon: 'list', title: `${displayName(svc)} logs`, keywords: 'journal journalctl', run: () => showServiceDetails(svc.id, 'logs') });
     });
     remoteMachinesConfig.filter(m => m.control !== false).forEach(m => {
+        if (!watchingDevices() || machineStatus[m.id] === undefined) {
+            cmds.push(showDevicesCommand(`Power ${displayName(m)} on or off…`, m.watch ? `rm-${m.id}-card` : `rm-${m.id}-toggle`));
+            return;
+        }
         const on = !!machineStatus[m.id];
         cmds.push({
             group: 'Machines', icon: 'power', danger: on,
@@ -2526,6 +2602,7 @@ async function init() {
     fetchInitialStatus();
     fetchInitialSystemStats();
     fetchInitialDeviceStatus();
+    lookAtDevices();
 
     await autosP;
     // Now that automation cards exist in the DOM, request current states from the

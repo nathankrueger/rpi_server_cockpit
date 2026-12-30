@@ -16,8 +16,8 @@
       "group": "Remote Machines",
       "enabled": true,
       "shutdown_timeout": 60,
-      "post_shutdown_delay": 5,
-      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here. alt_hosts: other addresses the same machine may be at (e.g. a USB WiFi dongle that's sometimes unplugged vs onboard WiFi), tried after host; it's online, and gets the SSH shutdown, at whichever answers",
+      "off_watts": 5,
+      "comment": "Remote machines are per-install: the base file ships empty, so every machine is defined here. alt_hosts: other addresses the same machine may be at (e.g. a USB WiFi dongle that's sometimes unplugged vs onboard WiFi), tried after host; it's online, and gets the SSH shutdown, at whichever answers. off_watts: below this draw at the plug it counts as fully off and its power is cut (5 if left out, right for a PC); a Raspberry Pi 5 needs 2.5, since it can idle at 3 W",
       "tailscale": null,
       "services": [
         {"id": "jellyfin", "display_name": "Jellyfin", "name": "jellyfin", "link_url": "http://{host}:8096"},

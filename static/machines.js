@@ -9,7 +9,7 @@
  *
  * Status arrives as `machine_status` {id: {state, message, stats, services}},
  * one machine at a time, every few seconds. The server only asks the machines
- * while somebody is looking, so a page that's on screen says so (lookAtMachines).
+ * while somebody is looking: see lookAtDevices() in dashboard.js.
  */
 const machineInfo = {};             // machine id -> its last status
 const machineServiceOps = {};       // "machine/service" -> {action, settled: time the server said done}
@@ -38,7 +38,6 @@ function machineServiceStatus(key) {
 
 const msDomId = (key) => `ms-${key.replace('/', '-')}`;
 
-/** Also a look: it has the server connect to them. */
 async function fetchMachineStatus() {
     if (!remoteMachinesConfig.length) return;
     try {
@@ -47,12 +46,6 @@ async function fetchMachineStatus() {
         console.error('Error fetching machine status:', error);
     }
 }
-
-/** "Somebody's looking", for the next 50 s (utils/onlookers.py). */
-function lookAtMachines() {
-    if (remoteMachinesConfig.length && document.visibilityState === 'visible' && socket.connected) socket.emit('look_at_machines');
-}
-setInterval(lookAtMachines, 20000);
 
 function handleMachineStatus(statuses) {
     Object.keys(statuses || {}).forEach(mid => {
@@ -396,10 +389,12 @@ function toggleMachineService(key) {
 
 function machineServiceCommands() {
     const cmds = [];
+    const asked = watchingDevices();        // else what's known of them may be old
     watchedMachines().forEach(m => m.watch.services.forEach(svc => {
         const key = `${m.id}/${svc.id}`;
-        const st = machineServiceStatus(key);
+        const st = asked ? machineServiceStatus(key) : null;
         const what = `${displayName(svc)} on ${displayName(m)}`;
+        if (!asked && svc.control) cmds.push(showDevicesCommand(`Start or stop ${what}…`, `rm-${m.id}-card`));
         const subtitle = machineServiceText(svc, st, machineInfo[m.id]);
         if (st && !st.missing && svc.control) {
             cmds.push({ group: 'Machines', icon: st.running ? 'power' : 'play', danger: st.running, title: `${st.running ? 'Stop' : 'Start'} ${what}`,

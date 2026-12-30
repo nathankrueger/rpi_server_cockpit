@@ -60,6 +60,8 @@ device_status_cache = {}
 # Raw artwork URL per device (server-side only, read by the art proxy). Guarded by device_status_lock.
 device_art_urls = {}
 device_status_lock = threading.Lock()
+# Set once the devices have been asked since somebody looked; until then the cache is empty.
+device_status_heard = threading.Event()
 
 # Track in-progress remote machine power operations (prevents double-clicks)
 remote_machine_operations = {}  # {machine_id: 'starting' | 'stopping'}

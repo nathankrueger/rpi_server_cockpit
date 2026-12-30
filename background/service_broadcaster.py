@@ -22,7 +22,7 @@ from utils import (
     read_plug_wattage,
 )
 from machines.service import machines as watched_machines
-from utils.onlookers import remote_machines as onlookers
+from utils.onlookers import devices as onlookers
 from utils.service_health import HEALTH_POLL_INTERVAL_S, evaluate as evaluate_health
 
 # Latest application-level health of services with a `health_url`, keyed by

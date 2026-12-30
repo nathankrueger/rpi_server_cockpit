@@ -1,9 +1,10 @@
 """Is anyone looking? Work that's only worth doing for a page that shows it
-(asking the remote machines how they are) runs while one says so.
+(asking the remote machines and the players how they are) runs while one says so.
 
 A look holds for LEASE_S, and an open page repeats it well within that
-(Dashboard: every 20 s while it's on screen). So a closed tab, a locked phone
-and a cut connection all end it alike, with nothing to clean up.
+(Dashboard: every 20 s while it's on screen with its Devices section unfolded).
+So a closed tab, a locked phone, a folded section and a cut connection all end
+it alike, with nothing to clean up.
 """
 import threading
 import time
@@ -31,4 +32,4 @@ class Onlookers:
                 self._changed.wait()
 
 
-remote_machines = Onlookers()
+devices = Onlookers()      # the Dashboard's Devices section: remote machines and players

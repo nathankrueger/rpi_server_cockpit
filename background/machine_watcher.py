@@ -6,7 +6,7 @@ import time
 from app_state import remote_machine_operations, remote_machine_ops_lock
 from machines import service
 from machines.watcher import RESTING
-from utils.onlookers import remote_machines as onlookers
+from utils.onlookers import devices as onlookers
 from utils.remote_machine_utils import last_answered
 
 from .service_broadcaster import remote_machine_online

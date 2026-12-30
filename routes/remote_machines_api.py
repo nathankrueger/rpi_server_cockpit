@@ -13,7 +13,6 @@ from app_state import (
     get_socketio,
 )
 from machines.service import ACTIONS, NotFound, describe, machines
-from utils.onlookers import remote_machines as onlookers
 from utils import (
     resolve_hosts,
     find_machine_host,
@@ -21,6 +20,7 @@ from utils import (
     control_kasa_plug,
     wait_for_offline,
     wait_for_power_idle,
+    off_watts,
 )
 
 if not DEBUG_MODE:
@@ -75,10 +75,9 @@ def get_machines():
 @remote_machines_bp.route('/api/remote_machines/status')
 def get_machines_status():
     """{id: {state, message, stats, services}} of the watched machines (cached;
-    pushed as `machine_status` on every sample). Asking is looking: they're only
-    connected to while somebody is (utils/onlookers.py; an open page says so
-    with `look_at_machines`)."""
-    onlookers.look()
+    pushed as `machine_status` on every sample). They're only connected to while
+    somebody looks (GET /api/devices/look), which this isn't: it's in the page's
+    HTML, also when its Devices are folded."""
     return jsonify(machines().public())
 
 
@@ -178,6 +177,14 @@ def control_machine(machine_id):
         timeout = config.get('shutdown_timeout', 60)
         plug_name = config.get('plug_name')
         plug_ip = config.get('plug_ip')
+        try:
+            threshold = off_watts(config)
+        except ValueError as e:
+            # Before anything is shut down: without it there's no telling when
+            # the power may be cut.
+            print(f"Cannot stop {machine_id}: {e}")
+            _emit_progress(machine_id, 'OFF_WATTS IN ITS CONFIG IS NOT A NUMBER OF WATTS', state='failed')
+            return False
 
         # Step 1: Graceful shutdown via SSH, at whichever of its addresses
         # answers (see `alt_hosts`). If ssh fails at one (e.g. a host-key
@@ -210,7 +217,7 @@ def control_machine(machine_id):
         _emit_progress(machine_id, 'MONITORING POWER...')
         power_idle = wait_for_power_idle(
             plug_name=plug_name, plug_ip=plug_ip,
-            threshold=5.0, timeout=120, poll_interval=5,
+            threshold=threshold, timeout=120, poll_interval=5,
             progress_fn=lambda msg: _emit_progress(machine_id, msg),
         )
 
@@ -240,7 +247,15 @@ def control_machine(machine_id):
         time.sleep(RESTART_OFF_WAIT_S)
         start_sequence()
 
-    sequence = {'start': start_sequence, 'stop': stop_sequence, 'restart': restart_sequence}[action]
+    def start_if_off():
+        """Starting cycles the power, so never a machine that's running (a page
+        that hadn't heard of it yet, somebody else who was faster)."""
+        if find_machine_host(config) is not None:
+            _emit_progress(machine_id, 'ALREADY ON', state='failed')
+            return
+        start_sequence()
+
+    sequence = {'start': start_if_off, 'stop': stop_sequence, 'restart': restart_sequence}[action]
 
     def target():
         try:
@@ -302,5 +317,10 @@ def get_machine_details(machine_id):
         lines.append(f"Smart Plug: {config['plug_name']}")
     if config.get('plug_ip'):
         lines.append(f"Smart Plug IP: {config['plug_ip']}")
+    if config.get('plug_name') or config.get('plug_ip'):
+        try:
+            lines.append(f"Counts as off below: {off_watts(config):g} W")
+        except ValueError as e:
+            lines.append(f"Config problem: {e}")
 
     return jsonify({'success': True, 'output': '\n'.join(lines), 'service': machine_id})

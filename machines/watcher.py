@@ -22,6 +22,10 @@ RETRY_S = (3, 10, 30, 60)
 # A refused login is asked again rarely: it mustn't look like someone guessing.
 RETRY_LOGIN_S = (60, 600, 3600)
 _LOGIN = re.compile(r'Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Too many authentication')
+# Answers, then hangs up. From Windows that's what a locked account looks like: its
+# sshd can't log a locked user on, key or not (R16, 2026-12-30: Chrome's own wrong
+# passwords locked it for 10 minutes, three times in a day).
+_HUNG_UP = re.compile(r'Connection (reset|closed) by \S+ port \d+')
 
 
 class Watcher:
@@ -116,6 +120,9 @@ class Watcher:
             self._forget()
         elif self._failures > 1:
             self.state, self.message = 'error', self._last_words[:200] or 'The connection ended'
+            if is_windows(self.machine) and _HUNG_UP.search(self._last_words):
+                self.message = (f"Windows hangs up at the login: it may have locked {self.machine.get('ssh_user') or 'the account'} "
+                                'for a few minutes, after wrong passwords. Trying again every minute.')
         else:
             self.state = 'connecting'
         return self._expire(now) or before != (self.state, self.message)

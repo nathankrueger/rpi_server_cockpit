@@ -162,8 +162,15 @@ def fake_device(monkeypatch):
     return commands
 
 
-def test_device_command_returns_and_caches_address_free_status(client, fake_device):
+def test_device_command_returns_and_caches_address_free_status(client, fake_device, monkeypatch):
     import app_state
+    from utils.onlookers import Onlookers
+    there = Onlookers()
+    monkeypatch.setattr('routes.devices_api.onlookers', there)
+    client.post('/api/device/dev/command', json={'action': 'volume', 'value': '20'})
+    assert app_state.device_status_cache['dev'] == {}, 'nobody looks: nobody would keep it up to date'
+    fake_device.clear()
+    there.look()
     resp = client.post('/api/device/dev/command', json={'action': 'volume', 'value': '20'})
     assert resp.status_code == 200
     status = resp.get_json()['status']
