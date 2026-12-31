@@ -2,6 +2,9 @@
 server config, stocks, weather)."""
 import io
 import json
+from datetime import date, datetime, time, timedelta
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -285,7 +288,115 @@ def test_stock_symbol_is_url_quoted(client, monkeypatch):
     assert urls[0].startswith('https://query1.finance.yahoo.com/v8/finance/chart/..%2F..%2Fv1%2Fx%3Fevil%3D1%23?')
 
 
+class _Yahoo:
+    """Yahoo's chart endpoint for one made-up symbol: a close a weekday (none on
+    `closed`), dearer by 1 each time, stamped at the open like the real one."""
+
+    def __init__(self, first, last, closed=(), tz='America/New_York'):
+        self.tz, self.asked = tz, []
+        self.closes, day, price = {}, first, 100.0
+        while day <= last:
+            if day.weekday() < 5 and day not in closed:
+                self.closes[day] = price
+                price += 1
+            day += timedelta(days=1)
+
+    def __call__(self, req, timeout):
+        q = {k: v[0] for k, v in parse_qs(urlsplit(req.full_url).query).items()}
+        self.asked.append(q['interval'])
+        bars = []
+        for day, close in self.closes.items():
+            at = datetime.combine(day, time(9, 30), ZoneInfo(self.tz)).timestamp()
+            if q['interval'] == '1d':
+                bars.append((at, close))
+            else:   # three a day: the last one isn't quite the official close
+                bars += [(at, close - 0.5), (at + 3600, None), (at + 7200, close - 0.1)]
+        bars = [b for b in bars if int(q['period1']) <= b[0] <= int(q['period2'])]
+        return _JsonResp({'chart': {'result': [{
+            'meta': {'exchangeTimezoneName': self.tz}, 'timestamp': [int(t) for t, _ in bars],
+            'indicators': {'quote': [{'close': [c for _, c in bars]}]}}]}})
+
+
+@pytest.fixture
+def yahoo(client, monkeypatch):
+    """ask(now, body, closed) -> (the symbol's answer, its fake Yahoo)."""
+    import routes.external_api as external_api
+
+    def ask(now, body, first=date(2015, 1, 1), closed=()):
+        now = datetime.fromisoformat(now).replace(tzinfo=ZoneInfo('America/New_York'))
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz)
+        # The latest close: today's once the market has opened
+        last = now.date() if now.time() >= time(9, 30) else now.date() - timedelta(days=1)
+        fake = _Yahoo(first, last, closed)
+        monkeypatch.setattr(external_api, 'datetime', Clock)
+        monkeypatch.setattr(external_api.urllib.request, 'urlopen', fake)
+        resp = client.post('/api/stocks/daily-change', json=dict({'symbols': ['X']}, **body))
+        assert resp.status_code == 200
+        return resp.get_json()['data']['X'], fake
+    return ask
+
+
+@pytest.mark.parametrize('key, start, intervals', [
+    ('1w', '2026-12-23', ['1d', '5m']), ('1m', '2026-11-30', ['1d', '1h']), ('6m', '2026-06-30', ['1d']),
+    ('1y', '2025-12-30', ['1d']), ('5y', '2021-12-30', ['1d']), ('10y', '2016-12-30', ['1d'])])
+def test_stock_range_is_from_the_close_on_the_calendar_date(yahoo, key, start, intervals):
+    """As stock apps count it: 6M on Dec 30 is since the close on Jun 30 (it was
+    182 days to the hour, so the start moved on at each morning's open)."""
+    got, fake = yahoo('2026-12-30 18:00', {'range': key})
+    base = fake.closes[date.fromisoformat(start)]
+    latest = fake.closes[date(2026, 12, 30)] - (0.1 if len(intervals) > 1 else 0)
+    assert got['base_date'] == start and got['base_price'] == base
+    assert got['cumulative_return'][0] == 0
+    assert got['cumulative_return'][-1] == pytest.approx((latest / base - 1) * 100, abs=1e-3)
+    assert fake.asked == intervals
+    assert len(got['indices']) == len(got['date_labels']) == len(got['cumulative_return']) == got['displayed_points']
+
+
+def test_stock_range_holds_still_while_the_market_is_shut(yahoo):
+    """Same price, same figure: after the close, at night, over the weekend."""
+    seen = [yahoo(now, {'range': '6m'})[0] for now in
+            ('2026-12-18 16:30', '2026-12-18 23:59', '2026-12-19 12:00', '2026-12-20 20:00', '2026-12-21 09:00')]
+    assert {g['base_date'] for g in seen} == {'2026-06-18'}
+    assert len({g['cumulative_return'][-1] for g in seen}) == 1
+    assert yahoo('2026-12-21 09:30', {'range': '6m'})[0]['base_date'] == '2026-06-19'  # Jun 21 is a Sunday
+
+
+def test_stock_range_starts_before_a_day_the_market_was_shut(yahoo):
+    shut = {date(2026, 11, 26), date(2026, 12, 25)}
+    got, _ = yahoo('2026-12-26 12:00', {'range': '1m'}, closed=shut)     # to Thu Dec 24
+    assert got['base_date'] == '2026-11-24'
+    got, _ = yahoo('2027-01-01 12:00', {'range': '1w'}, closed=shut | {date(2027, 1, 1)})  # to Thu Dec 31
+    assert got['base_date'] == '2026-12-24'
+    assert got['date_labels'][:2] == ['12/24', '12/28']     # its close, then the next day's prices
+
+
+def test_stock_younger_than_the_range_starts_at_its_first_close(yahoo):
+    got, _ = yahoo('2026-12-30 18:00', {'range': '5y'}, first=date(2026, 3, 2))
+    assert got['base_date'] == '2026-03-02' and got['cumulative_return'][0] == 0
+
+
+def test_stock_days_still_work_for_a_page_loaded_before(yahoo):
+    assert yahoo('2026-12-30 18:00', {'days': 182})[0]['base_date'] == '2026-07-01'
+    assert yahoo('2026-12-30 18:00', {'days': 0}, first=date(2024, 1, 2))[0]['base_date'] == '2024-01-02'
+    got, _ = yahoo('2026-12-30 18:00', {'range': '1y', 'max_points': 50})
+    assert got['displayed_points'] == 50 and got['raw_points'] > 200 and got['cumulative_return'][0] == 0
+
+
+def test_months_before_clamps_to_a_shorter_month():
+    from routes.external_api import months_before
+    assert months_before(date(2026, 8, 31), 6) == date(2026, 2, 28)
+    assert months_before(date(2028, 8, 31), 6) == date(2028, 2, 29)
+    assert months_before(date(2028, 2, 29), 12) == date(2027, 2, 28)
+    assert months_before(date(2026, 1, 15), 1) == date(2025, 12, 15)
+    assert months_before(date(2026, 12, 30), 120) == date(2016, 12, 30)
+
+
 @pytest.mark.parametrize('body', [{'symbols': 'AAPL'}, {'symbols': ['A'], 'days': 'x'},
-                                  {'symbols': ['A'], 'max_points': 0}])
+                                  {'symbols': ['A'], 'max_points': 0}, {'symbols': ['A'], 'range': '2w'},
+                                  {'symbols': ['A'], 'range': ['6m']}])
 def test_stock_rejects_bad_params(client, body):
     assert client.post('/api/stocks/daily-change', json=body).status_code == 400

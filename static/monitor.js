@@ -20,14 +20,14 @@ const DEFAULT_STOCK_NAMES = {
     '^GSPC': 'S&P 500'
 };
 
-// Date range options (in days)
+// Date range options: the server counts them back in calendar months (stock_return())
 const DATE_RANGE_OPTIONS = {
-    '1w': { label: '1 Week', days: 7 },
-    '1m': { label: '1 Month', days: 30 },
-    '6m': { label: '6 Months', days: 182 },
-    '1y': { label: '1 Year', days: 365 },
-    '5y': { label: '5 Years', days: 1825 },
-    '10y': { label: '10 Years', days: 3650 }
+    '1w': { label: '1 Week' },
+    '1m': { label: '1 Month' },
+    '6m': { label: '6 Months' },
+    '1y': { label: '1 Year' },
+    '5y': { label: '5 Years' },
+    '10y': { label: '10 Years' }
 };
 
 const DEFAULT_MAX_DATA_POINTS = 10000;
@@ -440,11 +440,10 @@ async function updateStockChart() {
     const chartEl = document.getElementById('stock-chart');
     try {
         const { symbols, dateRange, maxDataPoints } = stockSettings;
-        const rangeDays = DATE_RANGE_OPTIONS[dateRange] ? DATE_RANGE_OPTIONS[dateRange].days : 30;
         // Plotly loads alongside the quotes (it's only needed here, so the page doesn't wait for it)
         const plotlyReady = C.plotly();
         plotlyReady.catch(() => {}); // awaited below; don't report it twice if the quotes fail first
-        const data = await C.postJSON('/api/stocks/daily-change', { symbols, days: rangeDays, max_points: maxDataPoints }, 60000);
+        const data = await C.postJSON('/api/stocks/daily-change', { symbols, range: dateRange, max_points: maxDataPoints }, 60000);
         if (seq !== stockRequestSeq) return; // a newer range was picked meanwhile
         if (!data.success) throw new Error(data.error || 'Failed to fetch stock data');
         lastStockData = data.data;
@@ -499,7 +498,7 @@ function drawStockChart() {
         const d = stockData[symbol];
         const color = colors[i % colors.length];
         const name = names[symbol] || symbol;
-        if (!d || !d.cumulative_return) {
+        if (!d || !d.cumulative_return || !d.cumulative_return.length) {
             legendItems.push(h('span.legend-item.is-missing', { title: d && d.error ? d.error : 'No data' },
                 h('span.legend-swatch', { style: { background: color } }), h('span', { text: name }), h('span.legend-val', { text: 'n/a' })));
             return;
