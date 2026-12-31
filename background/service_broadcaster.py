@@ -17,6 +17,7 @@ from utils import (
     check_service_status,
     get_service_memory_usage,
     get_services_info,
+    is_user_unit,
     resolve_hosts,
     find_machine_host,
     read_plug_wattage,
@@ -189,28 +190,34 @@ def start_service_health_poller():
     t.start()
 
 
+def _unit_statuses(services, user):
+    """{service id: status} of the system's units, or of the user's own."""
+    services = [s for s in services if is_user_unit(s) == user]
+    try:
+        # One `systemctl show` for all of them (plus uptime / restart count)
+        info = get_services_info([s['service_name'] for s in services], user=user)
+        return {s['id']: dict(info[s['service_name']]) for s in services}
+    except Exception as e:
+        print(f"Batched service status failed ({e}); falling back to per-unit checks")
+        status = {}
+        for service in services:
+            is_running = check_service_status(service['service_name'], user=user)
+            memory_bytes = get_service_memory_usage(service['service_name'], user=user) if is_running else None
+            status[service['id']] = {
+                'running': is_running,
+                'memory_bytes': memory_bytes
+            }
+        return status
+
+
 def service_status_broadcaster():
     """Background thread that checks service status and broadcasts to all clients."""
     print("Service status broadcaster started")
 
     while True:
         try:
-            status = {}
             services = get_all_services()
-            try:
-                # One `systemctl show` for every unit (plus uptime / restart count)
-                info = get_services_info([s['service_name'] for s in services])
-                for service in services:
-                    status[service['id']] = dict(info[service['service_name']])
-            except Exception as e:
-                print(f"Batched service status failed ({e}); falling back to per-unit checks")
-                for service in services:
-                    is_running = check_service_status(service['service_name'])
-                    memory_bytes = get_service_memory_usage(service['service_name']) if is_running else None
-                    status[service['id']] = {
-                        'running': is_running,
-                        'memory_bytes': memory_bytes
-                    }
+            status = {**_unit_statuses(services, user=False), **_unit_statuses(services, user=True)}
 
             # Application health (non-blocking: the poller thread fetched it).
             # Only on running units: a stopped one already reads as stopped.

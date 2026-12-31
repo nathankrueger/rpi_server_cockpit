@@ -232,7 +232,7 @@ def test_what_happened_while_the_dashboard_was_away_is_reported(w):
     w.w.tick(T)
     # the dashboard restarts; meanwhile gateway died and smbd was restarted by systemd
     fresh = ServiceWatcher(w.svc, services=lambda: w.watch.services, status=lambda: dict(w.watch.status),
-                           unit_events=lambda unit, since=None, this_boot=False: [dict(e) for e in w.watch.events.get(unit, [])],
+                           unit_events=lambda unit, since=None, this_boot=False, user=False: [dict(e) for e in w.watch.events.get(unit, [])],
                            boot_id=lambda: w.watch.boot_id, uptime=lambda: w.watch.uptime, own_unit='pi-dashboard.service')
     w.watch.status['gateway'] = down('failed')
     w.watch.events['gateway'] = crash_events(T + 100)

@@ -40,7 +40,8 @@ def fake_service(monkeypatch):
     import routes.services_api as services_api
     calls = []
 
-    def fake_control(name, action, on_start_callback=None, on_stop_callback=None):
+    def fake_control(name, action, on_start_callback=None, on_stop_callback=None, user=False):
+        assert user is False
         calls.append((name, action))
         return True, ''
 

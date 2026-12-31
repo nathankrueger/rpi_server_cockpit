@@ -4,13 +4,13 @@ from flask import Blueprint, jsonify, request
 from config_loader import get_all_services, get_service_config
 from notify import note_service_request
 from app_state import service_status_lock, service_status_cache
-from utils import control_service, get_service_logs
-from utils.subprocess_helper import run as subprocess_run
+from utils import control_service, get_service_details as service_details, get_service_logs, is_user_unit
 
 services_bp = Blueprint('services', __name__)
 
 # Actions /api/control/<service> accepts. Each maps to `sudo systemctl <action>`,
-# all three of which the documented sudoers entry allows.
+# all three of which the documented sudoers entry allows (`systemctl --user
+# <action>`, without sudo, for one of the user's own units).
 CONTROL_ACTIONS = ('start', 'stop', 'restart')
 
 
@@ -51,18 +51,9 @@ def get_service_details(service):
         return jsonify({'success': False, 'error': 'Invalid service'}), 400
 
     try:
-        # Use service_name from config
-        service_name = service_config['service_name']
-        result = subprocess_run(
-            ['systemctl', 'status', service_name],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        # Return the full output regardless of return code
         return jsonify({
             'success': True,
-            'output': result.stdout,
+            'output': service_details(service_config['service_name'], user=is_user_unit(service_config)),
             'service': service
         })
     except Exception as e:
@@ -86,7 +77,8 @@ def get_logs(service):
         return jsonify({'success': False, 'error': 'lines must be an integer'}), 400
     priority = request.args.get('priority') or None
     try:
-        output = get_service_logs(service_config['service_name'], lines=lines, priority=priority)
+        output = get_service_logs(service_config['service_name'], lines=lines, priority=priority,
+                                  user=is_user_unit(service_config))
     except Exception as e:
         return jsonify({'success': False, 'error': str(e), 'service': service}), 500
     return jsonify({'success': True, 'output': output, 'service': service,
@@ -113,7 +105,8 @@ def control(service):
         service_config['service_name'],
         action,
         on_start_callback=on_service_start,
-        on_stop_callback=on_service_stop
+        on_stop_callback=on_service_stop,
+        user=is_user_unit(service_config)
     )
 
     return jsonify({'success': success, 'error': error})

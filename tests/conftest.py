@@ -121,7 +121,7 @@ def notify_env(timeseries_pkg, tmp_path, monkeypatch):
     # the broadcaster would have cached, the journal (None = unreadable), the boot
     watch = SimpleNamespace(services=[], status={}, events={}, journal=True, boot_id='boot-a', uptime=86400.0)
 
-    def unit_events(unit, since=None, this_boot=False):
+    def unit_events(unit, since=None, this_boot=False, user=False):
         if not watch.journal:
             return None
         return [dict(e) for e in watch.events.get(unit, []) if since is None or e['at'] >= since]

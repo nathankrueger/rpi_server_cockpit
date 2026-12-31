@@ -12,6 +12,15 @@
       "link_url": "http://{hostname}/admin",
       "enabled": true,
       "comment": "Example: Add a systemd service with a web UI link"
+    },
+    {
+      "id": "notes",
+      "display_name": "Notes",
+      "service_name": "notes",
+      "kind": "systemd-user",
+      "link_url": "http://{hostname}.local:8090",
+      "enabled": true,
+      "comment": "Example: one of your own units (systemctl --user)"
     }
   ]
 }

@@ -76,9 +76,9 @@ def _default_status():
         return {k: dict(v) for k, v in service_status_cache.items() if isinstance(v, dict)}
 
 
-def _default_unit_events(unit, since=None, this_boot=False):
+def _default_unit_events(unit, since=None, this_boot=False, user=False):
     from utils.service_utils import get_unit_events
-    return get_unit_events(unit, since, this_boot)
+    return get_unit_events(unit, since, this_boot, user=user)
 
 
 def _default_own_unit():
@@ -176,6 +176,10 @@ class ServiceWatcher:
         # ALL CAPS config names read as shouting in a notification
         return name.title() if name.isupper() and len(name) > 4 else name
 
+    def _service_events(self, s, since=None, this_boot=False):
+        """What systemd logged about a configured service: the system's, or the user's own."""
+        return self._events(s['service_name'], since, this_boot, user=s.get('kind') == 'systemd-user')
+
     # -------------------------------------------------- state
     def _load(self):
         """The working state, reset to this boot. Returns True if it changed."""
@@ -220,7 +224,7 @@ class ServiceWatcher:
                 dirty = True
             dash = units.get(DASHBOARD)
             if dash and cfg['dashboard']:
-                dirty |= self._flush_restarts(DASHBOARD, 'Dashboard', dash, cfg, now, sent, unit=self.own_unit)
+                dirty |= self._flush_restarts(DASHBOARD, 'Dashboard', dash, cfg, now, sent)
             if dirty:
                 self._save()
         return sent
@@ -281,7 +285,7 @@ class ServiceWatcher:
                         now - (down.get('reminded_at') or down['notified_at']) >= cfg['repeat_s']:
                     self._remind(s, st, down, cfg, now, sent)
                     dirty = True
-        dirty |= self._flush_restarts(sid, self._name(s), st, cfg, now, sent, unit=s['service_name'])
+        dirty |= self._flush_restarts(sid, self._name(s), st, cfg, now, sent, service=s)
         return dirty
 
     @staticmethod
@@ -311,9 +315,9 @@ class ServiceWatcher:
 
     def _judge(self, s, st, down, cfg, now, sent):
         """The unit has been down for `hold`: was that asked for?"""
-        sid, unit = s['id'], s['service_name']
+        sid = s['id']
         since = (down.get('from') or down['since']) - JOURNAL_SLACK_S
-        events = self._events(unit, None, True) if down.get('after_boot') else self._events(unit, since)
+        events = self._service_events(s, this_boot=True) if down.get('after_boot') else self._service_events(s, since)
         action, at = self._requests.get(sid, (None, 0))
         marked = action == 'stop' and at >= since
         if marked or (events is not None and stop_requested(events)):
@@ -368,7 +372,7 @@ class ServiceWatcher:
             down['restarts'] = (down.get('restarts') or 0) + n     # part of an outage already reported
             return
         since = (st.get('seen_up_at') or now - 3600) - JOURNAL_SLACK_S
-        events = self._events(s['service_name'], since)
+        events = self._service_events(s, since)
         reason, at = describe(events)
         gap = restart_gap(events)
         self._notify_restart(s['id'], self._name(s), st, n, reason, at, gap, cfg, now, sent)
@@ -394,7 +398,7 @@ class ServiceWatcher:
             priority=cfg['crash_priority'], severity='warning', source='service',
             key=f'service:{sid}', click_path='/', tags=['arrows_counterclockwise']), sent)
 
-    def _flush_restarts(self, sid, name, st, cfg, now, sent, unit=None):
+    def _flush_restarts(self, sid, name, st, cfg, now, sent, service=None):
         """Once the quiet period after a restart notice is over, report the
         restarts it held back (or just forget it)."""
         crash = st.get('crash')
@@ -405,9 +409,9 @@ class ServiceWatcher:
             st['crash'] = None
             return True
         reason = crash.get('reason')
-        if unit and sid != DASHBOARD:
+        if service:
             # Restarts in the quiet period weren't looked up; one read for the summary
-            reason = describe(self._events(unit, crash['notified_at'] - JOURNAL_SLACK_S))[0] or reason
+            reason = describe(self._service_events(service, crash['notified_at'] - JOURNAL_SLACK_S))[0] or reason
         msg = f'It restarted {count} more time{"" if count == 1 else "s"} since {clock(crash["notified_at"], now)}.' + \
             (f' Last time it {reason}.' if reason else '')
         st['crash'] = None

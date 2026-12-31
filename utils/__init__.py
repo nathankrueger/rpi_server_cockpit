@@ -6,6 +6,8 @@ from .service_utils import (
     get_service_memory_usage,
     get_services_info,
     get_service_logs,
+    get_service_details,
+    is_user_unit,
     control_service,
 )
 from .system_utils import get_uname, get_top_cpu_processes, get_system_stats

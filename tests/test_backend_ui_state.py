@@ -145,7 +145,7 @@ def test_logs_route_uses_configured_unit(client, monkeypatch):
     monkeypatch.setattr(api, 'get_service_config', lambda sid: {'service_name': 'real.service'} if sid == 'svc' else None)
     seen = {}
 
-    def fake_logs(unit, lines=200, priority=None):
+    def fake_logs(unit, lines=200, priority=None, user=False):
         seen.update(unit=unit, lines=lines, priority=priority)
         return 'hello\n'
 

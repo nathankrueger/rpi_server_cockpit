@@ -1,20 +1,35 @@
-"""Service status checking and control utilities."""
+"""Service status checking and control utilities.
+
+A unit belongs to the system or, with `user=True`, to the dashboard user's own
+systemd (`systemctl --user`; `"kind": "systemd-user"` in service_config).
+"""
 import json
+import os
+import re
 
 import psutil
 
 from utils.subprocess_helper import run as _run
 
 
-def check_service_status(service_name):
+def is_user_unit(service):
+    """Whether a configured service is one of the user's own units."""
+    return service.get('kind') == 'systemd-user'
+
+
+def _systemctl(args, user=False, sudo=False, timeout=5):
+    if not user:
+        return _run([*(['sudo'] if sudo else []), 'systemctl', *args], capture_output=True, text=True, timeout=timeout)
+    # A user's systemd is reached through this directory, which only a login
+    # session is told about; the dashboard's own service isn't one.
+    env = {**os.environ, 'XDG_RUNTIME_DIR': os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'}
+    return _run(['systemctl', '--user', *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def check_service_status(service_name, user=False):
     """Check if a systemd service is active."""
     try:
-        result = _run(
-            ['systemctl', 'is-active', service_name],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        result = _systemctl(['is-active', service_name], user)
         return result.stdout.strip() == 'active'
     except Exception as e:
         print(f"Error checking {service_name}: {e}")
@@ -62,8 +77,8 @@ def _memory_for_pid(main_pid):
         return None
 
 
-def get_services_info(unit_names):
-    """Status of many systemd units with ONE subprocess call.
+def get_services_info(unit_names, user=False):
+    """Status of many systemd units with ONE subprocess call (all the system's, or all the user's).
 
     Returns {unit_name: {running, memory_bytes, state, substate, restarts,
     since, result}} where `since` is the epoch time the unit last became active
@@ -77,10 +92,7 @@ def get_services_info(unit_names):
     units = list(dict.fromkeys(unit_names))
     if not units:
         return {}
-    result = _run(
-        ['systemctl', 'show', '--property=' + ','.join(_SHOW_PROPS), '--', *units],
-        capture_output=True, text=True, timeout=10,
-    )
+    result = _systemctl(['show', '--property=' + ','.join(_SHOW_PROPS), '--', *units], user, timeout=10)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f'systemctl show exited {result.returncode}')
     blocks = _parse_show_blocks(result.stdout)
@@ -118,7 +130,8 @@ def get_services_info(unit_names):
     return info
 
 
-# systemd's own journal messages about a unit (PID 1, field UNIT=), by
+# systemd's own journal messages about a unit (PID 1, field UNIT=; for a user's
+# unit that user's systemd, field USER_UNIT=), by
 # MESSAGE_ID (catalog: `journalctl --list-catalog`). Stable since systemd 2xx.
 UNIT_MESSAGES = {
     'de5b426a63be47a7b6ac3eaac82e2f6f': 'stopping',           # "Stopping X..." (a stop job: someone asked)
@@ -160,7 +173,15 @@ def parse_unit_events(stdout, unit=None):
     return events
 
 
-def get_unit_events(unit_name, since=None, this_boot=False):
+def _full_name(unit_name):
+    """'gateway' → 'gateway.service', as systemctl reads it. The journal's own
+    fields match only the full name, and a config has either."""
+    if re.search(r'\.(service|socket|timer|path|mount|automount|target|slice|scope|swap|device)$', unit_name):
+        return unit_name
+    return f'{unit_name}.service'
+
+
+def get_unit_events(unit_name, since=None, this_boot=False, user=False):
     """What systemd itself logged about a unit since `since` (epoch seconds),
     or in the current boot. None when the journal can't be read (the user
     isn't in the adm / systemd-journal group): callers must treat that as
@@ -170,7 +191,11 @@ def get_unit_events(unit_name, since=None, this_boot=False):
         cmd.append('-b')
     if since is not None:
         cmd.append(f'--since=@{int(since)}')
-    cmd += ['_PID=1', f'UNIT={unit_name}']
+    unit_name = _full_name(unit_name)
+    if user:
+        cmd += [f'_SYSTEMD_UNIT=user@{os.getuid()}.service', '_COMM=systemd', f'USER_UNIT={unit_name}']
+    else:
+        cmd += ['_PID=1', f'UNIT={unit_name}']
     try:
         result = _run(cmd, capture_output=True, text=True, timeout=10)
     except Exception as e:
@@ -182,11 +207,11 @@ def get_unit_events(unit_name, since=None, this_boot=False):
     return parse_unit_events(result.stdout, unit_name)
 
 
-def get_service_logs(unit_name, lines=200, priority=None):
+def get_service_logs(unit_name, lines=200, priority=None, user=False):
     """Tail a unit's journal (newest last). The unit must come from config,
     never from the client; `lines` is clamped and `priority` whitelisted."""
     lines = max(10, min(int(lines), 2000))
-    cmd = ['journalctl', '-u', unit_name, '-n', str(lines), '--no-pager', '-o', 'short-iso', '--no-hostname']
+    cmd = ['journalctl', '--user-unit' if user else '-u', unit_name, '-n', str(lines), '--no-pager', '-o', 'short-iso', '--no-hostname']
     if priority in ('emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug'):
         cmd += ['-p', priority]
     result = _run(cmd, capture_output=True, text=True, timeout=10)
@@ -195,7 +220,12 @@ def get_service_logs(unit_name, lines=200, priority=None):
     return result.stdout
 
 
-def get_service_memory_usage(service_name):
+def get_service_details(service_name, user=False):
+    """What `systemctl status` prints about a unit (whatever its exit code: it's 3 for a stopped one)."""
+    return _systemctl(['status', '--no-pager', service_name], user).stdout
+
+
+def get_service_memory_usage(service_name, user=False):
     """Get memory usage (RSS) in bytes for a systemd service, including child processes.
 
     Args:
@@ -205,12 +235,7 @@ def get_service_memory_usage(service_name):
         int: Memory usage in bytes, or None if service is not running or can't be determined
     """
     try:
-        result = _run(
-            ['systemctl', 'show', '-p', 'MainPID', service_name],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        result = _systemctl(['show', '-p', 'MainPID', service_name], user)
         if result.returncode != 0:
             return None
 
@@ -241,8 +266,8 @@ def get_service_memory_usage(service_name):
         return None
 
 
-def control_service(service_name, action, on_start_callback=None, on_stop_callback=None):
-    """Start, stop or restart a systemd service.
+def control_service(service_name, action, on_start_callback=None, on_stop_callback=None, user=False):
+    """Start, stop or restart a systemd service (the user's own need no sudo).
 
     A successful restart leaves the service running, so it fires
     on_start_callback just like a start.
@@ -250,12 +275,7 @@ def control_service(service_name, action, on_start_callback=None, on_stop_callba
     if action not in ('start', 'stop', 'restart'):
         return False, f'Invalid action: {action}'
     try:
-        result = _run(
-            ['sudo', 'systemctl', action, service_name],
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
+        result = _systemctl([action, service_name], user, sudo=True, timeout=30)
         success = result.returncode == 0
 
         if success:
